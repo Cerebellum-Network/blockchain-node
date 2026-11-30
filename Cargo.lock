@@ -4540,7 +4540,7 @@ dependencies = [
 [[package]]
 name = "ddc-api"
 version = "7.3.3"
-source = "git+https://github.com/Cerebellum-Network/ddc-api.git?branch=feat%2Fv1-bucket-weighted-coverage#a227f4c86004fb828aab4d3103c435635cceef70"
+source = "git+https://github.com/Cerebellum-Network/ddc-api.git?branch=dev#5e40ecc33ba09fa660c39cfa2b061cd4a4ff97c0"
 dependencies = [
  "blake2 0.10.6",
  "blake3",
@@ -4562,7 +4562,7 @@ dependencies = [
 [[package]]
 name = "ddc-dac-host"
 version = "0.1.1"
-source = "git+https://github.com/Cerebellum-Network/ddc-dac-host.git?branch=feat%2Fv1-bucket-weighted-coverage#b8b38815b12a20ea981727e5881f2b75e52f3b92"
+source = "git+https://github.com/Cerebellum-Network/ddc-dac-host.git?branch=dev#0a9dd39f6feff034c3e75a123bdaa7db464b8cd9"
 dependencies = [
  "ddc-api",
  "log",
@@ -10252,7 +10252,7 @@ dependencies = [
 [[package]]
 name = "pallet-ddc-payouts"
 version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=feat%2Fv1-bucket-weighted-coverage#6e14cbc777a2119e14d6e825cd597a4b686b0381"
+source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=dev#ca8a0d7167b1ecf224f51a4310438f0a9a731d3b"
 dependencies = [
  "array-bytes 6.2.3",
  "byte-unit",
@@ -10298,7 +10298,7 @@ dependencies = [
 [[package]]
 name = "pallet-ddc-verification"
 version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=feat%2Fv1-bucket-weighted-coverage#53a409bee5887d8ecae0b4766dceabcafc15c432"
+source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=dev#78a59e11e80a1cf326eb59eb25c364e8a7555b92"
 dependencies = [
  "array-bytes 6.2.3",
  "base64ct",
