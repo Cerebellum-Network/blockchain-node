@@ -174,7 +174,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80054,
+	spec_version: 80056,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -1497,6 +1497,7 @@ impl pallet_ddc_payouts::Config for Runtime {
 	type HistoryDepth = RateHistoryDepth;
 	type TimeProvider = Timestamp;
 	type MaxRateAge = MaxRateAge;
+	// Bounds one force_clear_payout_fingerprints call; more are cleared by calling again.
 	type MaxFingerprintsPerClear = ConstU32<16>;
 	type WeightInfo = pallet_ddc_payouts::weights::SubstrateWeight<Runtime>;
 	type PalletId = PayoutsPalletId;
