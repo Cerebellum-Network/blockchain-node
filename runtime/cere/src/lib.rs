@@ -1497,6 +1497,7 @@ impl pallet_ddc_payouts::Config for Runtime {
 	type HistoryDepth = RateHistoryDepth;
 	type TimeProvider = Timestamp;
 	type MaxRateAge = MaxRateAge;
+	type MaxFingerprintsPerClear = ConstU32<16>;
 	type WeightInfo = pallet_ddc_payouts::weights::SubstrateWeight<Runtime>;
 	type PalletId = PayoutsPalletId;
 	type Currency = Balances;

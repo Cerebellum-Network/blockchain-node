@@ -10252,7 +10252,7 @@ dependencies = [
 [[package]]
 name = "pallet-ddc-payouts"
 version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=feat%2Fv1-bucket-weighted-coverage#29a72f4e170899d4c6cab8b18a61e40982425d16"
+source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=feat%2Fv1-bucket-weighted-coverage#bf4174077d18cda7a540492a1630f89e21c0f6e6"
 dependencies = [
  "array-bytes 6.2.3",
  "byte-unit",
