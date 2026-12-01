@@ -962,9 +962,9 @@ pub mod v0_v3 {
 				assert_eq!(StorageVersion::get::<Pallet<Test>>(), 3);
 				assert_eq!(crate::StorageNodes::<Test>::iter_keys().count(), nodes.len());
 				for old in &nodes {
-					let raw = unhashed::get_raw(
-						&crate::StorageNodes::<Test>::hashed_key_for(&old.pub_key),
-					)
+					let raw = unhashed::get_raw(&crate::StorageNodes::<Test>::hashed_key_for(
+						&old.pub_key,
+					))
 					.unwrap();
 					let mut input = &raw[..];
 					let new = StorageNode::<Test>::decode(&mut input).unwrap();
