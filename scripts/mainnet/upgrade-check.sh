@@ -55,8 +55,6 @@ pre options:
                            (EnvironmentFile variables, wrapper scripts)
   --base-path PATH         host path of the node's base path (overrides detection)
   --image REF              release image to verify locally: cerebellumnetwork/pos-node@sha256:...
-  --binary PATH            new binary to verify (systemd operators)
-  --binary-sha256 HEX      expected SHA-256 of --binary
   --min-free-gib N         minimum free disk at the base path (default 10)
   --rpc URL                node RPC, for the current version and best block (default http://127.0.0.1:9944)
 
@@ -117,11 +115,6 @@ base_path_flag() {
 	p=$(flag_value --base-path "$1")
 	[ -z "$p" ] && p=$(flag_value -d "$1")
 	printf '%s' "$p"
-}
-
-sha256_of() {
-	if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | awk '{print $1}'
-	else shasum -a 256 "$1" | awk '{print $1}'; fi
 }
 
 best_number_at() { hex_to_dec "$(rpc_at "$1" chain_getHeader '[]' | json_str number)"; }
@@ -338,27 +331,6 @@ pre_systemd() {
 		info "base path: ${BASE_PATH:-<unknown>}"
 	fi
 
-	if [ -n "$BINARY" ]; then
-		if [ ! -f "$BINARY" ]; then
-			fail "new binary $BINARY not found"
-		else
-			info "new binary: $("$BINARY" --version 2>/dev/null | head -1)"
-			if [ -z "$explicit" ] && [ "$(basename "$BINARY")" != "$cur_name" ]; then
-				fail "the command line has no --base-path, so the default base path follows the binary's FILE NAME: running '$(basename "$BINARY")' would use ~/$DEFAULT_BASE_PARENT/$(basename "$BINARY"), a new empty directory. Install the new binary under the name '$cur_name', or add '--base-path ${BASE_PATH:-<current base path>}'"
-			fi
-			if [ -n "$BINARY_SHA256" ]; then
-				if [ "$(sha256_of "$BINARY")" = "$BINARY_SHA256" ]; then
-					ok "new binary SHA-256 matches"
-				else
-					fail "new binary SHA-256 is $(sha256_of "$BINARY"), expected $BINARY_SHA256"
-				fi
-			else
-				warn "no --binary-sha256 given: new binary not verified"
-			fi
-		fi
-	else
-		warn "no --binary given: new binary not checked"
-	fi
 }
 
 pre_base_path() {
@@ -752,7 +724,7 @@ post() {
 
 MODE="${1:-}"
 [ $# -gt 0 ] && shift
-CONTAINER="" UNIT="" ARGS="" ARGS_GIVEN="" ROLE="" BASE_PATH="" IMAGE="" BINARY="" BINARY_SHA256=""
+CONTAINER="" UNIT="" ARGS="" ARGS_GIVEN="" ROLE="" BASE_PATH="" IMAGE=""
 RPC_URL="$DEFAULT_RPC" WAIT_SECS="$DEFAULT_WAIT_SECS" MIN_FREE_GIB="$DEFAULT_MIN_FREE_GIB"
 EXPECT_VERSION="" SESSION_KEYS="" MIN_BLOCK="" REFERENCE_RPC="" MAX_LAG_BLOCKS="$DEFAULT_MAX_LAG_BLOCKS"
 
@@ -764,8 +736,6 @@ while [ $# -gt 0 ]; do
 		--role) ROLE="$2"; shift 2 ;;
 		--base-path) BASE_PATH="$2"; shift 2 ;;
 		--image) IMAGE="$2"; shift 2 ;;
-		--binary) BINARY="$2"; shift 2 ;;
-		--binary-sha256) BINARY_SHA256="$2"; shift 2 ;;
 		--min-free-gib) MIN_FREE_GIB="$2"; shift 2 ;;
 		--rpc) RPC_URL="$2"; shift 2 ;;
 		--wait) WAIT_SECS="$2"; shift 2 ;;
