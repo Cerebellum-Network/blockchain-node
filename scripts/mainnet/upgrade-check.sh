@@ -20,6 +20,12 @@ readonly ANON_VOLUME_NAME_LEN=64
 readonly COMPOSE_PROJECT_LABEL="com.docker.compose.project"
 readonly ELF_MAGIC="ELF"
 readonly AUTHORITY_ROLE="Authority"
+readonly SESSION_KEY_HEX_LEN=64
+readonly INFORMANT_PATTERN="\\([0-9]+ peers\\), best: #[0-9]+"
+readonly IDLE_LOG_STATUS="Idle ("
+readonly VERSION_LOG_PREFIX="version"
+readonly ROLE_LOG_PREFIX="Role:"
+readonly AUTHORITY_LOG_ROLE="AUTHORITY"
 
 fails=0
 warns=0
@@ -54,9 +60,11 @@ post options:
   --max-lag N              allowed blocks behind --reference-rpc (default 20)
   --rpc URL                node RPC (default http://127.0.0.1:9944)
   --wait SECS              how long to watch block progress (default 60)
-  --session-keys HEX       hex submitted with session.setKeys; required when the node is a validator
-  --docker NAME | --systemd UNIT
-                           count blocks authored since the node (re)started
+  --session-keys HEX       hex submitted with session.setKeys; required when the node is a validator.
+                           Checked over RPC if allowed, otherwise against the keystore files
+  --docker NAME | --systemd UNIT | --base-path PATH
+                           where the keystore is; --docker/--systemd also count blocks authored
+                           since the node (re)started
 EOF
 }
 
@@ -106,6 +114,52 @@ sha256_of() {
 }
 
 best_number_at() { hex_to_dec "$(rpc_at "$1" chain_getHeader '[]' | json_str number)"; }
+
+systemd_default_base() {
+	# default base path of the unit's user for an executable named $1
+	local user home
+	user=$(systemctl show -p User --value "$UNIT" 2>/dev/null)
+	[ -z "$user" ] && user=root
+	home=$(getent passwd "$user" 2>/dev/null | cut -d: -f6)
+	[ -n "$home" ] && printf '%s/%s/%s' "$home" "$DEFAULT_BASE_PARENT" "$1"
+}
+
+resolve_base_path() {
+	# fill BASE_PATH from --docker / --systemd when it was not given; used by post
+	[ -n "$BASE_PATH" ] && return 0
+	if [ -n "$CONTAINER" ]; then
+		[ -z "$ARGS" ] && ARGS=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER" 2>/dev/null)
+		local inner
+		inner=$(base_path_flag "$ARGS")
+		BASE_PATH=$(docker_host_path_for "${inner:-$DOCKER_DATA_DIR}") ||
+			BASE_PATH=$(docker_host_path_for "$DOCKER_HOME_DATA_DIR" 2>/dev/null) || true
+	elif [ -n "$UNIT" ]; then
+		if [ -z "$ARGS" ]; then
+			ARGS=$(systemctl show -p ExecStart --value "$UNIT" 2>/dev/null | sed -n 's/.*argv\[\]=\([^;]*\);.*/\1/p')
+		fi
+		BASE_PATH=$(base_path_flag "$ARGS")
+		[ -z "$BASE_PATH" ] && BASE_PATH=$(systemd_default_base "$(basename "$(printf '%s\n' "$ARGS" | awk '{print $1}')")")
+	fi
+	[ -n "$BASE_PATH" ]
+}
+
+keystore_holds_session_keys() {
+	# keystore files are named hex(key type) + hex(public key); session keys are the
+	# concatenated 32-byte public keys. Prints the missing keys; returns 1 if any is missing.
+	local keystore="$1" hex missing="" chunk
+	hex=$(printf '%s' "$2" | sed 's/^0x//' | tr 'A-F' 'a-f')
+	if [ $(( ${#hex} % SESSION_KEY_HEX_LEN )) -ne 0 ] || [ ${#hex} -eq 0 ]; then
+		printf 'unparseable'
+		return 2
+	fi
+	while [ -n "$hex" ]; do
+		chunk="${hex:0:$SESSION_KEY_HEX_LEN}"
+		hex="${hex:$SESSION_KEY_HEX_LEN}"
+		ls "$keystore" 2>/dev/null | grep -q -- "$chunk\$" || missing="$missing 0x$chunk"
+	done
+	printf '%s' "$missing"
+	[ -z "$missing" ]
+}
 
 # ---------- pre-flight ----------
 
@@ -183,7 +237,7 @@ EOF
 
 pre_systemd() {
 	command -v systemctl >/dev/null 2>&1 || { fail "systemctl not found"; return; }
-	local exec user home bin cur_name
+	local exec bin cur_name
 	exec=$(systemctl show -p ExecStart --value "$UNIT" 2>/dev/null)
 	if [ -z "$exec" ]; then
 		fail "unit '$UNIT' not found or has no ExecStart"
@@ -219,12 +273,7 @@ pre_systemd() {
 	explicit=$(base_path_flag "$ARGS")
 	if [ -z "$BASE_PATH" ]; then
 		BASE_PATH="$explicit"
-		if [ -z "$BASE_PATH" ]; then
-			user=$(systemctl show -p User --value "$UNIT" 2>/dev/null)
-			[ -z "$user" ] && user=root
-			home=$(getent passwd "$user" 2>/dev/null | cut -d: -f6)
-			[ -n "$home" ] && BASE_PATH="$home/$DEFAULT_BASE_PARENT/$cur_name"
-		fi
+		[ -z "$BASE_PATH" ] && BASE_PATH=$(systemd_default_base "$cur_name")
 		info "base path: ${BASE_PATH:-<unknown>}"
 	fi
 
@@ -311,8 +360,28 @@ pre_base_path() {
 		info "keystore $keystore is empty (fine for a non-validator)"
 	fi
 
-	if has_flag --node-key "$ARGS" || has_flag --node-key-file "$ARGS"; then
+	local key_file host_key_file
+	key_file=$(flag_value --node-key-file "$ARGS")
+	if has_flag --node-key "$ARGS"; then
 		ok "node key given on the command line: keep that flag"
+	elif [ -n "$key_file" ]; then
+		host_key_file="$key_file"
+		if [ -n "$CONTAINER" ]; then
+			host_key_file=$(docker_host_path_for "$key_file") || host_key_file=""
+		fi
+		if [ -z "$host_key_file" ]; then
+			if has_flag --validator "$ARGS"; then
+				fail "--node-key-file $key_file is not on a mounted volume: a new container will not have it and the new client refuses to start a validator without it (NetworkKeyNotFound)"
+			else
+				warn "--node-key-file $key_file is not on a mounted volume: a new container gets a new peer id"
+			fi
+		elif [ -f "$host_key_file" ]; then
+			ok "node key file $host_key_file: keep it and the --node-key-file flag"
+		elif has_flag --validator "$ARGS"; then
+			fail "--node-key-file points at $host_key_file, which does not exist (or is not readable: try with sudo): the new client refuses to start a validator without it (NetworkKeyNotFound)"
+		else
+			info "--node-key-file $host_key_file does not exist: the node will generate it and get a new peer id"
+		fi
 	elif [ -f "$chain/network/secret_ed25519" ]; then
 		ok "node key $chain/network/secret_ed25519: keep it"
 	elif has_flag --validator "$ARGS"; then
@@ -360,11 +429,65 @@ pre() {
 }
 
 # ---------- post-flight ----------
+# Data comes from the node's RPC when it answers, otherwise from the node's own logs
+# (--docker / --systemd): a validator's RPC is often not reachable from the host, and the
+# check must never require opening it.
 
-finalized_number() {
-	local h
-	h=$(rpc chain_getFinalizedHead '[]' | json_str result)
-	hex_to_dec "$(rpc chain_getHeader "[\"$h\"]" | json_str number)"
+node_logs() {
+	# logs of the current run of the node, ANSI colours stripped
+	if [ -n "$CONTAINER" ]; then
+		local started
+		started=$(docker inspect --format '{{.State.StartedAt}}' "$CONTAINER" 2>/dev/null) || return 1
+		docker logs --since "$started" "$CONTAINER" 2>&1
+	elif [ -n "$UNIT" ]; then
+		local inv
+		inv=$(systemctl show -p InvocationID --value "$UNIT" 2>/dev/null)
+		[ -z "$inv" ] && return 1
+		journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$inv" 2>/dev/null
+	else
+		return 1
+	fi | sed 's/\x1b\[[0-9;]*m//g'
+}
+
+# last informant line: "<icon> <Status> (<n> peers), best: #<b> (...), finalized #<f> (...)"
+log_status_line() { node_logs | grep -E "$INFORMANT_PATTERN" | tail -1; }
+
+# in logs mode every status read in one step comes from the same informant line
+snapshot() { [ "$SOURCE" = logs ] && SNAP=$(log_status_line); return 0; }
+
+status_version() {
+	if [ "$SOURCE" = rpc ]; then rpc system_version '[]' | json_str result
+	else node_logs | sed -n "s/.* $VERSION_LOG_PREFIX \([0-9][^ ]*\).*/\1/p" | head -1; fi
+}
+
+status_is_validator() {
+	if [ "$SOURCE" = rpc ]; then rpc system_nodeRoles '[]' | grep -q "\"$AUTHORITY_ROLE\""
+	else node_logs | grep -q "$ROLE_LOG_PREFIX $AUTHORITY_LOG_ROLE"; fi
+}
+
+status_peers() {
+	if [ "$SOURCE" = rpc ]; then rpc system_health '[]' | json_raw peers
+	else printf '%s' "$SNAP" | sed -n 's/.*(\([0-9]*\) peers).*/\1/p'; fi
+}
+
+status_best() {
+	if [ "$SOURCE" = rpc ]; then best_number_at "$RPC_URL"
+	else printf '%s' "$SNAP" | sed -n 's/.*best: #\([0-9]*\).*/\1/p'; fi
+}
+
+status_finalized() {
+	if [ "$SOURCE" = rpc ]; then
+		local h
+		h=$(rpc chain_getFinalizedHead '[]' | json_str result)
+		hex_to_dec "$(rpc chain_getHeader "[\"$h\"]" | json_str number)"
+	else
+		printf '%s' "$SNAP" | sed -n 's/.*finalized #\([0-9]*\).*/\1/p'
+	fi
+}
+
+status_syncing() {
+	if [ "$SOURCE" = rpc ]; then [ "$(rpc system_health '[]' | json_raw isSyncing)" = "true" ]
+	else ! printf '%s' "$SNAP" | grep -q "$IDLE_LOG_STATUS"; fi
 }
 
 version_matches() {
@@ -376,19 +499,24 @@ version_matches() {
 	printf '%s' "$rest" | grep -Eq '^([0-9a-f]+|unknown)$'
 }
 
-authored_since_start() {
-	if [ -n "$CONTAINER" ]; then
-		local started
-		started=$(docker inspect --format '{{.State.StartedAt}}' "$CONTAINER" 2>/dev/null) || return 1
-		docker logs --since "$started" "$CONTAINER" 2>&1 | grep -c "$AUTHORED_LOG_PATTERN"
-	elif [ -n "$UNIT" ]; then
-		local inv
-		inv=$(systemctl show -p InvocationID --value "$UNIT" 2>/dev/null)
-		[ -z "$inv" ] && return 1
-		journalctl -q -o cat "_SYSTEMD_INVOCATION_ID=$inv" 2>/dev/null | grep -c "$AUTHORED_LOG_PATTERN"
-	else
-		return 1
+check_keystore_files() {
+	# author_hasSessionKeys is an unsafe RPC method. Check the keystore files instead;
+	# never ask the operator to open unsafe RPC methods.
+	if ! resolve_base_path; then
+		fail "session keys not checked: the node did not answer author_hasSessionKeys (normal, do NOT enable unsafe RPC) and the keystore location is unknown: rerun with --docker, --systemd or --base-path"
+		return
 	fi
+	local keystore="$BASE_PATH/chains/$CHAIN_ID/keystore" missing
+	if [ ! -r "$keystore" ]; then
+		fail "session keys not checked: $keystore is not readable (try with sudo)"
+		return
+	fi
+	missing=$(keystore_holds_session_keys "$keystore" "$SESSION_KEYS")
+	case $? in
+		0) ok "keystore $keystore holds a file for every session key" ;;
+		2) fail "--session-keys is not a sequence of 32-byte keys" ;;
+		*) fail "keystore $keystore has no file for:$missing" ;;
+	esac
 }
 
 post() {
@@ -396,47 +524,63 @@ post() {
 		usage
 		exit 2
 	fi
-	if ! have_curl; then
-		fail "curl is required for the post-flight check"
-		return
-	fi
 	if [ -z "$MIN_BLOCK" ] && [ -z "$REFERENCE_RPC" ]; then
 		fail "pass --min-block (the best block pre printed) or --reference-rpc: without one, a node resyncing from block #0 looks healthy"
 		return
 	fi
-
-	local ver
-	ver=$(rpc system_version '[]' | json_str result)
-	if [ -z "$ver" ]; then
-		fail "no answer from $RPC_URL"
+	if [ -n "$REFERENCE_RPC" ] && ! have_curl; then
+		fail "curl is required for --reference-rpc"
 		return
 	fi
-	if version_matches "$ver" "$EXPECT_VERSION"; then ok "system_version $ver"
-	else fail "system_version $ver is not release $EXPECT_VERSION"; fi
 
-	local roles
-	roles=$(rpc system_nodeRoles '[]')
-	if printf '%s' "$roles" | grep -q "\"$AUTHORITY_ROLE\""; then
-		info "node role: validator"
-		[ -z "$SESSION_KEYS" ] && fail "this node is a validator: pass --session-keys so the keystore is checked"
+	SOURCE=rpc
+	SNAP=""
+	if [ -z "$(rpc system_version '[]' | json_str result)" ]; then
+		if [ -n "$CONTAINER" ] || [ -n "$UNIT" ]; then
+			if [ -n "$(log_status_line)" ]; then
+				SOURCE=logs
+				info "node RPC at $RPC_URL not reachable: reading the node's logs instead (do not open the RPC for this check)"
+			else
+				fail "node RPC at $RPC_URL not reachable and no status lines in the node's logs since it started"
+				return
+			fi
+		elif ! have_curl; then
+			fail "curl is not installed: install it, or pass --docker or --systemd to read the node's logs"
+			return
+		else
+			fail "no answer from $RPC_URL: if the node's RPC is not reachable from this host, pass --docker or --systemd to read its logs instead (do not open the RPC for this check)"
+			return
+		fi
 	fi
 
+	local ver
+	ver=$(status_version)
+	if version_matches "$ver" "$EXPECT_VERSION"; then ok "version $ver"
+	else fail "version ${ver:-unknown} is not release $EXPECT_VERSION"; fi
+
+	if status_is_validator; then
+		info "node role: validator"
+		[ -z "$SESSION_KEYS" ] && fail "this node is a validator: pass --session-keys (and --docker, --systemd or --base-path) so the keystore is checked"
+	fi
+
+	snapshot
 	local peers
-	peers=$(rpc system_health '[]' | json_raw peers)
+	peers=$(status_peers)
 	if [ "${peers:-0}" -gt 0 ]; then ok "peers: $peers"; else fail "peers: ${peers:-unknown}"; fi
 
 	local b0 f0 b1 f1
-	b0=$(best_number_at "$RPC_URL"); f0=$(finalized_number)
+	b0=$(status_best); f0=$(status_finalized)
 	info "best #$b0, finalized #$f0; watching for ${WAIT_SECS}s"
 	sleep "$WAIT_SECS"
-	b1=$(best_number_at "$RPC_URL"); f1=$(finalized_number)
+	snapshot
+	b1=$(status_best); f1=$(status_finalized)
 	if [ "${b1:-0}" -gt "${b0:-0}" ]; then ok "best block advanced #$b0 -> #$b1"
 	else fail "best block did not advance (#$b0 -> #$b1)"; fi
 	if [ "${f1:-0}" -gt "${f0:-0}" ]; then ok "finalized block advanced #$f0 -> #$f1"
 	else fail "finalized block did not advance (#$f0 -> #$f1)"; fi
 	info "best - finalized gap: $(( ${b1:-0} - ${f1:-0} )) blocks"
 
-	if [ "$(rpc system_health '[]' | json_raw isSyncing)" = "true" ]; then
+	if status_syncing; then
 		fail "node is still syncing (best #$b1): if it restarted from block #0 its database is new; otherwise run again once it has caught up"
 	fi
 
@@ -445,8 +589,8 @@ post() {
 		else fail "best #$b1 is below the pre-upgrade best #$MIN_BLOCK: the node is on a new database"; fi
 	fi
 
-	local spec
-	spec=$(rpc state_getRuntimeVersion '[]' | json_raw specVersion)
+	local spec=""
+	[ "$SOURCE" = rpc ] && spec=$(rpc state_getRuntimeVersion '[]' | json_raw specVersion)
 	if [ -n "$REFERENCE_RPC" ]; then
 		local rbest rspec
 		rbest=$(best_number_at "$REFERENCE_RPC")
@@ -459,26 +603,26 @@ post() {
 			else
 				fail "$(( rbest - ${b1:-0} )) blocks behind the reference (#$b1 vs #$rbest)"
 			fi
-			if [ "$spec" = "$rspec" ]; then ok "runtime specVersion $spec matches the reference"
+			if [ "$SOURCE" = logs ]; then info "runtime specVersion not compared (node RPC not reachable)"
+			elif [ "$spec" = "$rspec" ]; then ok "runtime specVersion $spec matches the reference"
 			else fail "runtime specVersion ${spec:-unknown} differs from the reference's ${rspec:-unknown}"; fi
 		fi
-	else
-		info "runtime specVersion: ${spec:-unknown}"
+	elif [ -n "$spec" ]; then
+		info "runtime specVersion: $spec"
 	fi
 
 	if [ -n "$SESSION_KEYS" ]; then
-		local resp has
-		resp=$(rpc author_hasSessionKeys "[\"$SESSION_KEYS\"]")
-		has=$(printf '%s' "$resp" | json_raw result)
+		local has=""
+		[ "$SOURCE" = rpc ] && has=$(rpc author_hasSessionKeys "[\"$SESSION_KEYS\"]" | json_raw result)
 		case "$has" in
-			true) ok "keystore holds all session keys" ;;
-			false) fail "keystore does NOT hold all session keys for $SESSION_KEYS" ;;
-			*) fail "author_hasSessionKeys not answered (unsafe RPC not allowed on --rpc?): $(printf '%s' "$resp" | json_str message)" ;;
+			true) ok "keystore holds all session keys (author_hasSessionKeys)" ;;
+			false) fail "keystore does NOT hold all session keys for $SESSION_KEYS (author_hasSessionKeys)" ;;
+			*) check_keystore_files ;;
 		esac
 	fi
 
 	local authored
-	if authored=$(authored_since_start); then
+	if authored=$(node_logs | grep -c "$AUTHORED_LOG_PATTERN"); [ -n "$CONTAINER$UNIT" ]; then
 		info "blocks authored since the node started: $authored (0 is normal in a short window)"
 	fi
 }

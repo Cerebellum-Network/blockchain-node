@@ -14,9 +14,11 @@ stuck there.
 Client <R_VERSION> also runs today's Mainnet runtime, so you can upgrade before the runtime upgrade.
 Upgrading the client changes nothing on chain.
 
-**Plan for more memory.** In our test network (simulated, under CPU emulation, over a 4-hour window),
-nodes on the new client line used about 1.3–1.5 GiB of memory, against about 0.4 GiB for 5.1.0 nodes.
-Make sure your host has that headroom before you upgrade.
+**Plan for more memory.** In our simulation (a local test network under CPU emulation, not Mainnet,
+observed for about 2 h 40 min), nodes on the new client line used between about 1.3 and 3.4 GiB of
+memory, against about 0.4 GiB for 5.1.0 nodes before the upgrade. One new-client node grew steadily to
+about 3.4 GiB and was killed twice; the first kill was for lack of memory. We cannot yet give a minimum
+figure for Mainnet. Leave generous memory headroom and watch your node's memory after the upgrade.
 
 This guide covers only the client. **Do not change your session keys.** A separate guide, sent after
 the runtime upgrade, covers the one session-key step that will be needed then.
@@ -155,7 +157,11 @@ Fix anything marked `FAIL` before you continue.
 
 ## After the restart
 
-Run the post-flight check against the node's local RPC (default `http://127.0.0.1:9944`):
+Run the post-flight check on the host. It reads the node's local RPC (default
+`http://127.0.0.1:9944`) when it answers. A validator's RPC is often not reachable from the host (for
+example inside a container without `--unsafe-rpc-external`). In that case, pass `--docker` or
+`--systemd` and the script reads the node's own logs instead. **Do not open or widen your node's RPC
+for this check.**
 
 ```sh
 ./upgrade-check.sh post --expect-version <R_VERSION> --min-block <best block from the pre-flight> \
@@ -172,15 +178,16 @@ It checks:
   is shown
 - the node is no longer syncing, and its best block is past the one it had before the upgrade
   (`--min-block`). A node that restarted from block #0 on a new database fails here
-- with `--reference-rpc`, that the node is within a few blocks of that RPC's head and runs the same
-  runtime version
+- with `--reference-rpc`, that the node is within a few blocks of that RPC's head and, when the node's
+  RPC answers, runs the same runtime version
 - with `--docker` / `--systemd`, how many blocks this node has authored since the restart
   (`Pre-sealed block` log lines)
 
-Validators must add `--session-keys <the hex you submitted with session.setKeys>`; the check fails
-without it on a validator node. This confirms that the restarted node holds all your session keys.
-It needs your RPC to allow unsafe methods on localhost, which is the default when the RPC listens only
-on 127.0.0.1.
+Validators must add `--session-keys <the hex you submitted with session.setKeys>`, together with
+`--docker`, `--systemd` or `--base-path`; the check fails without them on a validator node. This
+confirms that the restarted node holds all your session keys. The script asks the node
+(`author_hasSessionKeys`) if its RPC answers and allows it. Otherwise it checks the keystore files on
+disk. **Do not enable unsafe RPC methods (`--rpc-methods unsafe`) for this check.**
 
 If the node has only just restarted and is still catching up, wait a few minutes and run the check
 again.
@@ -211,9 +218,10 @@ Mainnet finality at risk.
 A validator that is still in the active set with an old client can be reported offline. That is an
 offence which can carry a slash for the validator and its nominators.
 
-The stuck node also keeps using memory. In our simulation, old-client nodes frozen at the upgrade
-block grew from about 0.4 GiB to 2.2–2.5 GiB within about 50 minutes, and another node on the same
-machine was killed for lack of memory. Do not leave an old client running next to other services.
+The stuck node also keeps using memory. In our simulation (local, CPU-emulated), old-client nodes
+frozen at the upgrade block grew from about 0.4 GiB to 2.2–2.5 GiB within about 50 minutes and to
+about 2.5–3.1 GiB later in the same run, and another node on the same machine was killed for lack of memory.
+Do not leave an old client running next to other services.
 
 To protect the network, validators that have not upgraded by **<R_DEADLINE>** may be chilled by the
 Root (sudo) origin. Chilling removes them from the set of validator candidates for the next election.
