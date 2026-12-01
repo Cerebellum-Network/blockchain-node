@@ -3,11 +3,10 @@
 // Usage: node chill-and-force.mjs --rpc ws://127.0.0.1:9944 --stash <dev URI or SS58 address> [--timeout <seconds>]
 // Prints one JSON summary line; exit code 0 only if the stash is no longer a validator candidate and ForceEra is
 // ForceNew.
-import { ApiPromise, WsProvider } from '@polkadot/api';
 import { Keyring } from '@polkadot/keyring';
 import { cryptoWaitReady } from '@polkadot/util-crypto';
 
-import { assertLocal, parseArgs, waitFor } from './local.mjs';
+import { assertLocal, connect, guardUnhandled, isSameAccount, parseArgs, waitFor } from './local.mjs';
 
 const DEFAULT_TIMEOUT_SECS = 300;
 
@@ -16,6 +15,7 @@ const finish = (code) => {
   console.log(JSON.stringify(summary));
   process.exit(code);
 };
+guardUnhandled(summary, finish);
 
 function sudoOutcome(api, events) {
   const sudid = events.find(({ event }) => api.events.sudo.Sudid.is(event));
@@ -58,12 +58,12 @@ try {
   summary.stash = stash;
   const alice = keyring.addFromUri('//Alice');
   const timeoutMs = Number(args.timeout) * 1000;
-  const api = await waitFor(timeoutMs, `a connection to ${args.rpc}`, (resolve, reject) => {
-    ApiPromise.create({ provider: new WsProvider(args.rpc), noInitWarn: true }).then(resolve, reject);
-  });
+  const api = await connect(args.rpc, timeoutMs);
 
-  const isCandidate = async () => (await api.query.staking.validators.keys()).some((k) => k.args[0].toString() === stash);
+  const isCandidate = async () =>
+    (await api.query.staking.validators.keys()).some((k) => isSameAccount(k.args[0], stash));
   summary.candidateBefore = await isCandidate();
+  if (!summary.candidateBefore) throw new Error(`${stash} is not a validator candidate before chill; nothing to test`);
 
   summary.chillBlock = await submit(
     api, alice, api.tx.sudo.sudo(api.tx.sudo.sudoAs(stash, api.tx.staking.chill())), timeoutMs, 'chill');

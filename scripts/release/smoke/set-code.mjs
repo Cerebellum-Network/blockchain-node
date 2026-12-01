@@ -4,12 +4,11 @@
 // Prints one JSON summary line; exit code 0 only if the upgrade was enacted and finality continued.
 import { readFileSync } from 'node:fs';
 
-import { ApiPromise, WsProvider } from '@polkadot/api';
 import { Keyring } from '@polkadot/keyring';
 import { u8aToHex } from '@polkadot/util';
 import { blake2AsHex, cryptoWaitReady } from '@polkadot/util-crypto';
 
-import { assertLocal, parseArgs, waitFor } from './local.mjs';
+import { assertLocal, connect, guardUnhandled, parseArgs, waitFor } from './local.mjs';
 
 const DEFAULT_WATCH_BLOCKS = 20;
 const DEFAULT_TIMEOUT_SECS = 600;
@@ -19,6 +18,7 @@ const finish = (code) => {
   console.log(JSON.stringify(summary));
   process.exit(code);
 };
+guardUnhandled(summary, finish);
 
 try {
   const args = parseArgs(process.argv.slice(2), {
@@ -43,9 +43,7 @@ try {
 
   await cryptoWaitReady();
   const timeoutMs = Number(args.timeout) * 1000;
-  const api = await waitFor(timeoutMs, `a connection to ${args.rpc}`, (resolve, reject) => {
-    ApiPromise.create({ provider: new WsProvider(args.rpc), noInitWarn: true }).then(resolve, reject);
-  });
+  const api = await connect(args.rpc, timeoutMs);
 
   summary.specBefore = api.runtimeVersion.specVersion.toNumber();
   if (summary.specBefore !== Number(args['expect-current'])) {
