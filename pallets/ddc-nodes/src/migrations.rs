@@ -905,7 +905,7 @@ pub mod v0_v3 {
 
 	#[cfg(test)]
 	mod test {
-		use ddc_primitives::{node::NodeManager, NodePubKey};
+		use ddc_primitives::{traits::node::NodeManager, NodePubKey};
 		use polkadot_sdk::sp_core::H160;
 		use polkadot_sdk::sp_runtime::AccountId32;
 
