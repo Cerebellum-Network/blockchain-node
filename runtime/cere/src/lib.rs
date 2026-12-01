@@ -120,6 +120,7 @@ use polkadot_sdk::sp_version::RuntimeVersion;
 use static_assertions::const_assert;
 /// Implementations of some helper traits passed into runtime modules as associated types.
 pub mod impls;
+pub mod session_keys;
 /// Constant values used within the runtime.
 use cere_runtime_common::{
 	constants::{currency::*, time::*},
@@ -170,7 +171,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80059,
+	spec_version: 80060,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -580,23 +581,6 @@ impl_opaque_keys! {
 		pub im_online: ImOnline,
 		pub authority_discovery: AuthorityDiscovery,
 		pub ddc_verification: DdcVerification,
-	}
-}
-
-fn transform_session_keys(v: AccountId, old: OldSessionKeys) -> SessionKeys {
-	SessionKeys {
-		grandpa: old.grandpa,
-		babe: old.babe,
-		im_online: old.im_online,
-		authority_discovery: old.authority_discovery,
-		ddc_verification: {
-			let mut id: ddc_primitives::sr25519::AuthorityId =
-				polkadot_sdk::sp_core::sr25519::Public::from_raw([0u8; 32]).into();
-			let id_raw: &mut [u8] = id.as_mut();
-			id_raw[0..32].copy_from_slice(v.as_ref());
-			id_raw[0..4].copy_from_slice(b"cer!");
-			id
-		},
 	}
 }
 
@@ -2112,6 +2096,7 @@ pub type CheckedExtrinsic = generic::CheckedExtrinsic<AccountId, RuntimeCall, Tx
 // );
 
 type Migrations = (
+	migrations::UpgradeSessionKeys,
 	pallet_ddc_clusters::migrations::v7::MigrateToV7<Runtime>,
 	pallet_ddc_nodes::migrations::v3::MigrateToV3<Runtime>,
 	pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>,
@@ -2127,13 +2112,8 @@ pub mod migrations {
 	use super::*;
 
 	/// When this is removed, should also remove `OldSessionKeys`.
-	pub struct UpgradeSessionKeys;
-	impl polkadot_sdk::frame_support::traits::OnRuntimeUpgrade for UpgradeSessionKeys {
-		fn on_runtime_upgrade() -> Weight {
-			Session::upgrade_keys::<OldSessionKeys, _>(transform_session_keys);
-			Perbill::from_percent(50) * RuntimeBlockWeights::get().max_block
-		}
-	}
+	pub type UpgradeSessionKeys =
+		crate::session_keys::UpgradeSessionKeys<crate::session_keys::DdcVerificationKeyMap>;
 
 	pub type Unreleased = (
 		// pallet_ddc_customers::migrations::v2::MigrateToV2<Runtime>, // ignore the addition of
