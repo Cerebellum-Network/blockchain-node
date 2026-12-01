@@ -1,7 +1,8 @@
 name: Release image (amd64)
 
 # Builds the release `cere` binary for linux/amd64 from a release tag, packages it with Dockerfile.prebuilt,
-# pushes the image by digest, and only then tags it. Manual dispatch only: it never runs on push, PR or release.
+# pushes the image by digest, and only then tags it. Manual dispatch only, and only from a release tag: it never runs
+# on push, PR or release events. A tag-only dispatch runs the workflow file as it is at that tag.
 
 on:
   workflow_dispatch:
@@ -20,7 +21,7 @@ on:
         required: true
         default: false
         type: boolean
-      tag_latest:
+      also_latest:
         description: "Also point `latest` at this release"
         required: true
         default: false
@@ -47,6 +48,7 @@ jobs:
       sha11: ${{ steps.ref.outputs.sha11 }}
       version: ${{ steps.ref.outputs.version }}
       version_string: ${{ steps.ref.outputs.version_string }}
+      actor: ${{ steps.ref.outputs.actor }}
     steps:
       - name: Runner
         run: echo "RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT} runner=${RUNNER_NAME} arch=$(uname -m)"
@@ -54,12 +56,20 @@ jobs:
         with:
           ref: ${{ inputs.ref }}
           fetch-depth: 1
-      - name: Workspace version equals the tag
+      - name: Dispatched from the release tag, and the workspace version equals it
         id: ref
         env:
           REF: ${{ inputs.ref }}
         run: |
           set -euo pipefail
+          case "${GITHUB_REF}" in
+            refs/tags/v*) ;;
+            *) echo "::error::dispatch from a release tag (refs/tags/v*), not ${GITHUB_REF}"; exit 1 ;;
+          esac
+          if [ "${GITHUB_REF}" != "refs/tags/${REF}" ]; then
+            echo "::error::input ref ${REF} is not the tag this run was dispatched from (${GITHUB_REF})"
+            exit 1
+          fi
           version=$(awk '/^\[workspace.package\]/ {s=1; next} /^\[/ {s=0}
             s && /^version *=/ {gsub(/[" ]/, "", $0); split($0, a, "="); print a[2]; exit}' Cargo.toml)
           expected="${REF#v}"
@@ -75,6 +85,7 @@ jobs:
             echo "sha11=${sha11}"
             echo "version=${version}"
             echo "version_string=cere ${version}-${sha11}"
+            echo "actor=${GITHUB_ACTOR}"
           } >> "$GITHUB_OUTPUT"
 
   build-amd64:
@@ -121,6 +132,13 @@ jobs:
           rustup show active-toolchain || rustup toolchain install
           rustup target add wasm32-unknown-unknown
           rustup component add rust-src
+      - name: Cache the cargo registry (never ~/.cargo/git)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
       - name: The committed lockfile already holds the merkleized-metadata update
         run: |
           set -euo pipefail
@@ -234,9 +252,8 @@ jobs:
       IMAGE_REPO: ${{ inputs.image_repo }}
       DIGEST: ${{ needs.package-amd64.outputs.digest }}
       VERSION: ${{ needs.verify-ref.outputs.version }}
-      SHA: ${{ needs.verify-ref.outputs.sha }}
       ALLOW_RETAG: ${{ inputs.allow_retag }}
-      TAG_LATEST: ${{ inputs.tag_latest }}
+      ALSO_LATEST: ${{ inputs.also_latest }}
     steps:
       - name: Runner
         run: echo "RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT} runner=${RUNNER_NAME} arch=$(uname -m)"
@@ -250,13 +267,13 @@ jobs:
         id: tags
         run: |
           set -euo pipefail
-          tags=("${VERSION}" "${SHA:0:7}")
-          [ "${TAG_LATEST}" = "true" ] && tags+=("latest")
+          tags=("${VERSION}")
+          if [ "${ALSO_LATEST}" = "true" ]; then tags+=("latest"); fi
           for t in "${tags[@]}"; do
             current=$(docker buildx imagetools inspect "${IMAGE_REPO}:${t}" --format '{{json .Manifest.Digest}}' 2>/dev/null \
               | tr -d '"' || true)
             echo "${IMAGE_REPO}:${t} currently: ${current:-<none>}"
-            if [ -n "${current}" ] && [ "${current}" != "${DIGEST}" ] && [ "${t}" != "latest" ] && [ "${ALLOW_RETAG}" != "true" ]; then
+            if [ -n "${current}" ] && [ "${current}" != "${DIGEST}" ] && [ "${ALLOW_RETAG}" != "true" ]; then
               echo "::error::${IMAGE_REPO}:${t} already points at ${current}, not ${DIGEST}; rerun with allow_retag to move it"
               exit 1
             fi
@@ -281,29 +298,23 @@ jobs:
 
   record:
     name: "J4 release record"
-    needs: [verify-ref, build-amd64, package-amd64, tag]
+    needs: [verify-ref, package-amd64, tag]
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/download-artifact@v4
-        with:
-          name: ${{ env.ARTIFACT_NAME }}
-          path: release-amd64
       - name: Write release-record.json
         env:
           REF: ${{ inputs.ref }}
           SHA: ${{ needs.verify-ref.outputs.sha }}
           VERSION_STRING: ${{ needs.verify-ref.outputs.version_string }}
+          ACTOR: ${{ needs.verify-ref.outputs.actor }}
           IMAGE_REPO: ${{ inputs.image_repo }}
           DIGEST: ${{ needs.package-amd64.outputs.digest }}
         run: |
           set -euo pipefail
           jq -n \
-            --arg ref "$REF" --arg sha "$SHA" --arg version "$VERSION_STRING" \
-            --arg repo "$IMAGE_REPO" --arg amd64 "$DIGEST" \
-            --arg run "${GITHUB_SERVER_URL}/${GITHUB_REPOSITORY}/actions/runs/${GITHUB_RUN_ID}" \
-            --rawfile sums release-amd64/SHA256SUMS \
-            '{ref: $ref, sha: $sha, version_string: $version, image_repo: $repo,
-              R_IMAGE_DIGEST_AMD64: $amd64, sha256sums: $sums, run: $run}' > release-record.json
+            --arg ref "$REF" --arg sha "$SHA" --arg version "$VERSION_STRING" --arg actor "$ACTOR" \
+            --arg digest "${IMAGE_REPO}@${DIGEST}" \
+            '{ref: $ref, sha: $sha, version: $version, actor: $actor, R_IMAGE_DIGEST: $digest}' > release-record.json
           cat release-record.json
       - uses: actions/upload-artifact@v4
         with:
