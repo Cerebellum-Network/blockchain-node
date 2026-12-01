@@ -2537,7 +2537,7 @@ dependencies = [
 
 [[package]]
 name = "cere-client"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "cere-dev-runtime",
  "cere-runtime",
@@ -2551,7 +2551,7 @@ dependencies = [
 
 [[package]]
 name = "cere-dev-runtime"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "anyhow",
  "cere-runtime-common",
@@ -2587,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "cere-rpc"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "ddc-primitives",
  "jsonrpsee",
@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "cere-runtime"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "anyhow",
  "cere-runtime-common",
@@ -2634,7 +2634,7 @@ dependencies = [
 
 [[package]]
 name = "cere-runtime-common"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "ddc-primitives",
  "log",
@@ -2644,7 +2644,7 @@ dependencies = [
 
 [[package]]
 name = "cere-service"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "async-trait",
  "cere-client",
@@ -9930,7 +9930,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-chainbridge"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "parity-scale-codec",
  "polkadot-sdk",
@@ -10160,7 +10160,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-clusters"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "ddc-primitives",
  "hex-literal",
@@ -10180,7 +10180,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-clusters-gov"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "ddc-primitives",
  "hex-literal",
@@ -10210,7 +10210,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-customers"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "ddc-primitives",
  "hex",
@@ -10232,7 +10232,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-nodes"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "ddc-primitives",
  "hex",
@@ -10274,7 +10274,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-staking"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "ddc-primitives",
  "hex-literal",
@@ -10492,7 +10492,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-erc20"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "pallet-chainbridge",
  "pallet-erc721",
@@ -10503,7 +10503,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-erc721"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "pallet-chainbridge",
  "parity-scale-codec",
@@ -10532,7 +10532,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-fee-handler"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "ddc-primitives",
  "parity-scale-codec",
@@ -11078,7 +11078,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-origins"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "cere-runtime-common",
  "parity-scale-codec",
@@ -11139,7 +11139,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-pool-withdrawal-fix"
-version = "8.0.1"
+version = "8.7.0"
 dependencies = [
  "parity-scale-codec",
  "polkadot-sdk",

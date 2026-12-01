@@ -1,6 +1,6 @@
 [package]
 name = "cere-cli"
-version = "8.7.0"
+version.workspace = true
 authors.workspace = true
 edition.workspace = true
 homepage.workspace = true
