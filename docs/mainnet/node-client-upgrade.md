@@ -1,8 +1,106 @@
+<!--
+MAINTAINER NOTES. Not shown when the page is rendered. Remove nothing here; fill the placeholders.
+
+This page is a TEMPLATE. Every <PLACEHOLDER> below must be replaced before it is published to
+validators. For each one: what goes there, who or what produces it, why the guide needs it, and what
+must exist first.
+
+P1 <R_VERSION>
+   What:    the client version, e.g. 8.7.0. Exactly the `version` of node/cli/Cargo.toml (crate
+            cere-cli) on the release commit; nodes report it as "<R_VERSION>-<commit>".
+   Who:     set by the client version bump PR (blockchain-node PR #824, 8.7.0), merged into the
+            branch the release is built from.
+   Why:     operators and upgrade-check.sh (`post --expect-version`) compare it with what the node
+            reports. Every published v8 image (v8.5.0, v8.6.0) reports 8.0.1, so without a new
+            version the release cannot be told apart.
+   Needs:   the bump merged; the release commit frozen (no further client changes, owner ruling E1).
+
+P2 <R_IMAGE_DIGEST>
+   What:    the sha256 digest of cerebellumnetwork/pos-node:v<R_VERSION> (linux/amd64), in the form
+            sha256:<64 hex>.
+   Who:     the GitHub workflow "Publish docker image to DockerHub"
+            (.github/workflows/publish-docker-image-to-dockerhub.yaml). It runs when the GitHub
+            release for tag v<R_VERSION> is published, retags the image built for the release commit
+            and prints the digest. Read it back with
+            `docker buildx imagetools inspect cerebellumnetwork/pos-node:v<R_VERSION>`.
+   Why:     tags can be moved or reused, and several v8 tags are unsuitable. Operators pull and
+            verify by digest, and the pre-flight check refuses a tag.
+   Needs:   P1; tag v<R_VERSION> and its GitHub release, aligned by whoever the owner names (ruling
+            E2).
+
+P3 <R_BINARY_URL>, P4 <R_BINARY_SHA256>
+   What:    a download URL for the amd64 `cere` binary of the release, and its SHA-256.
+   Who:     NOBODY TODAY. No workflow in .github/workflows produces or attaches a binary, and the
+            latest GitHub releases (v7.3.16, v7.3.15) carry only runtime wasm files. The owner decides: either add the binary (built from the
+            release commit) to the GitHub release and publish its hash, or delete the binary rows and
+            the "Upgrade: binary / systemd" download step and support Docker only.
+   Why:     binary/systemd operators need the file and a hash to verify it.
+   Needs:   P1, P5, and the owner's decision above.
+
+P5 <R_RELEASE_URL>
+   What:    https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v<R_VERSION>
+   Who:     whoever publishes the GitHub release (ruling E2).
+   Why:     release notes and the provenance of the image and binary.
+   Needs:   P1 and the published release.
+
+P6 <R_BINARY_OS_REQUIREMENT>, P7 <R_HARDWARE_REQUIREMENT>
+   What:    supported OS (minimum glibc for the binary) and the memory/CPU/disk a node needs.
+   Who:     research by the run's archaeologist/scout, approved by the owner (ruling E4). The owner's
+            anchor is "something like our Cere Mainnet validators with 16 GB of RAM". The release
+            Dockerfile builds on phusion/baseimage:jammy-1.0.1 (Ubuntu 22.04), which bounds the glibc
+            of a binary built the same way. The memory paragraph under "Why this upgrade is needed"
+            states simulation figures only, not a requirement.
+   Why:     an operator whose host cannot run the binary or lacks memory fails at the worst time.
+   Needs:   the research; the release build (P1–P4).
+
+P8 <R_DEADLINE>
+   What:    date and time (UTC) by which nodes must run <R_VERSION>.
+   Who:     the owner.
+   Why:     it is the date after which validators still on an old client may be chilled (rulings
+            "Validators that don't upgrade by a deadline are evicted by sudo" and E7). It must fall
+            before the runtime upgrade that needs the new host functions; the owner's planned window
+            for that upgrade is 2026-12-14..18 (ruling D2). The plan's draft sequence asks for at least
+            14 days between the release (P1-P5) and the deadline. Reconcile the two before setting it.
+   Needs:   P1–P5 published; the date of the runtime upgrade.
+
+P9 <SUPPORT_CHANNEL>
+   What:    where operators ask for help (e.g. a Discord channel or email address).
+   Who:     the owner / Marketing.
+   Why:     the guide tells operators to contact us instead of deleting data or switching back.
+   Needs:   nothing.
+
+P10 <UPGRADE_CHECK_URL>
+   What:    a raw download URL of scripts/mainnet/upgrade-check.sh at the release tag, e.g.
+            https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/v<R_VERSION>/scripts/mainnet/upgrade-check.sh
+   Who:     follows from the release tag once this PR (#823) is merged into the release branch.
+   Why:     operators run it before and after the upgrade; a tag-pinned URL cannot change under them.
+   Needs:   this PR merged into the branch the tag is cut from; P1.
+
+Not a placeholder for us: "<a Mainnet HTTP RPC you trust>" in the post-flight command is filled in
+by the operator. Cere may offer its public endpoint here; the HTTP form of
+wss://rpc.mainnet.cere.network/ws has not been checked.
+
+PREREQUISITES FOR PUBLISHING THIS GUIDE, IN ORDER
+ 1. Client version bump merged (PR #824) and carried to the release branch; no other client change
+    (rulings E1, E2).
+ 2. Release commit frozen. Its client must provide every host function the target runtime imports,
+    open existing Mainnet databases in place without new flags, and follow Mainnet on the current
+    runtime (the plan's release gates).
+ 3. Tag v<R_VERSION>, GitHub release and Docker image published and aligned (E2) -> P2, P5.
+ 4. Binary decision taken; if kept, binary attached and hashed -> P3, P4.
+ 5. Rolled out first on Cere's own Mainnet nodes, with findings recorded (ruling E3). Each production
+    act is approved by the owner when it starts.
+ 6. OS and hardware requirements researched and approved (E4) -> P6, P7.
+ 7. Deadline set against the runtime-upgrade date (P8); support channel chosen (P9).
+ 8. This PR merged so the script exists at the release tag -> P10.
+ 9. All placeholders filled, the page re-checked, then handed to Marketing.
+-->
+
 # Cere Mainnet: node client upgrade to <R_VERSION>
 
 Audience: everyone who runs a Cere Mainnet validator, RPC node or archive node.
 
-Deadline: **<R_DEADLINE>**
+Deadline: **<R_DEADLINE>** <!-- P8: owner sets; see maintainer notes -->
 
 ## Why this upgrade is needed
 
@@ -25,6 +123,9 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 
 ## What you need
 
+<!-- Rows map to maintainer notes: Version P1, Docker image P2, Binary P3/P4, Release notes P5,
+     Binary needs P6, Hardware P7, Check script P10. Delete the binary rows if P3/P4 decide
+     "Docker only". -->
 | Item              | Value                                         |
 |-------------------|-----------------------------------------------|
 | Version           | `<R_VERSION>`                                 |
@@ -34,7 +135,8 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 | Release notes     | `<R_RELEASE_URL>`                             |
 | Platform          | Linux x86_64 (amd64) only                     |
 | Binary needs      | `<R_BINARY_OS_REQUIREMENT>`                   |
-| Check script      | `scripts/mainnet/upgrade-check.sh` in this repository |
+| Hardware          | `<R_HARDWARE_REQUIREMENT>`                    |
+| Check script      | `<UPGRADE_CHECK_URL>`                         |
 
 **Use the image by its digest, not by a tag.** Several published `v8.*` images are not suitable:
 `v8.1.0-rc1` lacks some of the required host functions, and `v8.5.0` / `v8.6.0` report version
@@ -61,7 +163,7 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 3. **Change nothing else.** Keep `--chain`, `--name`, `--validator`, ports, RPC flags, telemetry and
    bootnodes as they are. The only changes are the image (or binary) and, if it was missing, the
    `--database` flag. One exception: `--keystore-uri` (remote keystore) no longer exists in the new
-   client and a node passing it does not start. If you use it, contact us at `<SUPPORT_CHANNEL>`
+   client and a node passing it does not start. If you use it, contact us at `<SUPPORT_CHANNEL>` <!-- P9 -->
    before upgrading.
 
 ## Before you start
@@ -70,6 +172,9 @@ Run the pre-flight check on the host, against your running node. It only reads. 
 restart or change anything.
 
 ```sh
+curl -fLO <UPGRADE_CHECK_URL>   # P10
+chmod +x upgrade-check.sh
+
 # Docker
 ./upgrade-check.sh pre --docker <container-name> --image cerebellumnetwork/pos-node@<R_IMAGE_DIGEST>
 
@@ -131,7 +236,7 @@ Fix anything marked `FAIL` before you continue.
 
 ## Upgrade: binary / systemd
 
-1. Download the binary and check its hash:
+1. Download the binary and check its hash: <!-- P3/P4: delete this section if Docker only -->
 
    ```sh
    mkdir -p cere-<R_VERSION> && cd cere-<R_VERSION>
