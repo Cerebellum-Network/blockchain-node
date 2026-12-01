@@ -21,6 +21,13 @@ readonly COMPOSE_PROJECT_LABEL="com.docker.compose.project"
 readonly ELF_MAGIC="ELF"
 readonly AUTHORITY_ROLE="Authority"
 readonly SESSION_KEY_HEX_LEN=64
+# SessionKeys field order and key types of the Mainnet runtime (grandpa, babe, im_online,
+# authority_discovery); a 5th key (ddc_verification, "cer!") follows on the staging runtime
+readonly SESSION_KEY_TYPES="gran babe imon audi cer!"
+readonly SESSION_KEY_TYPES_HEX="6772616e 62616265 696d6f6e 61756469 63657221"
+readonly SESSION_KEY_COUNT_CURRENT=4
+readonly SESSION_KEY_COUNT_WITH_DDC=5
+readonly DEFAULT_WORKDIR="/"
 readonly INFORMANT_PATTERN="\\([0-9]+ peers\\), best: #[0-9]+"
 readonly IDLE_LOG_STATUS="Idle ("
 readonly VERSION_LOG_PREFIX="version"
@@ -62,6 +69,10 @@ post options:
   --wait SECS              how long to watch block progress (default 60)
   --session-keys HEX       hex submitted with session.setKeys; required when the node is a validator.
                            Checked over RPC if allowed, otherwise against the keystore files
+                           (a weaker check: the files exist under the right key types)
+  --role validator|full    the node's role, when neither RPC, its logs nor its flags show it
+  --image REF              Docker: the release image, checked when the version line is not in the logs
+  --args "FLAGS"           the node's real command line, when the unit hides it
   --docker NAME | --systemd UNIT | --base-path PATH
                            where the keystore is; --docker/--systemd also count blocks authored
                            since the node (re)started
@@ -124,19 +135,63 @@ systemd_default_base() {
 	[ -n "$home" ] && printf '%s/%s/%s' "$home" "$DEFAULT_BASE_PARENT" "$1"
 }
 
+load_args() {
+	# the node's command line, from --args, the container or the unit; used by post
+	[ -n "$ARGS" ] && return 0
+	if [ -n "$CONTAINER" ]; then
+		ARGS=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER" 2>/dev/null)
+	elif [ -n "$UNIT" ]; then
+		ARGS=$(systemctl show -p ExecStart --value "$UNIT" 2>/dev/null | sed -n 's/.*argv\[\]=\([^;]*\);.*/\1/p')
+	fi
+}
+
+args_visible() {
+	# whether ARGS really are the node's flags (not a wrapper script or unexpanded variables)
+	[ -n "$ARGS_GIVEN" ] && return 0
+	[ -n "$ARGS" ] || return 1
+	printf '%s' "$ARGS" | grep -q '\$' && return 1
+	local bin
+	bin=$(printf '%s\n' "$ARGS" | awk '{print $1}')
+	if [ -n "$UNIT" ] && [ -r "$bin" ] && [ "$(head -c 4 "$bin" | tail -c 3)" != "$ELF_MAGIC" ]; then
+		return 1
+	fi
+	return 0
+}
+
+node_path_on_host() {
+	# host path of a path the node sees; relative paths resolve against the node's working
+	# directory. Returns 1 for a container path that is not on a mounted volume.
+	local p="$1" wd=""
+	case "$p" in
+		/*) ;;
+		*)
+			if [ -n "$CONTAINER" ]; then wd=$(docker inspect --format '{{.Config.WorkingDir}}' "$CONTAINER" 2>/dev/null)
+			elif [ -n "$UNIT" ]; then wd=$(systemctl show -p WorkingDirectory --value "$UNIT" 2>/dev/null)
+			fi
+			[ -z "$wd" ] && wd="$DEFAULT_WORKDIR"
+			p="${wd%/}/$p" ;;
+	esac
+	if [ -n "$CONTAINER" ]; then docker_host_path_for "$p"; else printf '%s\n' "$p"; fi
+}
+
+keystore_on_host() {
+	# the keystore directory: --keystore-path if the node passes it, else <base>/chains/<id>/keystore
+	local kp
+	kp=$(flag_value --keystore-path "$ARGS")
+	if [ -n "$kp" ]; then node_path_on_host "$kp"
+	else printf '%s\n' "$BASE_PATH/chains/$CHAIN_ID/keystore"; fi
+}
+
 resolve_base_path() {
 	# fill BASE_PATH from --docker / --systemd when it was not given; used by post
+	load_args
 	[ -n "$BASE_PATH" ] && return 0
 	if [ -n "$CONTAINER" ]; then
-		[ -z "$ARGS" ] && ARGS=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER" 2>/dev/null)
 		local inner
 		inner=$(base_path_flag "$ARGS")
 		BASE_PATH=$(docker_host_path_for "${inner:-$DOCKER_DATA_DIR}") ||
 			BASE_PATH=$(docker_host_path_for "$DOCKER_HOME_DATA_DIR" 2>/dev/null) || true
 	elif [ -n "$UNIT" ]; then
-		if [ -z "$ARGS" ]; then
-			ARGS=$(systemctl show -p ExecStart --value "$UNIT" 2>/dev/null | sed -n 's/.*argv\[\]=\([^;]*\);.*/\1/p')
-		fi
 		BASE_PATH=$(base_path_flag "$ARGS")
 		[ -z "$BASE_PATH" ] && BASE_PATH=$(systemd_default_base "$(basename "$(printf '%s\n' "$ARGS" | awk '{print $1}')")")
 	fi
@@ -144,18 +199,24 @@ resolve_base_path() {
 }
 
 keystore_holds_session_keys() {
-	# keystore files are named hex(key type) + hex(public key); session keys are the
-	# concatenated 32-byte public keys. Prints the missing keys; returns 1 if any is missing.
-	local keystore="$1" hex missing="" chunk
+	# keystore files are named hex(key type) + hex(public key); session keys are the 32-byte
+	# public keys concatenated in SessionKeys field order. Checks that the file for each key
+	# exists under its own key type and is not empty. Prints the missing ones; returns 1 if
+	# any is missing, 2 if the hex is not 4 or 5 keys.
+	local keystore="$1" hex missing="" chunk n i=1 type type_hex
 	hex=$(printf '%s' "$2" | sed 's/^0x//' | tr 'A-F' 'a-f')
-	if [ $(( ${#hex} % SESSION_KEY_HEX_LEN )) -ne 0 ] || [ ${#hex} -eq 0 ]; then
+	n=$(( ${#hex} / SESSION_KEY_HEX_LEN ))
+	if [ $(( ${#hex} % SESSION_KEY_HEX_LEN )) -ne 0 ] ||
+		{ [ "$n" -ne "$SESSION_KEY_COUNT_CURRENT" ] && [ "$n" -ne "$SESSION_KEY_COUNT_WITH_DDC" ]; }; then
 		printf 'unparseable'
 		return 2
 	fi
-	while [ -n "$hex" ]; do
-		chunk="${hex:0:$SESSION_KEY_HEX_LEN}"
-		hex="${hex:$SESSION_KEY_HEX_LEN}"
-		ls "$keystore" 2>/dev/null | grep -q -- "$chunk\$" || missing="$missing 0x$chunk"
+	while [ "$i" -le "$n" ]; do
+		chunk="${hex:$(( (i - 1) * SESSION_KEY_HEX_LEN )):$SESSION_KEY_HEX_LEN}"
+		type=$(printf '%s' "$SESSION_KEY_TYPES" | awk -v i="$i" '{print $i}')
+		type_hex=$(printf '%s' "$SESSION_KEY_TYPES_HEX" | awk -v i="$i" '{print $i}')
+		[ -s "$keystore/$type_hex$chunk" ] || missing="$missing $type:0x$chunk"
+		i=$((i + 1))
 	done
 	printf '%s' "$missing"
 	[ -z "$missing" ]
@@ -350,14 +411,27 @@ pre_base_path() {
 		fail "--keystore-uri (remote keystore) no longer exists in the new client: it will refuse to start. Contact us before upgrading"
 	fi
 
-	local keystore="$chain/keystore" nkeys
-	nkeys=$(ls -A "$keystore" 2>/dev/null | wc -l | tr -d ' ')
-	if [ "${nkeys:-0}" -gt 0 ]; then
-		ok "keystore $keystore holds $nkeys key file(s): keep it"
-	elif has_flag --validator "$ARGS"; then
-		fail "validator with an empty or unreadable keystore at $keystore"
-	else
-		info "keystore $keystore is empty (fine for a non-validator)"
+	local keystore kp nkeys
+	kp=$(flag_value --keystore-path "$ARGS")
+	if ! keystore=$(keystore_on_host); then
+		keystore=""
+		if has_flag --validator "$ARGS"; then
+			fail "--keystore-path $kp is not on a mounted volume: a new container will not have your session keys"
+		else
+			warn "--keystore-path $kp is not on a mounted volume"
+		fi
+	elif [ -n "$kp" ]; then
+		info "keystore from --keystore-path $kp: $keystore"
+	fi
+	if [ -n "$keystore" ]; then
+		nkeys=$(ls -A "$keystore" 2>/dev/null | wc -l | tr -d ' ')
+		if [ "${nkeys:-0}" -gt 0 ]; then
+			ok "keystore $keystore holds $nkeys key file(s): keep it"
+		elif has_flag --validator "$ARGS"; then
+			fail "validator with an empty or unreadable keystore at $keystore (try with sudo if it is not readable)"
+		else
+			info "keystore $keystore is empty (fine for a non-validator)"
+		fi
 	fi
 
 	local key_file host_key_file
@@ -365,10 +439,7 @@ pre_base_path() {
 	if has_flag --node-key "$ARGS"; then
 		ok "node key given on the command line: keep that flag"
 	elif [ -n "$key_file" ]; then
-		host_key_file="$key_file"
-		if [ -n "$CONTAINER" ]; then
-			host_key_file=$(docker_host_path_for "$key_file") || host_key_file=""
-		fi
+		host_key_file=$(node_path_on_host "$key_file") || host_key_file=""
 		if [ -z "$host_key_file" ]; then
 			if has_flag --validator "$ARGS"; then
 				fail "--node-key-file $key_file is not on a mounted volume: a new container will not have it and the new client refuses to start a validator without it (NetworkKeyNotFound)"
@@ -460,9 +531,23 @@ status_version() {
 	else node_logs | sed -n "s/.* $VERSION_LOG_PREFIX \([0-9][^ ]*\).*/\1/p" | head -1; fi
 }
 
-status_is_validator() {
-	if [ "$SOURCE" = rpc ]; then rpc system_nodeRoles '[]' | grep -q "\"$AUTHORITY_ROLE\""
-	else node_logs | grep -q "$ROLE_LOG_PREFIX $AUTHORITY_LOG_ROLE"; fi
+status_role() {
+	# validator | full | unknown. --role wins; then RPC; then the startup "Role:" log line;
+	# then the --validator flag when the node's flags are visible.
+	if [ -n "$ROLE" ]; then printf '%s' "$ROLE"; return; fi
+	if [ "$SOURCE" = rpc ]; then
+		if rpc system_nodeRoles '[]' | grep -q "\"$AUTHORITY_ROLE\""; then printf validator; else printf full; fi
+		return
+	fi
+	local line
+	line=$(node_logs | grep "$ROLE_LOG_PREFIX" | head -1)
+	if [ -n "$line" ]; then
+		if printf '%s' "$line" | grep -q "$ROLE_LOG_PREFIX $AUTHORITY_LOG_ROLE"; then printf validator; else printf full; fi
+	elif args_visible; then
+		if has_flag --validator "$ARGS"; then printf validator; else printf full; fi
+	else
+		printf unknown
+	fi
 }
 
 status_peers() {
@@ -499,6 +584,30 @@ version_matches() {
 	printf '%s' "$rest" | grep -Eq '^([0-9a-f]+|unknown)$'
 }
 
+check_version_without_log() {
+	# the startup version line is gone from the logs (rotation, a log file): check what was started
+	if [ -n "$CONTAINER" ]; then
+		if [ -z "$IMAGE" ] || [ "${IMAGE#*@sha256:}" = "$IMAGE" ]; then
+			fail "version unknown: the startup version line is not in the container's logs; pass --image cerebellumnetwork/pos-node@sha256:... (by digest) to check the container's image instead"
+			return
+		fi
+		local running wanted
+		running=$(docker inspect --format '{{.Image}}' "$CONTAINER" 2>/dev/null)
+		wanted=$(docker image inspect --format '{{.Id}}' "$IMAGE" 2>/dev/null)
+		if [ -n "$wanted" ] && [ "$running" = "$wanted" ]; then ok "container runs image $IMAGE (version line not in logs)"
+		else fail "container runs image ${running:-unknown}, not $IMAGE"; fi
+	elif [ -n "$UNIT" ] && args_visible; then
+		local bin ver
+		bin=$(printf '%s\n' "$ARGS" | awk '{print $1}')
+		ver=$("$bin" --version 2>/dev/null | awk '{print $NF}')
+		if [ -z "$ver" ]; then fail "version unknown: no startup version line in the logs and '$bin --version' gave nothing"
+		elif version_matches "$ver" "$EXPECT_VERSION"; then ok "$bin reports $ver (version line not in logs; this is the file on disk the unit runs)"
+		else fail "$bin reports $ver, not release $EXPECT_VERSION"; fi
+	else
+		fail "version unknown: the startup version line is not in the node's logs and the unit's flags are not visible; pass --args"
+	fi
+}
+
 check_keystore_files() {
 	# author_hasSessionKeys is an unsafe RPC method. Check the keystore files instead;
 	# never ask the operator to open unsafe RPC methods.
@@ -506,16 +615,20 @@ check_keystore_files() {
 		fail "session keys not checked: the node did not answer author_hasSessionKeys (normal, do NOT enable unsafe RPC) and the keystore location is unknown: rerun with --docker, --systemd or --base-path"
 		return
 	fi
-	local keystore="$BASE_PATH/chains/$CHAIN_ID/keystore" missing
+	local keystore missing
+	if ! keystore=$(keystore_on_host); then
+		fail "session keys not checked: --keystore-path $(flag_value --keystore-path "$ARGS") is not on a mounted volume"
+		return
+	fi
 	if [ ! -r "$keystore" ]; then
 		fail "session keys not checked: $keystore is not readable (try with sudo)"
 		return
 	fi
 	missing=$(keystore_holds_session_keys "$keystore" "$SESSION_KEYS")
 	case $? in
-		0) ok "keystore $keystore holds a file for every session key" ;;
-		2) fail "--session-keys is not a sequence of 32-byte keys" ;;
-		*) fail "keystore $keystore has no file for:$missing" ;;
+		0) ok "keystore $keystore has a non-empty file for every session key under its key type. This is a file check: unlike author_hasSessionKeys it does not prove the node can load the keys" ;;
+		2) fail "--session-keys is not $SESSION_KEY_COUNT_CURRENT (or $SESSION_KEY_COUNT_WITH_DDC) 32-byte keys" ;;
+		*) fail "keystore $keystore has no non-empty file for:$missing" ;;
 	esac
 }
 
@@ -541,7 +654,7 @@ post() {
 				SOURCE=logs
 				info "node RPC at $RPC_URL not reachable: reading the node's logs instead (do not open the RPC for this check)"
 			else
-				fail "node RPC at $RPC_URL not reachable and no status lines in the node's logs since it started"
+				fail "node RPC at $RPC_URL not reachable and no status lines (\"(N peers), best: #...\") in the node's logs since it started: a --log filter, a log file or log rotation can remove them"
 				return
 			fi
 		elif ! have_curl; then
@@ -554,14 +667,22 @@ post() {
 	fi
 
 	local ver
+	load_args
 	ver=$(status_version)
-	if version_matches "$ver" "$EXPECT_VERSION"; then ok "version $ver"
-	else fail "version ${ver:-unknown} is not release $EXPECT_VERSION"; fi
-
-	if status_is_validator; then
-		info "node role: validator"
-		[ -z "$SESSION_KEYS" ] && fail "this node is a validator: pass --session-keys (and --docker, --systemd or --base-path) so the keystore is checked"
+	if [ -n "$ver" ]; then
+		if version_matches "$ver" "$EXPECT_VERSION"; then ok "version $ver"
+		else fail "version $ver is not release $EXPECT_VERSION"; fi
+	else
+		check_version_without_log
 	fi
+
+	case "$(status_role)" in
+		validator)
+			info "node role: validator"
+			[ -z "$SESSION_KEYS" ] && fail "this node is a validator: pass --session-keys (and --docker, --systemd or --base-path) so the keystore is checked" ;;
+		full) info "node role: not a validator" ;;
+		*) fail "cannot tell whether this node is a validator: its startup 'Role:' log line is gone (log rotation or a log file) and its flags are not visible. Pass --role validator or --role full" ;;
+	esac
 
 	snapshot
 	local peers
@@ -631,7 +752,7 @@ post() {
 
 MODE="${1:-}"
 [ $# -gt 0 ] && shift
-CONTAINER="" UNIT="" ARGS="" BASE_PATH="" IMAGE="" BINARY="" BINARY_SHA256=""
+CONTAINER="" UNIT="" ARGS="" ARGS_GIVEN="" ROLE="" BASE_PATH="" IMAGE="" BINARY="" BINARY_SHA256=""
 RPC_URL="$DEFAULT_RPC" WAIT_SECS="$DEFAULT_WAIT_SECS" MIN_FREE_GIB="$DEFAULT_MIN_FREE_GIB"
 EXPECT_VERSION="" SESSION_KEYS="" MIN_BLOCK="" REFERENCE_RPC="" MAX_LAG_BLOCKS="$DEFAULT_MAX_LAG_BLOCKS"
 
@@ -639,7 +760,8 @@ while [ $# -gt 0 ]; do
 	case "$1" in
 		--docker) CONTAINER="$2"; shift 2 ;;
 		--systemd) UNIT="$2"; shift 2 ;;
-		--args) ARGS="$2"; shift 2 ;;
+		--args) ARGS="$2"; ARGS_GIVEN=1; shift 2 ;;
+		--role) ROLE="$2"; shift 2 ;;
 		--base-path) BASE_PATH="$2"; shift 2 ;;
 		--image) IMAGE="$2"; shift 2 ;;
 		--binary) BINARY="$2"; shift 2 ;;
@@ -656,6 +778,11 @@ while [ $# -gt 0 ]; do
 		*) echo "unknown option: $1" >&2; usage; exit 2 ;;
 	esac
 done
+
+case "$ROLE" in
+	""|validator|full) ;;
+	*) echo "--role must be 'validator' or 'full'" >&2; exit 2 ;;
+esac
 
 case "$MODE" in
 	pre) pre ;;

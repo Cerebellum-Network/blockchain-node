@@ -44,9 +44,9 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 
 1. **Keep the same base path, keystore and node key.** Point the new client at the same data
    directory (the same `--base-path`, or the same Docker volume mounted at `/data`). Your session keys
-   live in `<base path>/chains/cere_mainnet/keystore` and your network identity in
-   `<base path>/chains/cere_mainnet/network/secret_ed25519` (or wherever your `--node-key` /
-   `--node-key-file` flag points). Do not delete, move or purge anything.
+   live in `<base path>/chains/cere_mainnet/keystore` (or wherever your `--keystore-path` flag
+   points) and your network identity in `<base path>/chains/cere_mainnet/network/secret_ed25519` (or
+   wherever your `--node-key` / `--node-key-file` flag points). Do not delete, move or purge anything.
    - If you pass no `--base-path`, the default base path is `~/.local/share/<file name of the binary>`.
      Binary operators: the new binary must keep the **same file name** as the old one (normally
      `cere`), or you must add `--base-path` with your current path. Otherwise the node starts in a new,
@@ -184,10 +184,21 @@ It checks:
   (`Pre-sealed block` log lines)
 
 Validators must add `--session-keys <the hex you submitted with session.setKeys>`, together with
-`--docker`, `--systemd` or `--base-path`; the check fails without them on a validator node. This
-confirms that the restarted node holds all your session keys. The script asks the node
-(`author_hasSessionKeys`) if its RPC answers and allows it. Otherwise it checks the keystore files on
-disk. **Do not enable unsafe RPC methods (`--rpc-methods unsafe`) for this check.**
+`--docker`, `--systemd` or `--base-path`; the check fails without them on a validator node.
+- If the node's RPC answers and allows it, the script asks the node (`author_hasSessionKeys`). That
+  confirms the node can load all your session keys.
+- Otherwise the script checks the keystore directory on disk (honouring `--keystore-path`). It checks
+  that a non-empty key file exists for every session key, under that key's type (`gran`, `babe`,
+  `imon`, `audi`). This is a weaker check: it does not prove the files can be loaded. Your node
+  authoring blocks (`Pre-sealed block` in its logs) and taking part in finality is the final
+  confirmation.
+
+**Do not enable unsafe RPC methods (`--rpc-methods unsafe`) for this check.**
+
+When the script reads the node's logs, it needs the lines the node prints at startup (its version and
+role). If log rotation or a log file has removed them, the script says so. Docker operators can then
+add `--image cerebellumnetwork/pos-node@<R_IMAGE_DIGEST>`, and anyone can add
+`--role validator` (or `--role full`). The script does not silently skip the validator checks.
 
 If the node has only just restarted and is still catching up, wait a few minutes and run the check
 again.
