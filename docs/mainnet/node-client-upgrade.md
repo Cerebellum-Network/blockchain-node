@@ -11,9 +11,12 @@ A Mainnet runtime upgrade is planned after the deadline. The new runtime calls h
 older client cannot run the new runtime: it stops importing blocks at the upgrade block and stays
 stuck there.
 
-Client <R_VERSION> runs today's Mainnet runtime as well, so you can upgrade now. Your validator keeps
-producing blocks and voting on finality exactly as it does today. Nothing changes on chain when you
-upgrade the client.
+Client <R_VERSION> also runs today's Mainnet runtime, so you can upgrade before the runtime upgrade.
+Upgrading the client changes nothing on chain.
+
+**Plan for more memory.** In our test network (simulated, under CPU emulation, over a 4-hour window),
+nodes on the new client line used about 1.3–1.5 GiB of memory, against about 0.4 GiB for 5.1.0 nodes.
+Make sure your host has that headroom before you upgrade.
 
 This guide covers only the client. **Do not change your session keys.** A separate guide, sent after
 the runtime upgrade, covers the one session-key step that will be needed then.
@@ -28,6 +31,7 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 | Binary SHA-256    | `<R_BINARY_SHA256>`                           |
 | Release notes     | `<R_RELEASE_URL>`                             |
 | Platform          | Linux x86_64 (amd64) only                     |
+| Binary needs      | `<R_BINARY_OS_REQUIREMENT>`                   |
 | Check script      | `scripts/mainnet/upgrade-check.sh` in this repository |
 
 **Use the image by its digest, not by a tag.** Several published `v8.*` images are not suitable:
@@ -41,14 +45,22 @@ the runtime upgrade, covers the one session-key step that will be needed then.
    live in `<base path>/chains/cere_mainnet/keystore` and your network identity in
    `<base path>/chains/cere_mainnet/network/secret_ed25519` (or wherever your `--node-key` /
    `--node-key-file` flag points). Do not delete, move or purge anything.
-2. **Pass the database backend explicitly.** If your current command has no `--database` flag, add
-   `--database rocksdb`, which is the database earlier Cere clients use by default. If your current command already has
-   `--database paritydb` (or another value), keep that value unchanged. A client started without a
-   matching `--database` flag can open a new, empty database next to your existing one and resync
-   Mainnet from genesis, with no error.
+   - If you pass no `--base-path`, the default base path is `~/.local/share/<file name of the binary>`.
+     Binary operators: the new binary must keep the **same file name** as the old one (normally
+     `cere`), or you must add `--base-path` with your current path. Otherwise the node starts in a new,
+     empty directory.
+   - The new client refuses to start a validator that has no node key file and no `--node-key` /
+     `--node-key-file` (5.x generated one silently). The pre-flight check tells you if yours is missing.
+2. **Pass the database backend explicitly, matching what is on disk.** The pre-flight check finds
+   your database (RocksDB or ParityDB) and tells you which `--database` value to use. If your command
+   already has a `--database` flag that matches, keep it. A client started without a matching
+   `--database` flag can open a new, empty database next to your existing one and resync Mainnet from
+   genesis, with no error.
 3. **Change nothing else.** Keep `--chain`, `--name`, `--validator`, ports, RPC flags, telemetry and
-   bootnodes as they are. The only changes are the image (or binary) and, if it was missing,
-   `--database rocksdb`.
+   bootnodes as they are. The only changes are the image (or binary) and, if it was missing, the
+   `--database` flag. One exception: `--keystore-uri` (remote keystore) no longer exists in the new
+   client and a node passing it does not start. If you use it, contact us at `<SUPPORT_CHANNEL>`
+   before upgrading.
 
 ## Before you start
 
@@ -63,6 +75,10 @@ restart or change anything.
 ./upgrade-check.sh pre --systemd <unit-name> --binary /path/to/new/cere --binary-sha256 <R_BINARY_SHA256>
 ```
 
+If your systemd unit starts the node through a wrapper script or takes its flags from an
+`EnvironmentFile` variable, the check cannot see the flags and says so. Run it again with
+`--args "<the full cere command line>"`.
+
 It reports:
 
 - the current client, image or binary, and its command-line flags
@@ -71,7 +87,9 @@ It reports:
 - whether the keystore and node key are present
 - free disk space
 - for Docker, whether the release image you pulled has the expected digest
-- for binary operators, whether the new binary's SHA-256 matches
+- for binary operators, whether the new binary's SHA-256 matches and whether its file name keeps
+  the same default base path
+- the node's current best block. **Write it down**: the post-flight check needs it (`--min-block`)
 
 Fix anything marked `FAIL` before you continue.
 
@@ -84,11 +102,12 @@ Fix anything marked `FAIL` before you continue.
    ```
 
 2. Recreate the container with the **same** volume, ports, name and command. Change only the image
-   reference, and add `--database rocksdb` if your command did not already have a `--database`
-   flag.
+   reference, and add the `--database` flag the pre-flight check named if your command did not
+   already have one.
 
    With Docker Compose, edit only the `image:` line (and the command, if needed), then run
-   `docker compose up -d <service>`.
+   `docker compose up -d <service>`. Do not run `docker compose down` or `docker compose rm`, and do
+   not pass `--renew-anon-volumes`: if your data is on an anonymous volume, those discard it.
 
    With `docker run`, use your existing command and change only the image, for example:
 
@@ -97,7 +116,7 @@ Fix anything marked `FAIL` before you continue.
    docker run -d --name <container-name> \
      <your existing -p / -v / --restart options, unchanged> \
      cerebellumnetwork/pos-node@<R_IMAGE_DIGEST> \
-     /usr/local/bin/cere <your existing flags, unchanged> --database rocksdb
+     /usr/local/bin/cere <your existing flags, unchanged> --database <value from the pre-flight check>
    ```
 
    The image runs as user `cerenetwork` (uid 1000) with its data directory at `/data`, the same as
@@ -113,15 +132,19 @@ Fix anything marked `FAIL` before you continue.
 1. Download the binary and check its hash:
 
    ```sh
-   curl -fLo cere-<R_VERSION> <R_BINARY_URL>
-   echo "<R_BINARY_SHA256>  cere-<R_VERSION>" | sha256sum -c -
-   chmod +x cere-<R_VERSION>
-   ./cere-<R_VERSION> --version
+   mkdir -p cere-<R_VERSION> && cd cere-<R_VERSION>
+   curl -fLo cere <R_BINARY_URL>
+   echo "<R_BINARY_SHA256>  cere" | sha256sum -c -
+   chmod +x cere
+   ./cere --version
    ```
 
-2. Keep the old binary. Install the new one at the path your unit's `ExecStart` uses (or point
-   `ExecStart` at the new file). Add `--database rocksdb` to `ExecStart` if it has no `--database`
-   flag. Leave `--base-path` and every other flag unchanged.
+   The file is named `cere`, the same name as the binary you run today, so the default base path does
+   not change (rule 1).
+
+2. Install the new binary at the path your unit's `ExecStart` uses, under the same file name. Add the
+   `--database` flag the pre-flight check named to `ExecStart` if it has none. Leave `--base-path`
+   and every other flag unchanged.
 
 3. Restart:
 
@@ -135,30 +158,36 @@ Fix anything marked `FAIL` before you continue.
 Run the post-flight check against the node's local RPC (default `http://127.0.0.1:9944`):
 
 ```sh
-./upgrade-check.sh post --expect-version <R_VERSION> [--rpc http://127.0.0.1:9944] \
-  [--docker <container-name> | --systemd <unit-name>]
+./upgrade-check.sh post --expect-version <R_VERSION> --min-block <best block from the pre-flight> \
+  [--reference-rpc <a Mainnet HTTP RPC you trust>] [--rpc http://127.0.0.1:9944] \
+  [--session-keys <hex>] [--docker <container-name> | --systemd <unit-name>]
 ```
 
 It checks:
 
-- `system_version` starts with `<R_VERSION>`
+- `system_version` is exactly `<R_VERSION>` (plus the build's commit suffix). Release candidates and
+  other builds fail
 - the node has peers (`system_health`)
 - the best block **and** the finalized block both advance during the wait, and the gap between them
   is shown
-- the on-chain runtime version the node is running (it is still today's Mainnet runtime; that is
-  expected)
+- the node is no longer syncing, and its best block is past the one it had before the upgrade
+  (`--min-block`). A node that restarted from block #0 on a new database fails here
+- with `--reference-rpc`, that the node is within a few blocks of that RPC's head and runs the same
+  runtime version
 - with `--docker` / `--systemd`, how many blocks this node has authored since the restart
   (`Pre-sealed block` log lines)
 
-If you are a validator, also add `--session-keys <the hex you submitted with session.setKeys>`. This
-confirms that the restarted node holds all your session keys. It needs your RPC to allow unsafe
-methods on localhost, which is the default when the RPC listens only on 127.0.0.1. If your RPC does
-not allow them, the script says the check was skipped.
+Validators must add `--session-keys <the hex you submitted with session.setKeys>`; the check fails
+without it on a validator node. This confirms that the restarted node holds all your session keys.
+It needs your RPC to allow unsafe methods on localhost, which is the default when the RPC listens only
+on 127.0.0.1.
+
+If the node has only just restarted and is still catching up, wait a few minutes and run the check
+again.
 
 A validator authors a block only when BABE assigns it a slot, so a short window can show 0 authored
 blocks and still be healthy. Check again after an hour or so, or watch your logs for
-`🔖 Pre-sealed block for proposal at`. A node that follows the chain and has the right keys keeps
-authoring and voting on the current runtime.
+`🔖 Pre-sealed block for proposal at`.
 
 ## If something goes wrong
 
@@ -169,16 +198,27 @@ authoring and voting on the current runtime.
   the digest or SHA-256 again.
 - **Anything else.** Contact us at `<SUPPORT_CHANNEL>` before you delete or move any data.
 
+Switching back to your previous client has not been tested. After the runtime upgrade it is not
+possible at all, because the previous client cannot run the new runtime. If you hit a problem, contact
+us rather than switching back.
+
 ## If you do not upgrade by the deadline
 
 After the runtime upgrade, a node on an older client cannot import the upgrade block. It stops
 following the chain, so it cannot author blocks or vote on finality. Too many such validators would put
 Mainnet finality at risk.
 
+A validator that is still in the active set with an old client can be reported offline. That is an
+offence which can carry a slash for the validator and its nominators.
+
+The stuck node also keeps using memory. In our simulation, old-client nodes frozen at the upgrade
+block grew from about 0.4 GiB to 2.2–2.5 GiB within about 50 minutes, and another node on the same
+machine was killed for lack of memory. Do not leave an old client running next to other services.
+
 To protect the network, validators that have not upgraded by **<R_DEADLINE>** may be chilled by the
 Root (sudo) origin. Chilling removes them from the set of validator candidates for the next election.
-Your stake stays where it is. Once your node runs <R_VERSION> and is in sync, you can declare your
-intention to validate again (`staking.validate`) in the usual way.
+Chilling itself does not move or slash stake. Once your node runs <R_VERSION> and is in sync, you can
+declare your intention to validate again (`staking.validate`) in the usual way.
 
 We would much rather you upgrade early. If you need help or more time, contact us at
 `<SUPPORT_CHANNEL>` before the deadline.
