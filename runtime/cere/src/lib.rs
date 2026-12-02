@@ -118,12 +118,13 @@ use polkadot_sdk::sp_std::prelude::*;
 use polkadot_sdk::sp_version::NativeVersion;
 use polkadot_sdk::sp_version::RuntimeVersion;
 use static_assertions::const_assert;
-/// Implementations of some helper traits passed into runtime modules as associated types.
 pub mod hold_reindex;
+/// Implementations of some helper traits passed into runtime modules as associated types.
 pub mod impls;
-pub mod session_keys;
 pub mod legacy_billing;
+pub mod mainnet_switch;
 pub mod scheduler_cleanup;
+pub mod session_keys;
 /// Constant values used within the runtime.
 use cere_runtime_common::{
 	constants::{currency::*, time::*},
@@ -1683,11 +1684,7 @@ parameter_types! {
 impl polkadot_sdk::pallet_migrations::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	#[cfg(not(feature = "runtime-benchmarks"))]
-	type Migrations = (
-		pallet_ddc_payouts::migrations::v6::MigrateToV6<Runtime>,
-		pallet_ddc_payouts::migrations::v7::MigrateToV7<Runtime>,
-		pallet_ddc_payouts::migrations::v8::MigrateToV8<Runtime>,
-	);
+	type Migrations = ();
 	// type Migrations = pallet_ddc_customers::migrations::v5_mbm::LazyMigrationV4ToV5<Runtime>; // enable after migrating Cluster Gov Params
 	// Benchmarks need mocked migrations to guarantee that they succeed.
 	#[cfg(feature = "runtime-benchmarks")]
@@ -2098,17 +2095,14 @@ pub type CheckedExtrinsic = generic::CheckedExtrinsic<AccountId, RuntimeCall, Tx
 // 	>,
 // );
 
+/// The session keys upgrade (chain-safe on its own), then the Mainnet-only steps behind one pre-switch check,
+/// then clusters-gov v1 (it decodes clusters and nodes in their current layout, so it runs after the switch),
+/// then the storage versions of the pallets new on Mainnet.
 type Migrations = (
 	migrations::UpgradeSessionKeys,
-	pallet_ddc_clusters::migrations::v2_v7::MigrateV2ToV7<Runtime>,
-	pallet_ddc_clusters::migrations::v7::MigrateToV7<Runtime>,
-	pallet_ddc_nodes::migrations::v0_v3::MigrateV0ToV3<Runtime>,
-	pallet_ddc_nodes::migrations::v3::MigrateToV3<Runtime>,
+	mainnet_switch::MainnetSwitch,
 	pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>,
-	pallet_ddc_customers::migrations::v1_v5::BumpV1ToV5<Runtime>,
-	legacy_billing::PruneLegacyBilling<DdcPayouts>,
-	hold_reindex::ReindexDelegatedStakingHolds,
-	scheduler_cleanup::RemoveStaleAgenda,
+	mainnet_switch::InitNewPallets,
 );
 
 parameter_types! {

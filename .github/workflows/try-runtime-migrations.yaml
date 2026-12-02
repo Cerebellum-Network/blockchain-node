@@ -1,0 +1,129 @@
+name: Try-Runtime Migrations (Mainnet and Testnet)
+
+# Runs the cere runtime's upgrade against the live state of Mainnet and Testnet with every check on:
+# pre/post checks, decode of the entire state, try-state, and the idempotency (second run) pass.
+# On Mainnet the Mainnet-only steps must run (pre_switch = true); on Testnet none of them (pre_switch = false).
+# Manual dispatch only.
+
+on:
+  workflow_dispatch:
+    inputs:
+      network:
+        description: Chain to dry-run the upgrade against
+        required: true
+        default: all
+        type: choice
+        options:
+          - all
+          - mainnet
+          - testnet
+
+env:
+  # GH_READ_TOKEN rewrite through git's environment form, matching ci.yaml and check-try-runtime.yaml.
+  GIT_CONFIG_KEY_0: url.https://${{ secrets.GH_READ_TOKEN }}:x-oauth-basic@github.com/.insteadOf
+  GIT_CONFIG_VALUE_0: https://github.com/
+  WASM: ./target/release/wbuild/cere-runtime/cere_runtime.compact.compressed.wasm
+
+permissions:
+  contents: read
+
+jobs:
+  try-runtime:
+    name: Try-runtime on ${{ matrix.network }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - network: mainnet
+            uri: wss://archive.mainnet.cere.network/ws
+            expect_pre_switch: "true"
+          - network: testnet
+            uri: wss://archive.testnet.cere.network:443
+            expect_pre_switch: "false"
+    steps:
+      - name: Skip non-targeted network
+        id: gate
+        env:
+          WANT: ${{ inputs.network }}
+          NETWORK: ${{ matrix.network }}
+        run: |
+          if [ "$WANT" != "all" ] && [ "$WANT" != "$NETWORK" ]; then
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "skip=false" >> "$GITHUB_OUTPUT"
+          fi
+
+      - uses: actions/checkout@v4
+        if: steps.gate.outputs.skip == 'false'
+        with:
+          submodules: true
+
+      - name: Configure git authentication header
+        if: steps.gate.outputs.skip == 'false'
+        run: |
+          header_b64="$(printf 'x-access-token:%s' '${{ secrets.GH_READ_TOKEN }}' | base64 | tr -d '\n')"
+          echo "::add-mask::${header_b64}"
+          {
+            echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_1=http.https://github.com/.extraheader"
+            echo "GIT_CONFIG_VALUE_1=AUTHORIZATION: basic ${header_b64}"
+          } >> "$GITHUB_ENV"
+
+      - name: Install linux dependencies
+        if: steps.gate.outputs.skip == 'false'
+        run: sudo apt update && sudo apt install -y clang libclang-dev libssl-dev llvm libudev-dev protobuf-compiler
+
+      - name: Install toolchain and rust-src
+        if: steps.gate.outputs.skip == 'false'
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: 1.91.0
+          target: wasm32-unknown-unknown
+          components: rust-src
+          cache: false
+          rustflags: ""
+
+      - name: Cache try-runtime binary
+        id: trycli-cache
+        if: steps.gate.outputs.skip == 'false'
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/try-runtime
+          key: try-runtime-cli-v0.8.0-${{ runner.os }}
+
+      - name: Install try-runtime
+        if: steps.gate.outputs.skip == 'false' && steps.trycli-cache.outputs.cache-hit != 'true'
+        run: cargo install --git https://github.com/paritytech/try-runtime-cli --tag v0.8.0 --locked --force
+
+      - name: Build the cere runtime with try-runtime
+        if: steps.gate.outputs.skip == 'false'
+        run: cargo build --release --locked --features try-runtime --package cere-runtime
+
+      - name: Upgrade the live state with every check
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          RUST_LOG: runtime=info,try-runtime::cli=info
+          URI: ${{ matrix.uri }}
+        run: |
+          set -o pipefail
+          try-runtime --runtime "$WASM" \
+            on-runtime-upgrade --checks all --blocktime 6000 \
+            live --uri "$URI" 2>&1 | tee try-runtime.log
+
+      - name: The Mainnet steps ran exactly where expected
+        if: steps.gate.outputs.skip == 'false'
+        env:
+          EXPECT: ${{ matrix.expect_pre_switch }}
+        run: |
+          grep -q "try-runtime: pre_switch = ${EXPECT}" try-runtime.log || {
+            echo "::error::expected 'pre_switch = ${EXPECT}' in the try-runtime log"
+            grep -n 'pre_switch' try-runtime.log || true
+            exit 1
+          }
+
+      - uses: actions/upload-artifact@v4
+        if: always() && steps.gate.outputs.skip == 'false'
+        with:
+          name: try-runtime-${{ matrix.network }}
+          path: try-runtime.log
