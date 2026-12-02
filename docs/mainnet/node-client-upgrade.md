@@ -1,0 +1,375 @@
+<!--
+MAINTAINER NOTES. Not shown when the page is rendered. Remove nothing here; fill the placeholders.
+
+This page is a TEMPLATE. Every <PLACEHOLDER> below must be replaced before it is published to
+validators. For each one: what goes there, who or what produces it, why the guide needs it, and what
+must exist first.
+
+P1 <R_VERSION> — FILLED: 8.7.0. Tag v8.7.0 → 72052060ed29e1874c1a88dbccc97e86b1448bc2 on dev (owner
+   rulings I4, I5); nodes report "8.7.0-72052060ed2".
+   What:    the client version, e.g. 8.7.0. Exactly the `version` of node/cli/Cargo.toml (crate
+            cere-cli) on the release commit; nodes report it as "<R_VERSION>-<commit>".
+   Who:     set by the client version bump PR (blockchain-node PR #824, 8.7.0), merged into the
+            branch the release is built from.
+   Why:     operators and upgrade-check.sh (`post --expect-version`) compare it with what the node
+            reports. Every published v8 image (v8.5.0, v8.6.0) reports 8.0.1, so without a new
+            version the release cannot be told apart.
+   Needs:   the bump merged; the release commit frozen (no further client changes, owner ruling E1).
+
+P2 <R_IMAGE_DIGEST> — FILLED: sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724.
+   cerebellumnetwork/pos-node:8.7.0 (G2: tag without "v"; `latest` untouched), published by release-image.yaml
+   run 46865017493 from tag v8.7.0. It is a single linux/amd64 manifest, NOT a multi-arch index: ruling G3
+   ships amd64 first and arm64 later, which sequences F2 below. The text and the "Platform" row say amd64 only.
+   The notes below are the original requirement, kept for the arm64 follow-up.
+   What:    the sha256 digest of the MULTI-ARCH INDEX (manifest list) of
+            cerebellumnetwork/pos-node:v<R_VERSION>, in the form sha256:<64 hex>. The index must hold
+            both linux/amd64 and linux/arm64 images (owner ruling F2); `docker pull` by the index
+            digest then picks the host's platform. `docker buildx imagetools inspect
+            cerebellumnetwork/pos-node:v<R_VERSION>` prints it as "Digest:" with one "Platform:" line per
+            image.
+   Who:     the GitHub workflow "Publish docker image to DockerHub"
+            (.github/workflows/publish-docker-image-to-dockerhub.yaml). It runs when the GitHub
+            release for tag v<R_VERSION> is published, retags the image built for the release commit
+            and prints the digest. That workflow re-tags with `docker pull` / `docker tag` / `docker
+            push`, which carries ONE platform only, so as written it cannot publish a multi-arch index.
+            The arm64 build pipeline is being worked out: .github/workflows/manual-build.yaml builds
+            amd64 only, and an arm64 build takes over 6 h and is killed on the GitHub runner; the owner
+            suggests a multi-step build with caching (F2).
+   Why:     tags can be moved or reused, and several v8 tags are unsuitable. Operators pull and
+            verify by digest, and the pre-flight check refuses a tag.
+   Needs:   P1; tag v<R_VERSION> and its GitHub release, aligned by whoever the owner names (ruling
+            E2).
+
+P3 <R_BINARY_URL>, P4 <R_BINARY_SHA256> — RETIRED. The release is Docker-only (owner ruling F2). Binary
+   operators switch to the Docker image in this upgrade ("Switching from the binary to Docker").
+
+P5 <R_RELEASE_URL> — FILLED: https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v8.7.0
+   There is no GitHub Release object (G4); that URL shows the annotated tag and its release notes.
+   What:    https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v<R_VERSION>
+   Who:     whoever publishes the GitHub release (ruling E2).
+   Why:     release notes and the provenance of the image.
+   Needs:   P1 and the published release.
+
+P6 <R_BINARY_OS_REQUIREMENT> — RETIRED. Docker-only: the image carries its own userland
+   (phusion/baseimage:jammy-1.0.1), so the host's glibc does not matter. The host needs Docker on Linux,
+   amd64 only for this release (the "Platform" row; G3).
+P7 <R_HARDWARE_REQUIREMENT> — FILLED by owner ruling F3: validators need at least 16 GB of RAM. CPU and
+   disk are not specified. Ruling F3 states nothing for RPC and archive nodes.
+
+P8 <R_DEADLINE>
+   What:    date and time (UTC) by which nodes must run <R_VERSION>.
+   Who:     the owner.
+   Why:     it is the date after which validators still on an old client may be chilled (rulings
+            "Validators that don't upgrade by a deadline are evicted by sudo" and E7). It must fall
+            before the runtime upgrade that needs the new host functions; the owner's planned window
+            for that upgrade is 2026-12-14..18 (ruling D2). The plan's draft sequence asks for at least
+            14 days between the release (P1-P5) and the deadline. Reconcile the two before setting it.
+   Needs:   P1, P2, P5 published; the date of the runtime upgrade.
+
+P9 <SUPPORT_CHANNEL>
+   What:    where operators ask for help (e.g. a Discord channel or email address).
+   Who:     the owner / Marketing.
+   Why:     the guide tells operators to contact us instead of deleting data or switching back.
+   Needs:   nothing.
+
+P10 <UPGRADE_CHECK_URL> — NOT FILLED. scripts/mainnet/upgrade-check.sh is not at tag v8.7.0 (this PR was not
+   merged before the tag), so the tag-pinned URL below would 404. It needs a pinned ref that contains the
+   script, e.g. this PR's merge commit once merged; the owner decides.
+   What:    a raw download URL of scripts/mainnet/upgrade-check.sh at the release tag, e.g.
+            https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/v<R_VERSION>/scripts/mainnet/upgrade-check.sh
+   Who:     follows from the release tag once this PR (#823) is merged into the release branch.
+   Why:     operators run it before and after the upgrade; a tag-pinned URL cannot change under them.
+   Needs:   this PR merged into the branch the tag is cut from; P1.
+
+CENSUS EXPECTED TOKEN (T-1, designer r48 rule): 8.7.0-72052060ed2, the release's version string after the
+   implementation prefix is stripped. Confirm it against the agent string rpc-1 reports once it runs 8.7.0.
+
+Not a placeholder for us: "<a Mainnet HTTP RPC you trust>" in the post-flight command is filled in
+by the operator. Cere may offer its public endpoint here; the HTTP form of
+wss://rpc.mainnet.cere.network/ws has not been checked.
+
+PREREQUISITES FOR PUBLISHING THIS GUIDE, IN ORDER
+ 1. Client version bump merged (PR #824) and carried to the release branch; no other client change
+    (rulings E1, E2).
+ 2. Release commit frozen. Its client must provide every host function the target runtime imports,
+    open existing Mainnet databases in place without new flags, and follow Mainnet on the current
+    runtime (the plan's release gates).
+ 3. DONE for amd64: tag v8.7.0 and pos-node:8.7.0 (sha256:4cffcc09a4d0…) published (I3–I5; G2, G3, G4) -> P2, P5.
+    arm64 follows later (G3).
+ 4. Rolled out first on Cere's own Mainnet nodes, with findings recorded (ruling E3). Each production
+    act is approved by the owner when it starts.
+ 5. Deadline set against the runtime-upgrade date (P8); support channel chosen (P9).
+ 6. This PR merged so the script exists at the release tag -> P10.
+ 7. All placeholders filled, the page re-checked, then handed to Marketing.
+-->
+
+# Cere Mainnet: node client upgrade to 8.7.0
+
+Audience: everyone who runs a Cere Mainnet validator, RPC node or archive node.
+
+Deadline: **<R_DEADLINE>** <!-- P8: owner sets; see maintainer notes -->
+
+## Why this upgrade is needed
+
+A Mainnet runtime upgrade is planned after the deadline. The new runtime calls host functions
+(`ext_ddc_dac_*`) that client 8.7.0 provides and older clients (5.x, 7.x) do not. A node on an
+older client cannot run the new runtime: it stops importing blocks at the upgrade block and stays
+stuck there.
+
+Client 8.7.0 also runs today's Mainnet runtime, so you can upgrade before the runtime upgrade.
+Upgrading the client changes nothing on chain.
+
+**Validators need at least 16 GB of RAM.** The new client uses more memory than 5.x. In our simulation
+(a local test network under CPU emulation, not Mainnet, observed for about 2 h 40 min), nodes on the new
+client line used between about 1.3 and 3.4 GiB, against about 0.4 GiB for 5.1.0 nodes before the
+upgrade. One new-client node grew steadily to about 3.4 GiB and was killed twice; the first kill was for
+lack of memory. Watch your node's memory after the upgrade.
+
+This guide covers only the client. **Do not change your session keys.** A separate guide, sent after
+the runtime upgrade, covers the one session-key step that will be needed then.
+
+## What you need
+
+<!-- Rows map to maintainer notes: Version P1, Docker image P2, Release notes P5, Check script P10.
+     Hardware is owner ruling F3. -->
+| Item              | Value                                         |
+|-------------------|-----------------------------------------------|
+| Version           | `8.7.0`                                 |
+| Docker image      | `cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724` |
+| Release notes     | `https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v8.7.0`                             |
+| Platform          | Docker on Linux, amd64 (x86_64)               |
+| Hardware          | Validators: at least 16 GB of RAM             |
+| Check script      | `<UPGRADE_CHECK_URL>`                         |
+
+**The release is a Docker image only.** If you run the `cere` binary today (for example under
+systemd), you switch to the Docker image in this upgrade; see "Switching from the binary to Docker"
+below. The image is for linux/amd64 (x86_64) hosts. An arm64 image is not published yet; if your node runs
+on arm64, contact us at `<SUPPORT_CHANNEL>` before upgrading.
+
+**Use the image by its digest, not by a tag.** Several published `v8.*` images are not suitable:
+`v8.1.0-rc1` lacks some of the required host functions, and `v8.5.0` / `v8.6.0` report version
+`8.0.1`. "Any v8 image" is not enough. Only the digest above is the release.
+
+## The three rules
+
+1. **Keep the same base path, keystore and node key.** Point the new client at the same data
+   directory (the same `--base-path`, or the same Docker volume mounted at `/data`). Your session keys
+   live in `<base path>/chains/cere_mainnet/keystore` (or wherever your `--keystore-path` flag
+   points) and your network identity in `<base path>/chains/cere_mainnet/network/secret_ed25519` (or
+   wherever your `--node-key` / `--node-key-file` flag points). Do not delete, move or purge anything.
+   - Binary operators: your base path is the directory the pre-flight check reports (by default
+     `~/.local/share/cere` of the user the node runs as). It becomes the container's `/data`.
+   - The new client refuses to start a validator that has no node key file and no `--node-key` /
+     `--node-key-file` (5.x generated one silently). The pre-flight check tells you if yours is missing.
+2. **Pass the database backend explicitly, matching what is on disk.** The pre-flight check finds
+   your database (RocksDB or ParityDB) and tells you which `--database` value to use. If your command
+   already has a `--database` flag that matches, keep it. A client started without a matching
+   `--database` flag can open a new, empty database next to your existing one and resync Mainnet from
+   genesis, with no error.
+3. **Change nothing else.** Keep `--chain`, `--name`, `--validator`, ports, RPC flags, telemetry and
+   bootnodes as they are. The only changes are the image and, if it was missing, the
+   `--database` flag. One exception: `--keystore-uri` (remote keystore) no longer exists in the new
+   client and a node passing it does not start. If you use it, contact us at `<SUPPORT_CHANNEL>` <!-- P9 -->
+   before upgrading.
+
+## Before you start
+
+Run the pre-flight check on the host, against your running node. It only reads. It does not stop,
+restart or change anything.
+
+```sh
+curl -fLO <UPGRADE_CHECK_URL>   # P10
+chmod +x upgrade-check.sh
+
+# Docker
+./upgrade-check.sh pre --docker <container-name> --image cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+
+# Binary under systemd (checks the node you run today, before you switch to Docker)
+./upgrade-check.sh pre --systemd <unit-name>
+```
+
+If your systemd unit starts the node through a wrapper script or takes its flags from an
+`EnvironmentFile` variable, the check cannot see the flags and says so. Run it again with
+`--args "<the full cere command line>"`.
+
+It reports:
+
+- the current client, image or binary, and its command-line flags
+- which base path is in use and which database it finds there (RocksDB or ParityDB), and which
+  `--database` flag that means you need
+- whether the keystore and node key are present
+- free disk space
+- for Docker, whether the release image you pulled has the expected digest
+- the node's current best block. **Write it down**: the post-flight check needs it (`--min-block`)
+
+Fix anything marked `FAIL` before you continue.
+
+## Upgrade: Docker
+
+1. Pull the release by digest:
+
+   ```sh
+   docker pull cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   ```
+
+2. Recreate the container with the **same** volume, ports, name and command. Change only the image
+   reference, and add the `--database` flag the pre-flight check named if your command did not
+   already have one.
+
+   With Docker Compose, edit only the `image:` line (and the command, if needed), then run
+   `docker compose up -d <service>`. Do not run `docker compose down` or `docker compose rm`, and do
+   not pass `--renew-anon-volumes`: if your data is on an anonymous volume, those discard it.
+
+   With `docker run`, use your existing command and change only the image, for example:
+
+   ```sh
+   docker stop <container-name> && docker rm <container-name>
+   docker run -d --name <container-name> \
+     <your existing -p / -v / --restart options, unchanged> \
+     cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724 \
+     /usr/local/bin/cere <your existing flags, unchanged> --database <value from the pre-flight check>
+   ```
+
+   The image runs as user `cerenetwork` (uid 1000) with its data directory at `/data`, the same as
+   earlier `pos-node` images. A volume that worked before keeps working.
+
+   **If your container was started without a `-v` option for `/data`**, Docker put your data in an
+   anonymous volume. A new container does not reuse it: it would start with an empty database and an
+   empty keystore. The pre-flight check reports this and prints the volume name. Pass it explicitly
+   to the new container as `-v <volume-name>:/data`.
+
+## Switching from the binary to Docker
+
+If you run the `cere` binary today, the upgrade moves the node into the release image. It keeps the
+same data directory, keys and flags.
+
+1. Run the pre-flight check against the running node (`pre --systemd <unit-name>`, above). Note the
+   **base path**, the **`--database` value** and the **best block** it reports.
+
+2. Pull the release by digest:
+
+   ```sh
+   docker pull cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   ```
+
+3. Stop the binary and keep it from starting again:
+
+   ```sh
+   sudo systemctl stop <unit-name>
+   sudo systemctl disable <unit-name>
+   ```
+
+4. The image runs as user `cerenetwork` (uid 1000). Give it your data directory:
+
+   ```sh
+   sudo chown -R 1000:1000 <base path>
+   ```
+
+   If your flags point `--keystore-path` or `--node-key-file` outside the base path, do the same for
+   those paths.
+
+5. Start the node from the image. Mount the base path at `/data` and pass `--base-path /data`; keep every
+   other flag from your unit's `ExecStart`, and add the `--database` value from step 1 if it was missing:
+
+   ```sh
+   docker run -d --name cere-node --restart unless-stopped --network host \
+     -v <base path>:/data \
+     cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724 \
+     /usr/local/bin/cere --base-path /data <your other flags, unchanged> --database <value from step 1>
+   ```
+
+   - `--network host` keeps the ports your node uses today, and its RPC stays on `127.0.0.1` of the host.
+   - If your flags include `--keystore-path` or `--node-key-file`, add `-v <path>:<path>` for each, so
+     the container sees them at the same path.
+   - Remove any `--base-path` your flags already had; `--base-path /data` replaces it.
+
+6. Run the post-flight check with `--docker cere-node` (next section).
+
+## After the restart
+
+Run the post-flight check on the host. It reads the node's local RPC (default
+`http://127.0.0.1:9944`) when it answers. A validator's RPC is often not reachable from the host (for
+example inside a container without `--unsafe-rpc-external`). In that case, pass `--docker` and the
+script reads the node's own logs instead. **Do not open or widen your node's RPC
+for this check.**
+
+```sh
+./upgrade-check.sh post --expect-version 8.7.0 --min-block <best block from the pre-flight> \
+  [--reference-rpc <a Mainnet HTTP RPC you trust>] [--rpc http://127.0.0.1:9944] \
+  [--session-keys <hex>] [--docker <container-name>]
+```
+
+It checks:
+
+- `system_version` is exactly `8.7.0-72052060ed2` (`8.7.0` plus the build's commit suffix). Release candidates and
+  other builds fail
+- the node has peers (`system_health`)
+- the best block **and** the finalized block both advance during the wait, and the gap between them
+  is shown
+- the node is no longer syncing, and its best block is past the one it had before the upgrade
+  (`--min-block`). A node that restarted from block #0 on a new database fails here
+- with `--reference-rpc`, that the node is within a few blocks of that RPC's head and, when the node's
+  RPC answers, runs the same runtime version
+- with `--docker`, how many blocks this node has authored since the restart
+  (`Pre-sealed block` log lines)
+
+Validators must add `--session-keys <the hex you submitted with session.setKeys>`, together with
+`--docker` (or `--base-path`); the check fails without them on a validator node.
+- If the node's RPC answers and allows it, the script asks the node (`author_hasSessionKeys`). That
+  confirms the node can load all your session keys.
+- Otherwise the script checks the keystore directory on disk (honouring `--keystore-path`). It checks
+  that a non-empty key file exists for every session key, under that key's type (`gran`, `babe`,
+  `imon`, `audi`). This is a weaker check: it does not prove the files can be loaded. Your node
+  authoring blocks (`Pre-sealed block` in its logs) and taking part in finality is the final
+  confirmation.
+
+**Do not enable unsafe RPC methods (`--rpc-methods unsafe`) for this check.**
+
+When the script reads the node's logs, it needs the lines the node prints at startup (its version and
+role). If log rotation has removed them, the script says so. You can then add
+`--image cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`, and
+`--role validator` (or `--role full`). The script does not silently skip the validator checks.
+
+If the node has only just restarted and is still catching up, wait a few minutes and run the check
+again.
+
+A validator authors a block only when BABE assigns it a slot, so a short window can show 0 authored
+blocks and still be healthy. Check again after an hour or so, or watch your logs for
+`🔖 Pre-sealed block for proposal at`.
+
+## If something goes wrong
+
+- **The node starts syncing from block #0.** It has opened a new, empty database. Stop it at once.
+  Check that the base path or volume is the same as before and that the `--database` flag matches the
+  database the pre-flight check found. Do not delete the old database directory.
+- **The node fails to start with an error about `--database`.** The image is not the release. Check
+  the digest again.
+- **The container exits with "Permission denied" on its data.** The data directory is not owned by
+  uid 1000; see step 4 of "Switching from the binary to Docker".
+- **Anything else.** Contact us at `<SUPPORT_CHANNEL>` before you delete or move any data.
+
+Switching back to your previous client has not been tested. After the runtime upgrade it is not
+possible at all, because the previous client cannot run the new runtime. If you hit a problem, contact
+us rather than switching back.
+
+## If you do not upgrade by the deadline
+
+After the runtime upgrade, a node on an older client cannot import the upgrade block. It stops
+following the chain, so it cannot author blocks or vote on finality. Too many such validators would put
+Mainnet finality at risk.
+
+A validator that is still in the active set with an old client can be reported offline. That is an
+offence which can carry a slash for the validator and its nominators.
+
+The stuck node also keeps using memory. In our simulation (local, CPU-emulated), old-client nodes
+frozen at the upgrade block grew from about 0.4 GiB to 2.2–2.5 GiB within about 50 minutes and to
+about 2.5–3.1 GiB later in the same run, and another node on the same machine was killed for lack of memory.
+Do not leave an old client running next to other services.
+
+To protect the network, validators that have not upgraded by **<R_DEADLINE>** may be chilled by the
+Root (sudo) origin. Chilling removes them from the set of validator candidates for the next election.
+Chilling itself does not move or slash stake. Once your node runs 8.7.0 and is in sync, you can
+declare your intention to validate again (`staking.validate`) in the usual way.
+
+We would much rather you upgrade early. If you need help or more time, contact us at
+`<SUPPORT_CHANNEL>` before the deadline.
