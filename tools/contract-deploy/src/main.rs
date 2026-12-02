@@ -12,7 +12,7 @@
 
 mod defaults;
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use anyhow::{anyhow, bail, Context, Result};
 use blake2::digest::consts::U32;
@@ -46,21 +46,27 @@ struct Args {
 #[derive(Subcommand)]
 enum Cmd {
 	Instantiate {
+		/// An inputs file (e.g. mainnet/inputs.json): code, expected code hash and cluster id, each overridable.
+		#[arg(long)]
+		inputs: Option<PathBuf>,
 		/// The contract's wasm.
 		#[arg(long)]
-		code: PathBuf,
+		code: Option<PathBuf>,
 		#[arg(long)]
-		expected_code_hash: H256,
+		expected_code_hash: Option<H256>,
 		/// The account that will sign the instantiation (hex).
 		#[arg(long)]
 		deployer: H256,
 		/// Constructor `new(cluster_id: [u8; 20], unlock_delay_blocks: u32)`.
 		#[arg(long)]
-		cluster_id: String,
+		cluster_id: Option<String>,
 		#[arg(long)]
 		unlock_delay: u32,
 		#[arg(long, default_value = "0x")]
 		salt: String,
+		/// Encode `Sudo::sudo_as(deployer, instantiate_with_code(..))` for the sudo key to sign, as Testnet did.
+		#[arg(long)]
+		via_sudo_as: bool,
 		#[arg(long)]
 		out: PathBuf,
 	},
@@ -121,6 +127,19 @@ fn call(pallet: &str, name: &str, fields: Vec<(&str, Value)>) -> Value {
 	Value::unnamed_variant(pallet, [Value::named_variant(name, fields)])
 }
 
+/// The fields of an inputs file (mainnet/inputs.json) the tool reads.
+#[derive(serde::Deserialize)]
+struct Inputs {
+	code: String,
+	expected_code_hash: H256,
+	cluster_id: String,
+}
+
+fn read_inputs(p: &Path) -> Result<Inputs> {
+	serde_json::from_slice(&std::fs::read(p).with_context(|| format!("read {}", p.display()))?)
+		.map_err(Into::into)
+}
+
 #[derive(Serialize)]
 struct Encoded {
 	description: String,
@@ -162,15 +181,19 @@ fn decode_head(input: &mut &[u8]) -> Result<DryRun> {
 	Ok(DryRun { gas_required, storage_charge: if kind == 1 { amount } else { 0 } })
 }
 
-async fn instantiate(
-	api: &Client,
+/// What `instantiate` deploys, and how it is wrapped.
+struct Deploy {
 	code: Vec<u8>,
 	expected: H256,
 	deployer: H256,
 	cid: [u8; 20],
 	unlock: u32,
 	salt: Vec<u8>,
-) -> Result<(Encoded, [u8; 32])> {
+	via_sudo_as: bool,
+}
+
+async fn instantiate(api: &Client, d: Deploy) -> Result<(Encoded, [u8; 32])> {
+	let Deploy { code, expected, deployer, cid, unlock, salt, via_sudo_as } = d;
 	let got = blake2_256(&code);
 	if got != expected.0 {
 		bail!(
@@ -214,27 +237,36 @@ async fn instantiate(
 	}
 	let margin = |x: u64| x + x * GAS_MARGIN_PCT / 100;
 	let (rt, ps) = (margin(head.gas_required.0), margin(head.gas_required.1));
-	let p = dynamic::tx(
-		"Contracts",
-		"instantiate_with_code",
-		vec![
-			("value", Value::u128(0)),
-			(
-				"gas_limit",
-				Value::named_composite([
-					("ref_time", Value::u128(rt as u128)),
-					("proof_size", Value::u128(ps as u128)),
-				]),
-			),
-			(
-				"storage_deposit_limit",
-				Value::unnamed_variant("Some", [Value::u128(head.storage_charge)]),
-			),
-			("code", Value::from_bytes(&code)),
-			("data", Value::from_bytes(&data)),
-			("salt", Value::from_bytes(&salt)),
-		],
-	);
+	let fields = vec![
+		("value", Value::u128(0)),
+		(
+			"gas_limit",
+			Value::named_composite([
+				("ref_time", Value::u128(rt as u128)),
+				("proof_size", Value::u128(ps as u128)),
+			]),
+		),
+		(
+			"storage_deposit_limit",
+			Value::unnamed_variant("Some", [Value::u128(head.storage_charge)]),
+		),
+		("code", Value::from_bytes(&code)),
+		("data", Value::from_bytes(&data)),
+		("salt", Value::from_bytes(&salt)),
+	];
+	let (p, signer) = if via_sudo_as {
+		let inner = Value::unnamed_variant(
+			"Contracts",
+			[Value::named_variant("instantiate_with_code", fields)],
+		);
+		let who = Value::unnamed_variant("Id", [Value::from_bytes(deployer.0)]);
+		(
+			dynamic::tx("Sudo", "sudo_as", vec![("who", who), ("call", inner)]),
+			"sudo key".to_string(),
+		)
+	} else {
+		(dynamic::tx("Contracts", "instantiate_with_code", fields), hex0x(&deployer.0))
+	};
 	let notes = vec![
 		format!("predicted contract address {}", hex0x(&address)),
 		format!("gas limit = dry run + {GAS_MARGIN_PCT}%: ref_time {rt}, proof_size {ps}"),
@@ -243,8 +275,13 @@ async fn instantiate(
 	];
 	let e = encoded(
 		api,
-		format!("instantiate code {} for cluster {}", hex0x(&got), hex0x(&cid)),
-		hex0x(&deployer.0),
+		format!(
+			"instantiate code {} for cluster {} as {}",
+			hex0x(&got),
+			hex0x(&cid),
+			hex0x(&deployer.0)
+		),
+		signer,
 		&p,
 		notes,
 	)?;
@@ -481,24 +518,50 @@ async fn main() -> Result<()> {
 		.with_context(|| format!("connect {}", args.rpc))?;
 	match args.cmd {
 		Cmd::Instantiate {
+			inputs,
 			code,
 			expected_code_hash,
 			deployer,
 			cluster_id: c,
 			unlock_delay,
 			salt,
+			via_sudo_as,
 			out,
 		} => {
-			let code = std::fs::read(&code).context("read code")?;
+			let inp = match &inputs {
+				Some(p) => {
+					Some((p.parent().map(Path::to_path_buf).unwrap_or_default(), read_inputs(p)?))
+				},
+				None => None,
+			};
+			let code = match (code, &inp) {
+				(Some(c), _) => c,
+				(None, Some((dir, i))) => dir.join(&i.code),
+				(None, None) => bail!("--code or --inputs is required"),
+			};
+			let expected = match (expected_code_hash, &inp) {
+				(Some(h), _) => h,
+				(None, Some((_, i))) => i.expected_code_hash,
+				(None, None) => bail!("--expected-code-hash or --inputs is required"),
+			};
+			let c = match (c, &inp) {
+				(Some(c), _) => c,
+				(None, Some((_, i))) => i.cluster_id.clone(),
+				(None, None) => bail!("--cluster-id or --inputs is required"),
+			};
+			let code = std::fs::read(&code).with_context(|| format!("read {}", code.display()))?;
 			let salt = hex::decode(salt.trim_start_matches("0x"))?;
 			let (e, address) = instantiate(
 				&api,
-				code,
-				expected_code_hash,
-				deployer,
-				cluster_id(&c)?,
-				unlock_delay,
-				salt,
+				Deploy {
+					code,
+					expected,
+					deployer,
+					cid: cluster_id(&c)?,
+					unlock: unlock_delay,
+					salt,
+					via_sudo_as,
+				},
 			)
 			.await?;
 			eprintln!("{} -> predicted {}; hash {}", e.description, hex0x(&address), e.call_hash);
@@ -535,6 +598,16 @@ async fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
 	use super::*;
+
+	#[test]
+	fn the_bundled_mainnet_code_has_its_recorded_hash() {
+		let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("mainnet");
+		let i = read_inputs(&dir.join("inputs.json")).unwrap();
+		let code = std::fs::read(dir.join(&i.code)).unwrap();
+		assert_eq!(H256(blake2_256(&code)), i.expected_code_hash);
+		assert_eq!(code.len(), 27_490);
+		assert_eq!(cluster_id(&i.cluster_id).unwrap().len(), 20);
+	}
 
 	#[test]
 	fn selectors_follow_the_ink_default_rule() {

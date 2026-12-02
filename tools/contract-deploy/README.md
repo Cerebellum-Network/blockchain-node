@@ -9,6 +9,12 @@ at it. It never signs or submits.
   `Contracts::instantiate_with_code` for the deployer to sign. The constructor is `new(cluster_id,
   unlock_delay_blocks)`, with ink!'s default selector. The dry run fails while the runtime's contracts are
   disabled, so it cannot be prepared before E.
+- `instantiate --inputs mainnet/inputs.json --deployer <acct> --unlock-delay <n> [--via-sudo-as]` takes the code,
+  expected hash and cluster id from the inputs file. `mainnet/` bundles the exact Testnet code
+  (`customer_deposit_0x42baa8e1.wasm`, read from Testnet's `PristineCode`) and Dragon-1's cluster id; a unit test
+  pins the wasm to its hash. `--via-sudo-as` encodes `Sudo::sudo_as(deployer, instantiate_with_code(..))` for the
+  sudo key to sign, the shape Testnet used. The deployer and `unlock_delay_blocks` are owner decisions and stay
+  inputs.
 - `params --cluster-id <id> --contract <addr>` reads the live `DdcClusters::ClustersGovParams(cluster)` and
   replaces only `customer_deposit_contract` (the call replaces the whole struct). It refuses unless exactly that
   field differs, then encodes `sudo(DdcClustersGov::update_cluster_protocol(cluster, params))`. `--from-defaults`
