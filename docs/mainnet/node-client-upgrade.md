@@ -206,6 +206,10 @@ Fix anything marked `FAIL` before you continue.
 
 ## Upgrade: Docker
 
+**Never paste the output of `docker inspect`, `docker ps --no-trunc` or your container's command line
+anywhere public (chat, tickets, forums).** On a validator the command line usually holds `--node-key`,
+the node's private network key. When you share details with us, share the version and log lines only.
+
 1. Pull the release by digest:
 
    ```sh
@@ -219,6 +223,26 @@ Fix anything marked `FAIL` before you continue.
    With Docker Compose, edit only the `image:` line (and the command, if needed), then run
    `docker compose up -d <service>`. Do not run `docker compose down` or `docker compose rm`, and do
    not pass `--renew-anon-volumes`: if your data is on an anonymous volume, those discard it.
+
+   **If your compose file takes the image from `.env`**, for example
+   `image: cerebellumnetwork/pos-node:${VERSION}`, leave the compose `image:` line as it is and change
+   only the `VERSION=` line in `.env`. Pin the digest there too, so a later `docker compose pull` cannot
+   move you to another image:
+
+   ```sh
+   VERSION=8.7.0@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   ```
+
+   Change nothing else in `.env`: it often holds the node's other settings. Then run
+   `docker compose up -d --no-deps <service>`.
+
+   To check which image the running container uses, without printing its command line:
+
+   ```sh
+   docker image inspect --format '{{json .RepoDigests}}' "$(docker inspect --format '{{.Image}}' <container-name>)"
+   ```
+
+   It must list `cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`.
 
    With `docker run`, use your existing command and change only the image, for example:
 
@@ -286,6 +310,27 @@ same data directory, keys and flags.
 6. Run the post-flight check with `--docker cere-node` (next section).
 
 ## After the restart
+
+**The first start takes a few minutes. Do not restart the node during it.** Client 8.7.0 opens your
+existing database in place. On one of our Mainnet validators the log showed the
+`Database: RocksDb at …` line and then nothing for 2 minutes 18 seconds, after which the node continued
+and its RPC came up. A restart in that window only starts the wait again.
+
+After that, the node reconnects to the network. On our validator it had 8 peers about a minute after its
+RPC came up and 9 to 12 later in the first hour, and it authored its first block about 17 minutes after
+the restart. A validator authors only at its own BABE slots, so the first block can take longer. That is
+normal.
+
+What we checked on our own validator, and what you can check too:
+
+- the version string is `8.7.0-72052060ed2` (`system_version`);
+- the peer id is the same as before the upgrade (`system_localPeerId` before and after): the node kept
+  its network key;
+- `author_hasSessionKeys` with your session keys returns `true`;
+- the best and finalized blocks stay within a few blocks of a reference node you trust;
+- at least one `🔖 Pre-sealed block for proposal at` line appears within the first hour.
+
+The post-flight check below covers most of these.
 
 Run the post-flight check on the host. It reads the node's local RPC (default
 `http://127.0.0.1:9944`) when it answers. A validator's RPC is often not reachable from the host (for
