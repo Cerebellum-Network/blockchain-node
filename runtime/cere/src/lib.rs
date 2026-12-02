@@ -1146,7 +1146,7 @@ where
 			polkadot_sdk::pallet_transaction_payment::ChargeTransactionPayment::<Runtime>::from(
 				tip,
 			),
-			// frame_metadata_hash_extension commented out — coupled to hyperbridge for now.
+			polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash::<Runtime>::new(false),
 			polkadot_sdk::frame_system::WeightReclaim::<Runtime>::new(),
 		);
 		let raw_payload = SignedPayload::new(call, tx_ext)
@@ -2090,7 +2090,7 @@ pub type TxExtension = (
 	polkadot_sdk::frame_system::CheckNonce<Runtime>,
 	polkadot_sdk::frame_system::CheckWeight<Runtime>,
 	polkadot_sdk::pallet_transaction_payment::ChargeTransactionPayment<Runtime>,
-	// polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
+	polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
 	polkadot_sdk::frame_system::WeightReclaim<Runtime>,
 );
 

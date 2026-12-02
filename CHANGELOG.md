@@ -31,7 +31,15 @@ reach those funds. Devnet and testnet already charge the contract and are unaffe
 
 ## [7.3.3]
 
-- [C,D] Update to Polkadot-Stable2503 crate version
+- [C,D] Update to Polkadot-Stable2506 crate version
+
+## [7.3.5]
+
+- [C,D] Fix Nomination Pool withdrawal issue
+
+## [7.3.4]
+
+- [C,D] Enable smart contracts
 
 ## [7.3.3]
 
