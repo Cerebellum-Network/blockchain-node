@@ -2098,6 +2098,7 @@ pub type CheckedExtrinsic = generic::CheckedExtrinsic<AccountId, RuntimeCall, Tx
 type Migrations = (
 	migrations::UpgradeSessionKeys,
 	pallet_ddc_clusters::migrations::v7::MigrateToV7<Runtime>,
+	pallet_ddc_nodes::migrations::v0_v3::MigrateV0ToV3<Runtime>,
 	pallet_ddc_nodes::migrations::v3::MigrateToV3<Runtime>,
 	pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>,
 );

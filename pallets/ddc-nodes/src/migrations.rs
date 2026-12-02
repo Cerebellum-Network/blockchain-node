@@ -549,7 +549,7 @@ pub mod v3 {
 	use super::*;
 	use crate::storage_node::{StorageNode, StorageNodeProps as LiveStorageNodeProps};
 
-	fn live_mode(mode: StorageNodeMode) -> ddc_primitives::StorageNodeMode {
+	pub(crate) fn live_mode(mode: StorageNodeMode) -> ddc_primitives::StorageNodeMode {
 		match mode {
 			StorageNodeMode::Full => ddc_primitives::StorageNodeMode::Full,
 			StorageNodeMode::Storage => ddc_primitives::StorageNodeMode::Storage,
@@ -649,7 +649,7 @@ pub mod v3 {
 	}
 
 	#[cfg(test)]
-	mod test {
+	pub(crate) mod test {
 		use super::*;
 		use crate::mock::{ExtBuilder, Test};
 
@@ -671,7 +671,7 @@ pub mod v3 {
 		}
 
 		// A devnet node as stored at spec 80031: ssl=true, domain storage-7.devnet.ddc-dragon.com.
-		const DEVNET_STORAGE_NODE: &str = "1f50f1455f60f5774564233d321a116ca45ae3188b2200999445706d04839d721e6cbb4d6962292e5210b8c986ce0d86fe00db6620c58a23b91bc428438b7125017f82864e4f097e63d04cc279e4d8d2eb45a42ffa3c3137382e3235312e3232382e3136357c73746f726167652d372e6465766e65742e6464632d647261676f6e2e636f6d01901f82236e2302";
+		pub(crate) const DEVNET_STORAGE_NODE: &str = "1f50f1455f60f5774564233d321a116ca45ae3188b2200999445706d04839d721e6cbb4d6962292e5210b8c986ce0d86fe00db6620c58a23b91bc428438b7125017f82864e4f097e63d04cc279e4d8d2eb45a42ffa3c3137382e3235312e3232382e3136357c73746f726167652d372e6465766e65742e6464632d647261676f6e2e636f6d01901f82236e2302";
 
 		#[test]
 		fn a_stored_node_with_domain_and_ssl_decodes_in_the_v2_layout_and_migrates() {
@@ -774,5 +774,285 @@ mod test {
 			assert!(v1::StorageNodes::<T>::get(node_pub_key1.clone()).is_some());
 			assert!(v1::StorageNodes::<T>::get(node_pub_key2.clone()).is_some());
 		});
+	}
+}
+
+/// From on-chain version 0 straight to 3: the layout Mainnet still stores (host, domain, ssl, ports,
+/// mode) becomes the current one (host, ports, mode). The v0 and v2 layouts are the same bytes; this
+/// migration exists because v3 runs only from on-chain version 2.
+pub mod v0_v3 {
+	use polkadot_sdk::frame_support::storage::unhashed;
+
+	use super::*;
+	use crate::storage_node::{StorageNode, StorageNodeProps as LiveStorageNodeProps};
+
+	/// Every stored node decoded in the v0 layout, each decode consuming exactly the stored bytes.
+	/// `None` if any entry does not decode that way.
+	fn decode_all_v0<T: Config>() -> Option<Vec<(StorageNodePubKey, v0::StorageNode<T>)>> {
+		let mut nodes = Vec::new();
+		for key in crate::StorageNodes::<T>::iter_keys() {
+			let raw = unhashed::get_raw(&crate::StorageNodes::<T>::hashed_key_for(&key))?;
+			let mut input = &raw[..];
+			let node = v0::StorageNode::<T>::decode(&mut input).ok()?;
+			if !input.is_empty() {
+				return None;
+			}
+			nodes.push((key, node));
+		}
+		Some(nodes)
+	}
+
+	pub fn migrate_v0_to_v3<T: Config>() -> Weight {
+		let on_chain_version = Pallet::<T>::on_chain_storage_version();
+		let current_version = Pallet::<T>::in_code_storage_version();
+
+		info!(
+			target: LOG_TARGET,
+			"Running v0 -> v3 migration with current storage version {:?} / onchain {:?}",
+			current_version,
+			on_chain_version
+		);
+
+		if on_chain_version != 0 || current_version != 3 {
+			info!(target: LOG_TARGET, " >>> Unused v0 -> v3 migration!");
+			return T::DbWeight::get().reads(1);
+		}
+
+		let key_count = crate::StorageNodes::<T>::iter_keys().count() as u64;
+		let Some(nodes) = decode_all_v0::<T>() else {
+			log::error!(
+				target: LOG_TARGET,
+				"a stored node does not decode in the v0 layout; v0 -> v3 migration left storage unchanged"
+			);
+			return T::DbWeight::get().reads(key_count.saturating_mul(2).saturating_add(1));
+		};
+
+		let migrated = nodes.len() as u64;
+		for (key, old) in nodes {
+			crate::StorageNodes::<T>::insert(
+				key,
+				StorageNode {
+					pub_key: old.pub_key,
+					provider_id: old.provider_id,
+					cluster_id: old.cluster_id,
+					props: LiveStorageNodeProps {
+						host: old.props.host,
+						http_port: old.props.http_port,
+						grpc_port: old.props.grpc_port,
+						p2p_port: old.props.p2p_port,
+						mode: v3::live_mode(old.props.mode),
+					},
+				},
+			);
+		}
+		StorageVersion::new(3).put::<Pallet<T>>();
+		info!(
+			target: LOG_TARGET,
+			"Upgraded {} storage nodes from v0 to v3", migrated
+		);
+
+		T::DbWeight::get().reads_writes(key_count.saturating_mul(2).saturating_add(1), migrated + 1)
+	}
+
+	pub struct MigrateV0ToV3<T>(PhantomData<T>);
+	impl<T: Config> OnRuntimeUpgrade for MigrateV0ToV3<T> {
+		fn on_runtime_upgrade() -> Weight {
+			migrate_v0_to_v3::<T>()
+		}
+
+		#[cfg(feature = "try-runtime")]
+		fn pre_upgrade() -> Result<Vec<u8>, polkadot_sdk::sp_runtime::DispatchError> {
+			if Pallet::<T>::on_chain_storage_version() != 0 {
+				return Ok(None::<Vec<(StorageNodePubKey, v0::StorageNode<T>)>>.encode());
+			}
+			let nodes = decode_all_v0::<T>()
+				.ok_or("a stored node does not decode in the v0 layout with all bytes consumed")?;
+			Ok(Some(nodes).encode())
+		}
+
+		#[cfg(feature = "try-runtime")]
+		fn post_upgrade(state: Vec<u8>) -> Result<(), polkadot_sdk::sp_runtime::DispatchError> {
+			let before: Option<Vec<(StorageNodePubKey, v0::StorageNode<T>)>> =
+				Decode::decode(&mut &state[..]).map_err(|_| "pre_upgrade state does not decode")?;
+			let Some(before) = before else {
+				return Ok(());
+			};
+
+			ensure!(Pallet::<T>::on_chain_storage_version() == 3, "storage version is not 3");
+			ensure!(
+				crate::StorageNodes::<T>::iter_keys().count() == before.len(),
+				"the storage node count changed in the v0 -> v3 migration"
+			);
+			for (key, old) in before {
+				let raw = unhashed::get_raw(&crate::StorageNodes::<T>::hashed_key_for(&key))
+					.ok_or("a storage node is missing after the v0 -> v3 migration")?;
+				let mut input = &raw[..];
+				let new = StorageNode::<T>::decode(&mut input)
+					.map_err(|_| "a migrated storage node does not decode in the v3 layout")?;
+				ensure!(input.is_empty(), "a migrated storage node has trailing bytes");
+				ensure!(new.pub_key == old.pub_key, "pub_key changed");
+				ensure!(new.provider_id == old.provider_id, "provider_id changed");
+				ensure!(new.cluster_id == old.cluster_id, "cluster_id changed");
+				ensure!(new.props.host == old.props.host, "host changed");
+				ensure!(new.props.http_port == old.props.http_port, "http_port changed");
+				ensure!(new.props.grpc_port == old.props.grpc_port, "grpc_port changed");
+				ensure!(new.props.p2p_port == old.props.p2p_port, "p2p_port changed");
+				ensure!(new.props.mode.encode() == old.props.mode.encode(), "mode changed");
+			}
+			Ok(())
+		}
+	}
+
+	#[cfg(test)]
+	mod test {
+		use ddc_primitives::{traits::node::NodeManager, NodePubKey};
+		use polkadot_sdk::sp_core::H160;
+		use polkadot_sdk::sp_runtime::AccountId32;
+
+		use super::*;
+		use crate::migrations::v3::test::DEVNET_STORAGE_NODE;
+		use crate::mock::{ExtBuilder, Test};
+
+		fn devnet_node() -> v0::StorageNode<Test> {
+			let bytes = hex::decode(DEVNET_STORAGE_NODE).unwrap();
+			v0::StorageNode::<Test>::decode(&mut &bytes[..]).unwrap()
+		}
+
+		fn node(key: u8, mode: StorageNodeMode) -> v0::StorageNode<Test> {
+			v0::StorageNode {
+				pub_key: AccountId32::from([key; 32]),
+				provider_id: AccountId32::from([key.wrapping_add(100); 32]),
+				cluster_id: Some(H160::from([key; 20])),
+				props: StorageNodeProps {
+					host: vec![key; 15].try_into().unwrap(),
+					domain: vec![b'd'; 31].try_into().unwrap(),
+					ssl: true,
+					http_port: 8080 + key as u16,
+					grpc_port: 9090 + key as u16,
+					p2p_port: 9070 + key as u16,
+					mode,
+				},
+			}
+		}
+
+		fn v0_nodes() -> Vec<v0::StorageNode<Test>> {
+			vec![
+				devnet_node(),
+				node(1, StorageNodeMode::Full),
+				node(2, StorageNodeMode::Storage),
+				node(3, StorageNodeMode::Cache),
+			]
+		}
+
+		fn store(nodes: &[v0::StorageNode<Test>]) {
+			StorageVersion::new(0).put::<Pallet<Test>>();
+			for n in nodes {
+				v0::StorageNodes::<Test>::insert(n.pub_key.clone(), n.clone());
+			}
+		}
+
+		#[test]
+		fn every_node_keeps_its_fields_without_domain_and_ssl() {
+			ExtBuilder.build_and_execute(|| {
+				let nodes = v0_nodes();
+				store(&nodes);
+
+				migrate_v0_to_v3::<Test>();
+
+				assert_eq!(StorageVersion::get::<Pallet<Test>>(), 3);
+				assert_eq!(crate::StorageNodes::<Test>::iter_keys().count(), nodes.len());
+				for old in &nodes {
+					let raw = unhashed::get_raw(&crate::StorageNodes::<Test>::hashed_key_for(
+						&old.pub_key,
+					))
+					.unwrap();
+					let mut input = &raw[..];
+					let new = StorageNode::<Test>::decode(&mut input).unwrap();
+					assert!(input.is_empty());
+					assert_eq!(new.provider_id, old.provider_id);
+					assert_eq!(new.cluster_id, old.cluster_id);
+					assert_eq!(new.props.host, old.props.host);
+					assert_eq!(new.props.http_port, old.props.http_port);
+					assert_eq!(new.props.grpc_port, old.props.grpc_port);
+					assert_eq!(new.props.p2p_port, old.props.p2p_port);
+					assert_eq!(new.props.mode.encode(), old.props.mode.encode());
+				}
+			});
+		}
+
+		#[test]
+		fn a_v0_node_reads_as_deleted_before_the_migration_and_as_a_cluster_member_after() {
+			ExtBuilder.build_and_execute(|| {
+				let old = devnet_node();
+				store(&[old.clone()]);
+				let key = NodePubKey::StoragePubKey(old.pub_key.clone());
+
+				assert!(!<Pallet<Test> as NodeManager<AccountId32>>::exists(&key));
+
+				migrate_v0_to_v3::<Test>();
+
+				assert!(<Pallet<Test> as NodeManager<AccountId32>>::exists(&key));
+				assert_eq!(
+					<Pallet<Test> as NodeManager<AccountId32>>::get_cluster_id(&key).unwrap(),
+					old.cluster_id
+				);
+			});
+		}
+
+		#[test]
+		fn a_second_run_changes_nothing() {
+			ExtBuilder.build_and_execute(|| {
+				store(&v0_nodes());
+				migrate_v0_to_v3::<Test>();
+				let root = polkadot_sdk::sp_io::storage::root(Default::default());
+				migrate_v0_to_v3::<Test>();
+				assert_eq!(polkadot_sdk::sp_io::storage::root(Default::default()), root);
+			});
+		}
+
+		#[test]
+		fn it_does_nothing_from_on_chain_version_two() {
+			ExtBuilder.build_and_execute(|| {
+				store(&v0_nodes());
+				StorageVersion::new(2).put::<Pallet<Test>>();
+				let root = polkadot_sdk::sp_io::storage::root(Default::default());
+				migrate_v0_to_v3::<Test>();
+				assert_eq!(polkadot_sdk::sp_io::storage::root(Default::default()), root);
+				assert_eq!(StorageVersion::get::<Pallet<Test>>(), 2);
+			});
+		}
+
+		#[test]
+		fn an_entry_that_does_not_decode_as_v0_leaves_all_nodes_and_the_version_untouched() {
+			ExtBuilder.build_and_execute(|| {
+				let nodes = v0_nodes();
+				store(&nodes);
+				let mut trailing = nodes[1].encode();
+				trailing.push(0);
+				unhashed::put_raw(
+					&crate::StorageNodes::<Test>::hashed_key_for(&nodes[1].pub_key),
+					&trailing,
+				);
+				let root = polkadot_sdk::sp_io::storage::root(Default::default());
+
+				migrate_v0_to_v3::<Test>();
+
+				assert_eq!(polkadot_sdk::sp_io::storage::root(Default::default()), root);
+				assert_eq!(StorageVersion::get::<Pallet<Test>>(), 0);
+			});
+		}
+
+		#[cfg(feature = "try-runtime")]
+		#[test]
+		fn the_try_runtime_checks_pass_on_the_first_and_second_run() {
+			ExtBuilder.build_and_execute(|| {
+				store(&v0_nodes());
+				for _ in 0..2 {
+					let state = MigrateV0ToV3::<Test>::pre_upgrade().unwrap();
+					MigrateV0ToV3::<Test>::on_runtime_upgrade();
+					MigrateV0ToV3::<Test>::post_upgrade(state).unwrap();
+				}
+			});
+		}
 	}
 }
