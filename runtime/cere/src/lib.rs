@@ -175,7 +175,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80061,
+	spec_version: 80062,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -2095,15 +2095,9 @@ pub type CheckedExtrinsic = generic::CheckedExtrinsic<AccountId, RuntimeCall, Tx
 // 	>,
 // );
 
-/// The session keys upgrade (chain-safe on its own), then the Mainnet-only steps behind one pre-switch check,
-/// then clusters-gov v1 (it decodes clusters and nodes in their current layout, so it runs after the switch),
-/// then the storage versions of the pallets new on Mainnet.
-type Migrations = (
-	migrations::UpgradeSessionKeys,
-	mainnet_switch::MainnetSwitch,
-	pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>,
-	mainnet_switch::InitNewPallets,
-);
+/// The corrective runtime H_W' runs only the session-key correction: it translates the session keys
+/// left in the four-key layout if the upgrade to H_W did not.
+type Migrations = (migrations::CorrectSessionKeys,);
 
 parameter_types! {
 	pub BalanceTransferAllowDeath: Weight = weights::pallet_balances_balances::WeightInfo::<Runtime>::transfer_allow_death();
@@ -2117,6 +2111,9 @@ pub mod migrations {
 	/// When this is removed, should also remove `OldSessionKeys`.
 	pub type UpgradeSessionKeys =
 		crate::session_keys::UpgradeSessionKeys<crate::session_keys::DdcVerificationKeyMap>;
+
+	pub type CorrectSessionKeys =
+		crate::session_keys::CorrectSessionKeys<crate::session_keys::DdcVerificationKeyMap>;
 
 	pub type Unreleased = (
 		// pallet_ddc_customers::migrations::v2::MigrateToV2<Runtime>, // ignore the addition of

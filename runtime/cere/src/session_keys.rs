@@ -199,6 +199,81 @@ impl<M: Get<&'static [([u8; 32], [u8; 32])]>> OnRuntimeUpgrade for UpgradeSessio
 	}
 }
 
+/// Translates every session-key entry still in the four-key layout and leaves five-key entries
+/// as they are, entry by entry. `NextKeys` entries are told apart by their encoded length;
+/// `QueuedKeys` is translated only if all of it is in the four-key layout. The only migration of
+/// the corrective runtime, for a chain on which `UpgradeSessionKeys` did not translate the keys.
+pub struct CorrectSessionKeys<M>(PhantomData<M>);
+
+impl<M: Get<&'static [([u8; 32], [u8; 32])]>> OnRuntimeUpgrade for CorrectSessionKeys<M> {
+	fn on_runtime_upgrade() -> Weight {
+		use polkadot_sdk::pallet_session::{KeyOwner, NextKeys};
+
+		let map = M::get();
+		let mut reads: u64 = 1;
+		let mut writes: u64 = 0;
+
+		let stashes: Vec<AccountId> = NextKeys::<Runtime>::iter_keys().collect();
+		for stash in stashes {
+			reads += 1;
+			let Some(raw) = unhashed::get_raw(&NextKeys::<Runtime>::hashed_key_for(&stash)) else {
+				continue;
+			};
+			if raw.len() != OLD_SESSION_KEY_COUNT * PUBLIC_KEY_LEN {
+				continue;
+			}
+			let Ok(old) = OldSessionKeys::decode(&mut &raw[..]) else {
+				continue;
+			};
+			let key = ddc_verification_key(map, &stash);
+			NextKeys::<Runtime>::insert(&stash, transform_session_keys(map, stash.clone(), old));
+			KeyOwner::<Runtime>::insert(
+				(ddc_primitives::DAC_VERIFICATION_KEY_TYPE, key.to_vec()),
+				stash,
+			);
+			writes += 2;
+		}
+
+		if queued_keys_have_old_layout() {
+			if let Some(raw) = unhashed::get_raw(&QueuedKeys::<Runtime>::hashed_key()) {
+				if let Ok(old) = Vec::<(AccountId, OldSessionKeys)>::decode(&mut &raw[..]) {
+					let new: Vec<(AccountId, SessionKeys)> = old
+						.into_iter()
+						.map(|(stash, keys)| {
+							(stash.clone(), transform_session_keys(map, stash, keys))
+						})
+						.collect();
+					QueuedKeys::<Runtime>::put(new);
+					writes += 1;
+				}
+			}
+		}
+
+		log::info!(target: LOG_TARGET, "corrected session keys: {} writes", writes);
+		<Runtime as frame_system::Config>::DbWeight::get().reads_writes(reads, writes)
+	}
+
+	#[cfg(feature = "try-runtime")]
+	fn post_upgrade(_state: Vec<u8>) -> Result<(), polkadot_sdk::sp_runtime::DispatchError> {
+		use polkadot_sdk::frame_support::ensure;
+		use polkadot_sdk::pallet_session::{KeyOwner, NextKeys};
+
+		for stash in NextKeys::<Runtime>::iter_keys() {
+			let keys = NextKeys::<Runtime>::get(&stash)
+				.ok_or("a NextKeys entry does not decode as five keys")?;
+			ensure!(
+				KeyOwner::<Runtime>::get((
+					ddc_primitives::DAC_VERIFICATION_KEY_TYPE,
+					keys.ddc_verification.to_raw_vec()
+				)) == Some(stash.clone()),
+				"a ddc_verification key is not owned by its stash"
+			);
+		}
+		ensure!(!Session::queued_keys().is_empty(), "QueuedKeys does not decode as five keys");
+		Ok(())
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use polkadot_sdk::frame_support::traits::OnRuntimeUpgrade;
@@ -397,5 +472,87 @@ mod tests {
 		assert!(!key_map_is_valid(&[([1; 32], [9; 32]), ([2; 32], [9; 32])]));
 		assert!(!key_map_is_valid(&[([1; 32], [9; 32]), ([1; 32], [8; 32])]));
 		assert!(key_map_is_valid(DDC_VERIFICATION_KEY_MAP));
+	}
+
+	fn storage_root(ext: &mut TestExternalities) -> Vec<u8> {
+		ext.execute_with(|| polkadot_sdk::sp_io::storage::root(Default::default()))
+	}
+
+	const REAL_KEY: [u8; 32] = [0xCD; 32];
+
+	/// Stash 1 already set five keys with a real ddc_verification key after the upgrade, stashes
+	/// 2..=STASH_COUNT still hold four, and QueuedKeys holds five-key entries.
+	fn mixed_state() -> TestExternalities {
+		let mut ext = four_key_state();
+		ext.execute_with(|| {
+			let mut five = transform_session_keys(&[], stash(1), old_keys(1));
+			five.ddc_verification =
+				polkadot_sdk::sp_core::sr25519::Public::from_raw(REAL_KEY).into();
+			unhashed::put_raw(&NextKeys::<Runtime>::hashed_key_for(stash(1)), &five.encode());
+			let queued: Vec<_> = (1..=STASH_COUNT)
+				.map(|i| (stash(i), transform_session_keys(&[], stash(i), old_keys(i))))
+				.collect();
+			unhashed::put_raw(&QueuedKeys::<Runtime>::hashed_key(), &queued.encode());
+		});
+		ext
+	}
+
+	#[test]
+	fn the_correction_of_four_key_state_equals_the_upgrade() {
+		let mut upgraded = four_key_state();
+		upgraded.execute_with(|| {
+			UpgradeSessionKeys::<OneMappedStash>::on_runtime_upgrade();
+		});
+		let mut corrected = four_key_state();
+		corrected.execute_with(|| {
+			CorrectSessionKeys::<OneMappedStash>::on_runtime_upgrade();
+		});
+		assert_eq!(storage_root(&mut upgraded), storage_root(&mut corrected));
+	}
+
+	#[test]
+	fn the_correction_translates_four_key_entries_and_keeps_five_key_entries() {
+		mixed_state().execute_with(|| {
+			assert!(!queued_keys_have_old_layout());
+			CorrectSessionKeys::<OneMappedStash>::on_runtime_upgrade();
+
+			let kept = NextKeys::<Runtime>::get(stash(1)).expect("five keys decode");
+			assert_eq!(kept.ddc_verification.as_slice(), REAL_KEY.as_slice());
+			for i in 2..=STASH_COUNT {
+				let keys = NextKeys::<Runtime>::get(stash(i)).expect("five keys decode");
+				let expected = ddc_verification_key(OneMappedStash::get(), &stash(i));
+				assert_eq!(keys.ddc_verification.as_slice(), expected.as_slice());
+				assert_eq!(keys.grandpa, old_keys(i).grandpa);
+				assert_eq!(
+					KeyOwner::<Runtime>::get((
+						ddc_primitives::DAC_VERIFICATION_KEY_TYPE,
+						expected.to_vec()
+					)),
+					Some(stash(i))
+				);
+			}
+			assert_eq!(Session::queued_keys().len(), STASH_COUNT as usize);
+		});
+	}
+
+	#[test]
+	fn the_upgrade_leaves_mixed_state_untranslated() {
+		mixed_state().execute_with(|| {
+			UpgradeSessionKeys::<OneMappedStash>::on_runtime_upgrade();
+			assert_eq!(NextKeys::<Runtime>::get(stash(2)), None);
+		});
+	}
+
+	#[test]
+	fn the_correction_of_five_key_state_changes_nothing() {
+		let mut ext = four_key_state();
+		ext.execute_with(|| {
+			UpgradeSessionKeys::<OneMappedStash>::on_runtime_upgrade();
+		});
+		let before = storage_root(&mut ext);
+		ext.execute_with(|| {
+			CorrectSessionKeys::<OneMappedStash>::on_runtime_upgrade();
+		});
+		assert_eq!(before, storage_root(&mut ext));
 	}
 }
