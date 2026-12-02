@@ -72,9 +72,9 @@ P9 <SUPPORT_CHANNEL>
    Why:     the guide tells operators to contact us instead of deleting data or switching back.
    Needs:   nothing.
 
-P10 <UPGRADE_CHECK_URL> — NOT FILLED. scripts/mainnet/upgrade-check.sh is not at tag v8.7.0 (this PR was not
-   merged before the tag), so the tag-pinned URL below would 404. It needs a pinned ref that contains the
-   script, e.g. this PR's merge commit once merged; the owner decides.
+P10 <UPGRADE_CHECK_URL> — FILLED: pinned to #823's merge commit bd7e039b (owner: "if needed you can update
+   URL"). scripts/mainnet/upgrade-check.sh is not at tag v8.7.0 (#823 was merged after the tag), so a
+   tag-pinned URL would 404. A commit-pinned URL cannot change under operators either.
    What:    a raw download URL of scripts/mainnet/upgrade-check.sh at the release tag, e.g.
             https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/v<R_VERSION>/scripts/mainnet/upgrade-check.sh
    Who:     follows from the release tag once this PR (#823) is merged into the release branch.
@@ -139,7 +139,7 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 | Release notes     | `https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v8.7.0`                             |
 | Platform          | Docker on Linux, amd64 (x86_64)               |
 | Hardware          | Validators: at least 16 GB of RAM             |
-| Check script      | `<UPGRADE_CHECK_URL>`                         |
+| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/bd7e039ba99816347e34435b78bf06f7d725b11b/scripts/mainnet/upgrade-check.sh`                         |
 
 **The release is a Docker image only.** If you run the `cere` binary today (for example under
 systemd), you switch to the Docker image in this upgrade; see "Switching from the binary to Docker"
@@ -178,7 +178,7 @@ Run the pre-flight check on the host, against your running node. It only reads. 
 restart or change anything.
 
 ```sh
-curl -fLO <UPGRADE_CHECK_URL>   # P10
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/bd7e039ba99816347e34435b78bf06f7d725b11b/scripts/mainnet/upgrade-check.sh   # P10
 chmod +x upgrade-check.sh
 
 # Docker
