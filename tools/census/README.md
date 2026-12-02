@@ -8,16 +8,21 @@ does (signed by that key; every address names one peer; the peer signature, when
 dials the peer and reads its identify agent.
 
 It submits nothing, never listens, and never dials a denied IP (49.12.35.203 always, plus `--deny-ip`), checked
-after DNS resolution. It writes `census-<session>.json` with, per stash, only `stash`, `peer_id`, `agent` and
-`time`, plus `u_now`: the stashes whose client version (the agent up to the first `" ("`, i.e. without the
-node name) equals `--release-client`. Peer addresses are used to dial and never written out.
+after DNS resolution. It writes `census-<session>.json` with, per stash, `stash`, `peer_id`, the raw `agent`,
+its parsed `token` and `time`, plus `expected` and `u_now`. Peer addresses are used to dial and never written out.
+
+The token is the agent up to the first `" ("`, without a leading `<impl>/` or `<impl>/v`. A stash is in
+`u_now` iff its token equals EXPECTED as a whole string. EXPECTED is the token of `--reference`, our node
+running the published release image, and must contain `<version>-<sha11>` from `--release-record`; otherwise
+no `u_now` is written and the census exits non-zero.
 
 ```
 cargo build --release --locked
 ./target/release/census \
   --rpc wss://<rpc node> \
   --bootnode /dns4/<host>/tcp/30333/p2p/<peer id> \
-  --release-client 'Cere Node/v<version>-<commit>' \
+  --reference /dns4/<our node on R>/tcp/30333/p2p/<peer id> \
+  --release-record release-record.json \
   --out-dir <dir>
 ```
 
