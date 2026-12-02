@@ -2102,6 +2102,7 @@ type Migrations = (
 	pallet_ddc_nodes::migrations::v0_v3::MigrateV0ToV3<Runtime>,
 	pallet_ddc_nodes::migrations::v3::MigrateToV3<Runtime>,
 	pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>,
+	pallet_ddc_customers::migrations::v1_v5::BumpV1ToV5<Runtime>,
 );
 
 parameter_types! {
