@@ -850,7 +850,8 @@ mod tests {
 	#[test]
 	fn every_mainnet_ledger_decodes_and_sums_to_the_known_total() {
 		let fixture: serde_json::Value =
-			serde_json::from_str(include_str!("../fixtures/mainnet_DdcCustomers_Ledger.json")).unwrap();
+			serde_json::from_str(include_str!("../fixtures/mainnet_DdcCustomers_Ledger.json"))
+				.unwrap();
 		let entries = fixture["entries"].as_array().unwrap();
 		assert_eq!(entries.len(), MAINNET_LEDGERS);
 		let mut sum = 0u128;
@@ -858,7 +859,8 @@ mod tests {
 			let key = hex::decode(e["key"].as_str().unwrap().trim_start_matches("0x")).unwrap();
 			let raw = hex::decode(e["value"].as_str().unwrap().trim_start_matches("0x")).unwrap();
 			let (owner, t) = model::decode_ledger(&raw).unwrap();
-			let expected = [ledger_prefix(), Blake2b::<U16>::digest(owner).to_vec(), owner.to_vec()].concat();
+			let expected =
+				[ledger_prefix(), Blake2b::<U16>::digest(owner).to_vec(), owner.to_vec()].concat();
 			assert_eq!(key, expected);
 			sum += t;
 		}
