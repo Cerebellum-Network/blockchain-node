@@ -123,6 +123,7 @@ pub mod hold_reindex;
 pub mod impls;
 pub mod session_keys;
 pub mod legacy_billing;
+pub mod scheduler_cleanup;
 /// Constant values used within the runtime.
 use cere_runtime_common::{
 	constants::{currency::*, time::*},
@@ -2107,6 +2108,7 @@ type Migrations = (
 	pallet_ddc_customers::migrations::v1_v5::BumpV1ToV5<Runtime>,
 	legacy_billing::PruneLegacyBilling<DdcPayouts>,
 	hold_reindex::ReindexDelegatedStakingHolds,
+	scheduler_cleanup::RemoveStaleAgenda,
 );
 
 parameter_types! {
