@@ -17,5 +17,6 @@ hex = "0.4"
 jsonrpsee = { version = "0.24", features = ["ws-client"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+subxt = "=0.43.1"
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 twox-hash = "1.6"
