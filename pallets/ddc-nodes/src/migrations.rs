@@ -184,13 +184,9 @@ pub mod v1 {
 				"the storage node count before and after the migration should be the same"
 			);
 
-			let current_version = Pallet::<T>::in_code_storage_version();
-			let on_chain_version = Pallet::<T>::on_chain_storage_version();
-
-			ensure!(current_version == 1, "must_upgrade");
 			ensure!(
-				current_version == on_chain_version,
-				"after migration, the current_version and on_chain_version should be the same"
+				Pallet::<T>::on_chain_storage_version() == 1,
+				"after migration, the on_chain_version should be 1"
 			);
 
 			// Ensure all nodes have total_usage set to None
