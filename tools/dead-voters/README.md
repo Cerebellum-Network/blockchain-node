@@ -8,9 +8,14 @@ Read-only reader of S_dead from `grandpa_roundState` on our nodes, in two modes 
   not for C2a.
 - **STALLED** (no round completing): declared only when, on at least two observers, the best round and set id
   are unchanged, the finalized head has not advanced, the finality lag exceeds 50 blocks, and all of that has
-  held for at least 10 minutes and 20 polls. A shorter window is refused. Candidates are the voters missing
-  from the frozen round's prevotes at every poll on every observer. A candidate is excluded if a census inside
-  the window shows it on R, if it authored a block since E (`--e-block`), or if any observer saw it prevote.
+  held for at least 10 minutes and 20 polls. A shorter window is refused.
+  - Shape P (the frozen round's prevote weight is below the threshold): candidates are the voters missing from
+    its prevotes. Shape C (prevote weight at or above the threshold): live voters precommit once a prevote-GHOST
+    exists, so candidates are the voters missing from its precommits. This includes voters that died after
+    prevoting. A shape that changes inside the window, or differs between observers, is never automatic.
+  - Candidates must be missing at every poll on every observer. A candidate is excluded if a census inside the
+    window shows it on R, if it authored a block since E (`--e-block`), or if any observer saw it vote in the
+    shape's phase.
   - The C2a call (chill S_dead + `force_new_era`) is marked automatic only if α (|S_dead| ≤ half the
     authorities), β (the remaining prevoters exceed 2/3 of the remaining set) and γ (the observers' candidate
     sets agree exactly) all hold.

@@ -250,7 +250,10 @@ async fn main() -> Result<()> {
 				time: t,
 				set_id: rs.set_id,
 				round: rs.best.round,
-				missing: rs.best.prevotes.missing.clone(),
+				prevote_missing: rs.best.prevotes.missing.clone(),
+				precommit_missing: rs.best.precommits.missing.clone(),
+				prevote_weight: rs.best.prevotes.current_weight,
+				threshold: rs.best.threshold_weight,
 				total_weight: rs.best.total_weight,
 				finalized,
 				best,
@@ -292,8 +295,11 @@ async fn main() -> Result<()> {
 			.min()
 			.expect("stalled");
 		let (_, _, at) = chain::heads(&clients[0]).await?;
-		let keys: BTreeSet<String> =
-			polls.iter().flatten().flat_map(|p| p.missing.iter().cloned()).collect();
+		let keys: BTreeSet<String> = polls
+			.iter()
+			.flatten()
+			.flat_map(|p| p.prevote_missing.iter().chain(p.precommit_missing.iter()).cloned())
+			.collect();
 		let stash_of = map_keys(&clients[0], &at, &keys).await?;
 		let live = census_live_since(&censuses, window_start);
 		let e = args.e_block.expect("checked");

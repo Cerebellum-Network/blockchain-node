@@ -11,6 +11,7 @@ pub const DISAGREEMENT_LIMIT: f64 = 0.10;
 #[derive(Clone, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Votes {
+	pub current_weight: u32,
 	pub missing: BTreeSet<String>,
 }
 
@@ -19,7 +20,9 @@ pub struct Votes {
 pub struct RoundState {
 	pub round: u32,
 	pub total_weight: u32,
+	pub threshold_weight: u32,
 	pub prevotes: Votes,
+	pub precommits: Votes,
 }
 
 #[derive(Clone, Deserialize)]
@@ -82,13 +85,28 @@ mod tests {
 	use super::*;
 
 	fn rs(set: u32, best: u32, best_missing: &[&str], bg: &[(u32, &[&str])]) -> RoundStates {
-		let set_of = |m: &[&str]| Votes { missing: m.iter().map(|s| s.to_string()).collect() };
+		let set_of = |m: &[&str]| Votes {
+			current_weight: 0,
+			missing: m.iter().map(|s| s.to_string()).collect(),
+		};
 		RoundStates {
 			set_id: set,
-			best: RoundState { round: best, total_weight: 4, prevotes: set_of(best_missing) },
+			best: RoundState {
+				round: best,
+				total_weight: 4,
+				threshold_weight: 3,
+				prevotes: set_of(best_missing),
+				precommits: set_of(&[]),
+			},
 			background: bg
 				.iter()
-				.map(|(r, m)| RoundState { round: *r, total_weight: 4, prevotes: set_of(m) })
+				.map(|(r, m)| RoundState {
+					round: *r,
+					total_weight: 4,
+					threshold_weight: 3,
+					prevotes: set_of(m),
+					precommits: set_of(&[]),
+				})
 				.collect(),
 		}
 	}
