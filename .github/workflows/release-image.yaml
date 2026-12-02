@@ -94,6 +94,10 @@ jobs:
     runs-on: cere-network-large-disk
     container:
       image: phusion/baseimage:jammy-1.0.1
+    # Steps in a container job run under `sh` unless told otherwise; every step here uses bash (pipefail).
+    defaults:
+      run:
+        shell: bash
     env:
       SUBSTRATE_CLI_GIT_COMMIT_HASH: ${{ needs.verify-ref.outputs.sha11 }}
       EXPECTED_VERSION: ${{ needs.verify-ref.outputs.version_string }}
