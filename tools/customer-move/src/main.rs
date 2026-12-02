@@ -844,6 +844,27 @@ mod tests {
 		assert_eq!(hex::encode(selector(DEPOSIT)), "2d1d8745");
 	}
 
+	const MAINNET_LEDGERS: usize = 535;
+	const MAINNET_LEDGERS_TOTAL: u128 = 276_423_050_915_189;
+
+	#[test]
+	fn every_mainnet_ledger_decodes_and_sums_to_the_known_total() {
+		let fixture: serde_json::Value =
+			serde_json::from_str(include_str!("../fixtures/mainnet_DdcCustomers_Ledger.json")).unwrap();
+		let entries = fixture["entries"].as_array().unwrap();
+		assert_eq!(entries.len(), MAINNET_LEDGERS);
+		let mut sum = 0u128;
+		for e in entries {
+			let key = hex::decode(e["key"].as_str().unwrap().trim_start_matches("0x")).unwrap();
+			let raw = hex::decode(e["value"].as_str().unwrap().trim_start_matches("0x")).unwrap();
+			let (owner, t) = model::decode_ledger(&raw).unwrap();
+			let expected = [ledger_prefix(), Blake2b::<U16>::digest(owner).to_vec(), owner.to_vec()].concat();
+			assert_eq!(key, expected);
+			sum += t;
+		}
+		assert_eq!(sum, MAINNET_LEDGERS_TOTAL);
+	}
+
 	#[test]
 	fn the_blake2_128_concat_key_ends_in_the_account() {
 		let a = [5u8; 32];
