@@ -41,6 +41,8 @@ const GET_BALANCE: &str = "DdcBalancesFetcher::get_balance";
 const PALLET_ID: &[u8; 8] = b"accounts";
 const KEYS_PAGE: u32 = 512;
 const GAS_MARGIN_PCT: u64 = 50;
+/// Free balance, in EDs, the deposit call needs left after value and storage deposit (check_limit).
+const MIN_LEFTOVER_EDS: u128 = 2;
 
 #[derive(Parser)]
 struct Args {
@@ -64,10 +66,10 @@ enum Cmd {
 		new_entry_items: u128,
 		#[arg(long, default_value_t = 65)]
 		new_entry_bytes: u128,
-		/// Free balance c must keep after the deposit, in EDs: M_c = max(0, k·ED − f_c). r22 specifies 1.
+		/// Free balance c must keep after the deposit, in EDs: M_c = max(0, k·ED − f_c) (designer r55: 2).
 		/// pallet-contracts 45.0.1 check_limit (storage/meter.rs) requires free ≥ V + S + 2·ED for the deposit
-		/// call, so with 1 a customer left with less than 2·ED fails its deposit.
-		#[arg(long, default_value_t = 1)]
+		/// call; a smaller k is refused.
+		#[arg(long, default_value_t = MIN_LEFTOVER_EDS)]
 		leftover_eds: u128,
 		#[arg(long)]
 		out: PathBuf,
@@ -99,6 +101,14 @@ enum Cmd {
 		account: String,
 		#[arg(long)]
 		calls_dir: PathBuf,
+	},
+	/// Dry-runs c's deposit from its CURRENT balance (it must already hold T, e.g. transferred-deposit-failed or a
+	/// fork after the transfer) with V from k = 1 (r22) and k = 2 (r55).
+	CheckMargin {
+		#[arg(long)]
+		snapshot: PathBuf,
+		#[arg(long)]
+		account: String,
 	},
 	Finish {
 		#[arg(long)]
@@ -144,6 +154,8 @@ struct StatusFile {
 	pallet_drop: u128,
 	transferred_sum: u128,
 	ledger_keys_remaining: usize,
+	/// Deposited customers whose free balance is not max(f_c, k·ED): (now, expected).
+	free_mismatches: BTreeMap<String, (u128, u128)>,
 }
 
 fn hex0x(b: &[u8]) -> String {
@@ -260,7 +272,7 @@ async fn dry_call(
 	let _amount = u128::decode(&mut r)?;
 	let _debug = Vec::<u8>::decode(&mut r)?;
 	if u8::decode(&mut r)? != 0 {
-		bail!("the dry-run call failed");
+		bail!("the dry-run call failed: {}", dispatch_error(api, &mut r));
 	}
 	let flags = u32::decode(&mut r)?;
 	let data = Vec::<u8>::decode(&mut r)?;
@@ -268,6 +280,30 @@ async fn dry_call(
 		bail!("the dry-run call reverted");
 	}
 	Ok((required, data))
+}
+
+/// A DispatchError as "Pallet::Error" for module errors, else its variant index.
+fn dispatch_error(api: &Client, r: &mut &[u8]) -> String {
+	match u8::decode(r) {
+		Ok(3) => match (u8::decode(r), <[u8; 4]>::decode(r)) {
+			(Ok(p), Ok(e)) => {
+				let md = api.metadata();
+				let pallet = md.pallet_by_index(p);
+				let name = pallet
+					.as_ref()
+					.and_then(|x| x.error_variant_by_index(e[0]))
+					.map(|v| v.name.clone());
+				format!(
+					"{}::{}",
+					pallet.map(|x| x.name().to_string()).unwrap_or(p.to_string()),
+					name.unwrap_or(e[0].to_string())
+				)
+			},
+			_ => "undecodable module error".into(),
+		},
+		Ok(v) => format!("DispatchError variant {v}"),
+		Err(_) => "undecodable".into(),
+	}
 }
 
 /// The contract's `get_balance(c)` total, or `None` without an entry.
@@ -291,6 +327,38 @@ async fn contract_total(
 			Some(u128::decode(&mut d)?)
 		},
 	})
+}
+
+/// A deposit dry run as `who` with `value` and storage deposit limit `limit`.
+async fn dry_deposit(
+	api: &Client,
+	at: H256,
+	who: &[u8; 32],
+	contract: &[u8; 32],
+	value: u128,
+	limit: u128,
+) -> Result<()> {
+	let mut args = who.encode();
+	contract.encode_to(&mut args);
+	value.encode_to(&mut args);
+	None::<()>.encode_to(&mut args);
+	Some(limit).encode_to(&mut args);
+	selector(DEPOSIT).to_vec().encode_to(&mut args);
+	let out: Vec<u8> = api.runtime_api().at(at).call_raw("ContractsApi_call", Some(&args)).await?;
+	let mut r = &out[..];
+	for _ in 0..4 {
+		Compact::<u64>::decode(&mut r)?;
+	}
+	let _kind = u8::decode(&mut r)?;
+	let _amount = u128::decode(&mut r)?;
+	let _debug = Vec::<u8>::decode(&mut r)?;
+	if u8::decode(&mut r)? != 0 {
+		bail!("dry run FAILED: {}", dispatch_error(api, &mut r));
+	}
+	if u32::decode(&mut r)? & 1 != 0 {
+		bail!("dry run REVERTED");
+	}
+	Ok(())
 }
 
 async fn constant(api: &Client, pallet: &str, name: &str) -> Result<u128> {
@@ -561,6 +629,16 @@ async fn status(
 		*counts.entry(key).or_default() += 1;
 		states.insert(c.account.clone(), st);
 	}
+	let mut free_mismatches = BTreeMap::new();
+	for c in &s.customers {
+		if states[&c.account] == State::Deposited {
+			let now = free(api, head, &acct(&c.account)?).await?;
+			let expected = c.f.max(s.leftover_eds * s.ed);
+			if now != expected {
+				free_mismatches.insert(c.account.clone(), (now, expected));
+			}
+		}
+	}
 	Ok(StatusFile {
 		head: format!("{head:?}"),
 		states,
@@ -569,6 +647,7 @@ async fn status(
 		pallet_drop: s.pallet_free.saturating_sub(free(api, head, &pallet).await?),
 		transferred_sum,
 		ledger_keys_remaining: ledger_keys(rpc, head).await?.len(),
+		free_mismatches,
 	})
 }
 
@@ -629,6 +708,9 @@ async fn main() -> Result<()> {
 			leftover_eds,
 			out,
 		} => {
+			if leftover_eds < MIN_LEFTOVER_EDS {
+				bail!("--leftover-eds {leftover_eds} is below {MIN_LEFTOVER_EDS}: deposits would fail (designer r55)");
+			}
 			let s = snapshot(
 				&api,
 				&rpc,
@@ -678,6 +760,29 @@ async fn main() -> Result<()> {
 			let st: StatusFile = read(&status)?;
 			let f = retry(&api, &s, &st, &account, &calls_dir).await?;
 			eprintln!("retry for {account}: hash {}", f.call_hash);
+		},
+		Cmd::CheckMargin { snapshot, account } => {
+			let s: Snapshot = read(&snapshot)?;
+			let c = s
+				.customers
+				.iter()
+				.find(|c| c.account == account)
+				.ok_or_else(|| anyhow!("{account} not in the snapshot"))?;
+			let head = api.backend().latest_finalized_block_ref().await?.hash();
+			let who = acct(&account)?;
+			let contract = acct(&s.contract)?;
+			for k in [1u128, 2] {
+				let m = (k * s.ed).saturating_sub(c.f);
+				let v = c.t.saturating_sub(c.s).saturating_sub(m);
+				let r = dry_deposit(&api, head, &who, &contract, v, c.s).await;
+				println!(
+					"k={k}: M={m} V={v} -> {}",
+					match r {
+						Ok(()) => "dry run OK".to_string(),
+						Err(e) => format!("{e}"),
+					}
+				);
+			}
 		},
 		Cmd::Finish { snapshot, status, out } => {
 			let s: Snapshot = read(&snapshot)?;

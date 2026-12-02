@@ -11,9 +11,8 @@ T-6, the move of legacy customer ledgers into the deposit contract (designer r22
   - V_c = T_c − S_c − M_c;
   - dust when V_c is below the contract minimum.
 
-  `--leftover-eds k` defaults to 1, as r22 specifies. pallet-contracts 45.0.1 (`storage/meter.rs`
-  `check_limit`) requires free ≥ V + S + 2·ED for the deposit call, so with k = 1 a customer left with less than
-  2·ED fails its deposit. See the PR.
+  `--leftover-eds k` defaults to 2 (designer r55), and a smaller k is refused: pallet-contracts 45.0.1
+  (`storage/meter.rs` `check_limit`) requires free ≥ V + S + 2·ED for the deposit call.
 - `build` writes one call per customer:
   - non-dust: `sudo(utility.batch_all([sudo_as(pallet, transfer_keep_alive(c, T_c)), sudo_as(c,
     Contracts::call(contract, V_c, storage_deposit_limit = S_c, deposit()))]))`;
@@ -25,6 +24,9 @@ T-6, the move of legacy customer ledgers into the deposit contract (designer r22
 - `retry --account c` writes ONE deposit-only call. It requires that c's transfer is final and its only deposit
   failed, that the contract balance is unchanged, and that c's free balance covers V + S + k·ED. A transfer is
   never rebuilt; a second failure leaves c released.
+- `check-margin --account c` dry-runs c's deposit from its current balance (c must already hold T) with V from
+  k = 1 and from k = 2, and names the dispatch error. This is the negative control for the margin.
+- `status` also lists deposited customers whose free balance is not max(f_c, 2·ED).
 - `finish` refuses until every customer is deposited or released, then writes
   `sudo(System::kill_prefix(Ledger prefix, count))`.
 
