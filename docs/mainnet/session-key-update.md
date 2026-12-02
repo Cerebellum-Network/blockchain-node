@@ -45,10 +45,17 @@ Facts the text relies on (runtime at the polkadot-sdk =2512.3.2 pin, code-read):
 - SessionKeys = grandpa, babe, im_online, authority_discovery, ddc_verification, in that order
   (runtime/cere/src/lib.rs, `pub struct SessionKeys`).
 - The upgrade gives every validator the placeholder ddc_verification key "cer!" (0x63657221) followed
-  by bytes 4..32 of its stash account (`transform_session_keys`). Nobody holds its secret.
+  by bytes 4..32 of its stash account (`transform_session_keys`). Nobody holds its secret. The
+  exception is Cere's own stashes, which the upgrade gives real keys from a map in the runtime; the
+  guide is for everyone else.
 - The key type is "cer!" (ddc-primitives DAC_VERIFICATION_KEY_TYPE), sr25519.
-- set_keys is signed by the STASH: ValidatorIdOf = ConvertInto. A controller-signed call registers keys
-  for the controller account, not for the validator.
+- set_keys is signed by the STASH: ValidatorIdOf = ConvertInto. A call signed by any other account
+  fails with DuplicatedKey, because the four copied keys are registered (KeyOwner) to the stash
+  (pallet-session 45.1.0 inner_set_keys). proxy.proxy(real = stash, ...) through a proxy of type Any or
+  NonTransfer dispatches as the stash and works; a Staking proxy cannot make Session calls
+  (runtime/cere/src/lib.rs, `impl InstanceFilter<RuntimeCall> for ProxyType`).
+- author_hasKey is an unsafe RPC method (sc-rpc 50.0.0 `check_if_safe`). It answers under the default
+  `--rpc-methods auto` when the node's RPC listens on localhost only, which is the usual validator setup.
 - The proof is not checked: OpaqueKeys::ownership_proof_is_valid is the sp-runtime 45.0.0 default
   (`true`), so `0x` is accepted.
 - KeyDeposit = 0, so only the transaction fee is needed.
@@ -57,7 +64,8 @@ Facts the text relies on (runtime at the polkadot-sdk =2512.3.2 pin, code-read):
 
 PREREQUISITES FOR PUBLISHING THIS GUIDE, IN ORDER
  1. The runtime upgrade enacted on Mainnet and its post-upgrade checks passed -> P1.
- 2. Cere's own validators have set their keys with this procedure, and the result was checked.
+ 2. Cere's own validators' mapped keys are checked live after the upgrade: each one's nextKeys holds
+    its real key, and author_hasKey answers true on its signing node.
  3. A dry run on a test network by someone following only this text sets a real key.
  4. All placeholders filled, the page re-checked, then handed to Marketing -> P5.
 -->
@@ -70,9 +78,9 @@ Sent: **<SEND_DATE>** <!-- P5 -->
 
 ## Why this step is needed
 
-The runtime upgrade added a fifth session key, used by the DDC verification pallet. Every validator
-was given a placeholder for it. Nobody holds the secret of a placeholder, so it cannot sign anything.
-Your validator keeps producing blocks and voting on finality with its other four keys, which have not
+The runtime upgrade added a fifth session key, used by the DDC verification pallet. Your validator was
+given a placeholder for it. Nobody holds the secret of a placeholder, so it cannot sign anything. Your
+validator keeps producing blocks and voting on finality with its other four keys, which have not
 changed. This step replaces the placeholder with a real key that your node holds.
 
 Before you start, check that the chain runs the new runtime: `specVersion` in Polkadot.js Apps (top
@@ -84,10 +92,15 @@ left) must be **<E_SPEC_VERSION>** <!-- P1 -->. Before that, this procedure does
    **Do not run `author_rotateKeys`**: it creates new keys of every type, including BABE and
    GRANDPA. If those new keys do not reach the node that actually signs, your validator stops
    producing blocks and voting two sessions later.
-2. **Submit `session.setKeys` from your STASH account.** Not from the controller, not from a proxy.
-   A call from any other account appears to succeed but sets nothing for your validator.
+2. **`session.setKeys` must act as your STASH.** Either sign it with the stash itself, or submit it
+   through a proxy of the stash with `proxy.proxy` (see Step 3). A call signed directly by the
+   controller or any other account fails with `DuplicatedKey`: the four keys you copy belong to the
+   stash, so the chain refuses them for any other account.
 3. **Keep your four existing keys exactly as they are on chain.** You copy them from chain into the
    call; only the fifth key is new.
+4. **One signing node per set of keys.** Insert the new key only on the node that signs for your
+   validator. Never run two validator nodes with the same keys at the same time: both would sign, and
+   that is an equivocation, an offence that can be slashed.
 
 ## What you need
 
@@ -97,27 +110,33 @@ left) must be **<E_SPEC_VERSION>** <!-- P1 -->. Before that, this procedure does
 | Runtime version   | `<E_SPEC_VERSION>`                            |
 | Docker image      | `cerebellumnetwork/pos-node@<R_IMAGE_DIGEST>` |
 | Polkadot.js Apps  | `<APPS_URL>`                                  |
-| Signing account   | your validator's **stash** account            |
+| Signing account   | your **stash**, or a proxy of it of type `Any` or `NonTransfer` |
 | Balance           | enough for one transaction fee (there is no key deposit) |
 
 ## Step 1: generate the key
 
-Run this anywhere, for example on the validator host:
+Generate the key on the validator host itself, in a terminal session that is not recorded or logged:
 
 ```sh
 docker run --rm cerebellumnetwork/pos-node@<R_IMAGE_DIGEST> \
   /usr/local/bin/cere key generate --scheme sr25519
 ```
 
+(If you run the `cere` binary, `cere key generate --scheme sr25519` does the same.)
+
 It prints a **Secret phrase** and a **Public key (hex)**. Keep the secret phrase private: whoever has it
-can sign with this key. You need the public key in step 3.
+can sign with this key. You need the public key in Steps 3 and 4.
 
 Use a key you have never used before. Do not reuse one of your existing session keys.
 
-## Step 2: insert it into the validator's keystore
+## Step 2: insert it into the signing node's keystore
 
-Insert the key into the keystore of **the node that signs for your validator**, the same base path
-and chain that node uses. You do not need to restart the node.
+Insert the key into the keystore that **the node signing for your validator** uses: the same base path
+(or `--keystore-path`) and the same `--chain` as that node. You do not need to restart the node.
+The command asks for the URI: paste the secret phrase from Step 1. Typing it at the prompt keeps it
+out of your shell history.
+
+Docker (the node's data directory mounted at `/data`, as in the upgrade guide):
 
 ```sh
 docker exec -it <container-name> /usr/local/bin/cere key insert \
@@ -125,34 +144,68 @@ docker exec -it <container-name> /usr/local/bin/cere key insert \
   --key-type cer! --scheme sr25519
 ```
 
-It asks for the URI: paste the secret phrase from step 1. Typing it at the prompt keeps it out of your
-shell history. If your node uses `--keystore-path`, pass the same `--keystore-path` instead of relying
-on the base path.
-
-Check that the key file is there. Its name is `63657221` (the hex of `cer!`) followed by the public
-key without `0x`:
+Binary under systemd, run as the user the node runs as:
 
 ```sh
-docker exec <container-name> ls /data/chains/cere_mainnet/keystore/ | grep '^63657221'
+sudo -u <node user> cere key insert \
+  --base-path <your node's base path> --chain <the --chain value your node uses> \
+  --key-type cer! --scheme sr25519
 ```
 
-If you run a backup node with the same keys, insert the key there too.
+If your node uses `--keystore-path`, pass the same `--keystore-path <path>` to `key insert` instead of
+relying on the base path.
 
-## Step 3: submit `session.setKeys` from the stash
+Then remove the phrase from the screen: clear the terminal and its scrollback (for example
+`clear && printf '\033[3J'`). You do not need the phrase again. Do not store it on the node or next
+to it. If the key is ever lost, repeat this guide with a fresh key.
+
+### Check that the signing node holds the key
+
+Ask the node itself, on its local RPC (the usual validator setup has its RPC on `127.0.0.1:9944`):
+
+```sh
+curl -s -H 'Content-Type: application/json' \
+  -d '{"id":1,"jsonrpc":"2.0","method":"author_hasKey","params":["<public key from Step 1>","cer!"]}' \
+  http://127.0.0.1:9944
+```
+
+The answer must contain `"result":true`. This proves the node that signs can use the key.
+
+If the call is refused as unsafe, your node's RPC is reachable from outside; **do not enable unsafe
+RPC methods for this check.** Look for the key file instead, in the keystore directory the node
+actually uses: `<base path>/chains/cere_mainnet/keystore/`, or your `--keystore-path`. The file name is
+`63657221` (the hex of `cer!`) followed by the public key without `0x`:
+
+```sh
+ls <keystore directory> | grep '^63657221'
+```
+
+If the answer is `false` or the file is not there, the key went into another directory. Repeat Step 2
+with the node's own base path or `--keystore-path`.
+
+**Standby nodes.** If you keep a standby node for failover, it must not be running as a validator
+while the main node is. Insert the new key on the standby only when you switch over to it, before
+you start it as a validator, and check it the same way.
+
+## Step 3: submit `session.setKeys` as the stash
 
 1. In Polkadot.js Apps (`<APPS_URL>`), open **Developer → Chain state**, choose `session` →
    `nextKeys(AccountId32)`, select your **stash** account, and press `+`. It shows your five keys:
    `grandpa`, `babe`, `imOnline`, `authorityDiscovery` and the placeholder in the fifth field.
-2. Open **Developer → Extrinsics**. Under "using the selected account", choose your **stash**. Choose
-   `session` → `setKeys(keys, proof)`.
+2. Open **Developer → Extrinsics**.
+   - **Stash signs:** under "using the selected account", choose your **stash**. Choose `session` →
+     `setKeys(keys, proof)`.
+   - **Through a proxy:** choose the **proxy** account (type `Any` or `NonTransfer`; a `Staking`
+     proxy cannot do this). Choose `proxy` → `proxy(real, forceProxyType, call)`, set `real` to your
+     **stash**, leave `forceProxyType` empty, and as `call` choose `session` → `setKeys(keys, proof)`.
 3. Fill in `keys`:
-   - `grandpa`, `babe`, `imOnline`, `authorityDiscovery`: copy each value from step 1 of this section,
-     unchanged;
+   - `grandpa`, `babe`, `imOnline`, `authorityDiscovery`: copy each value from step 3.1, unchanged;
    - the fifth field: the public key from Step 1 (with `0x`).
 4. Set `proof` to `0x`.
-5. Submit and sign with the stash.
+5. Submit and sign.
 
-The transaction must succeed. If it fails with `DuplicatedKey`, see "If something goes wrong".
+The transaction must succeed. Through a proxy, also check that the events include
+`proxy.ProxyExecuted` with `Ok`: the outer transaction can succeed while the inner call failed.
 
 ## Step 4: check
 
@@ -168,14 +221,15 @@ Keep the node running with the key in its keystore.
 
 ## If something goes wrong
 
-- **`session.setKeys` was submitted from the controller (or another account).** It set the keys for
-  that account, not for your validator. From that same account, submit `session.purgeKeys()`. Then
-  submit `session.setKeys` again from the stash, as in Step 3. Generating and inserting a fresh key
-  (Steps 1 and 2) before resubmitting also works and avoids the purge.
-- **`DuplicatedKey`.** The fifth key is already registered for another account: either your own
-  earlier call from the wrong account (see above), or someone copied your key from a pending
-  transaction. A copied key cannot sign for them, but it blocks yours. Generate and insert a fresh key
-  (Steps 1 and 2) and submit again.
+- **`DuplicatedKey`.** First check who the call acted as.
+  - **It was not the stash** (signed by the controller or another account, or a proxy call without
+    `real` = your stash): the call changed nothing. Submit it again as the stash (Step 3). The key you
+    already inserted is fine; do not generate another one.
+  - **It was the stash:** then the fifth key is already registered for another account, for example
+    because someone copied it from your pending transaction. A copied key cannot sign for them, but it
+    blocks yours. Generate and insert a fresh key (Steps 1 and 2) and submit again as the stash.
+- **`author_hasKey` returns `false`.** The key is not in the keystore the signing node uses. Repeat
+  Step 2 with that node's base path or `--keystore-path`.
 - **`specVersion` is lower than <E_SPEC_VERSION>.** The runtime upgrade has not happened yet. Wait for
   it.
 - **Anything else.** Contact us at `<SUPPORT_CHANNEL>` <!-- P4 --> before you change any other key.
