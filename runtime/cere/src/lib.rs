@@ -121,6 +121,7 @@ use static_assertions::const_assert;
 /// Implementations of some helper traits passed into runtime modules as associated types.
 pub mod impls;
 pub mod session_keys;
+pub mod legacy_billing;
 /// Constant values used within the runtime.
 use cere_runtime_common::{
 	constants::{currency::*, time::*},
@@ -2103,6 +2104,7 @@ type Migrations = (
 	pallet_ddc_nodes::migrations::v3::MigrateToV3<Runtime>,
 	pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>,
 	pallet_ddc_customers::migrations::v1_v5::BumpV1ToV5<Runtime>,
+	legacy_billing::PruneLegacyBilling<DdcPayouts>,
 );
 
 parameter_types! {
