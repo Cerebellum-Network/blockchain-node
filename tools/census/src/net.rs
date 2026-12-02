@@ -121,6 +121,8 @@ pub struct Config {
 pub struct Found {
 	pub peers: HashMap<AuthorityKey, PeerId>,
 	pub agents: HashMap<PeerId, String>,
+	/// The identify agent of the reference node (ours, running the published release).
+	pub reference_agent: Option<String>,
 }
 
 fn swarm(cfg: &Config) -> Result<Swarm<Behaviour>> {
@@ -158,13 +160,19 @@ fn swarm(cfg: &Config) -> Result<Swarm<Behaviour>> {
 		.build())
 }
 
-pub async fn crawl(cfg: &Config, keys: &[AuthorityKey]) -> Result<Found> {
+fn peer_of(addr: &Multiaddr) -> Result<PeerId> {
+	match addr.iter().last() {
+		Some(Protocol::P2p(peer)) => Ok(peer),
+		_ => Err(anyhow!("address without /p2p/<peer id>: {addr}")),
+	}
+}
+
+pub async fn crawl(cfg: &Config, keys: &[AuthorityKey], reference: &Multiaddr) -> Result<Found> {
 	let mut swarm = swarm(cfg)?;
+	let reference_peer = peer_of(reference)?;
+	swarm.dial(reference.clone())?;
 	for addr in &cfg.bootnodes {
-		let Some(Protocol::P2p(peer)) = addr.iter().last() else {
-			return Err(anyhow!("bootnode without /p2p/<peer id>: {addr}"));
-		};
-		swarm.behaviour_mut().kad.add_address(&peer, addr.clone());
+		swarm.behaviour_mut().kad.add_address(&peer_of(addr)?, addr.clone());
 	}
 
 	let mut pending: HashMap<QueryId, AuthorityKey> = HashMap::new();
@@ -222,7 +230,8 @@ pub async fn crawl(cfg: &Config, keys: &[AuthorityKey]) -> Result<Found> {
 			let _ = swarm.dial(opts);
 		}
 	}
-	let wanted: HashSet<PeerId> = found.peers.values().copied().collect();
+	let mut wanted: HashSet<PeerId> = found.peers.values().copied().collect();
+	wanted.insert(reference_peer);
 	let deadline = Instant::now() + cfg.identify_timeout;
 	while !wanted.iter().all(|p| agents.contains_key(p)) {
 		let event = tokio::select! {
@@ -238,6 +247,7 @@ pub async fn crawl(cfg: &Config, keys: &[AuthorityKey]) -> Result<Found> {
 			agents.insert(peer_id, info.agent_version);
 		}
 	}
+	found.reference_agent = agents.get(&reference_peer).cloned();
 	found.agents = agents.into_iter().filter(|(p, _)| wanted.contains(p)).collect();
 	Ok(found)
 }

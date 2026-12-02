@@ -2,26 +2,27 @@
 //!
 //! At the finalized block: each stash in `Staking::Validators`, its authority-discovery key from
 //! `Session::NextKeys`, the peer its signed DHT record names, and that peer's identify agent. Writes, per
-//! session, only (stash, peer id, agent, time) per stash, and `u_now`: the stashes whose client version (the
-//! agent up to the first " (") equals `--release-client`. Submits nothing; never dials a denied IP.
+//! session, (stash, peer id, agent, parsed token, time) per stash, EXPECTED, and `u_now`: the stashes whose
+//! token equals EXPECTED, the token of our reference node running the published release. Submits nothing;
+//! never dials a denied IP.
 
 mod chain;
 mod net;
 mod record;
+mod version;
 
 use std::collections::HashSet;
 use std::net::IpAddr;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use anyhow::{Context, Result};
+use anyhow::{anyhow, Context, Result};
 use clap::Parser;
 use libp2p::Multiaddr;
 use serde::Serialize;
 
 /// Never contacted (owner's exclusion).
 const ALWAYS_DENIED: &[&str] = &["49.12.35.203"];
-const AGENT_SUFFIX: &str = " (";
 
 #[derive(Parser)]
 struct Args {
@@ -31,9 +32,13 @@ struct Args {
 	/// Kademlia entry points, each ending in /p2p/<peer id>.
 	#[arg(long = "bootnode", required = true)]
 	bootnodes: Vec<Multiaddr>,
-	/// The client version of release R, as identify reports it before " (<node name>)".
+	/// Our node running the published release image, ending in /p2p/<peer id>: its identify agent sets
+	/// EXPECTED.
 	#[arg(long)]
-	release_client: String,
+	reference: Multiaddr,
+	/// release-record.json of the published release.
+	#[arg(long)]
+	release_record: PathBuf,
 	/// The chain spec's protocol id, to also speak the legacy /<id>/kad protocol.
 	#[arg(long)]
 	protocol_id: Option<String>,
@@ -54,29 +59,25 @@ struct Row {
 	stash: String,
 	peer_id: Option<String>,
 	agent: Option<String>,
+	token: Option<String>,
 	time: u64,
 }
 
 #[derive(Serialize)]
 struct Output {
+	expected: Option<String>,
 	rows: Vec<Row>,
 	u_now: Vec<String>,
-}
-
-fn client_version(agent: &str) -> &str {
-	agent.split_once(AGENT_SUFFIX).map_or(agent, |(v, _)| v)
-}
-
-fn u_now(rows: &[Row], release_client: &str) -> Vec<String> {
-	rows.iter()
-		.filter(|r| r.agent.as_deref().map(client_version) == Some(release_client))
-		.map(|r| r.stash.clone())
-		.collect()
 }
 
 #[tokio::main]
 async fn main() -> Result<()> {
 	let args = Args::parse();
+	let record: version::ReleaseRecord = serde_json::from_slice(
+		&std::fs::read(&args.release_record)
+			.with_context(|| format!("read {}", args.release_record.display()))?,
+	)?;
+	version::required(&record)?;
 	let snap = chain::read(&args.rpc).await?;
 	let mut denied: HashSet<IpAddr> =
 		ALWAYS_DENIED.iter().map(|s| s.parse().expect("valid IP")).collect();
@@ -89,7 +90,8 @@ async fn main() -> Result<()> {
 		identify_timeout: Duration::from_secs(args.identify_timeout_secs),
 	};
 	let keys: Vec<_> = snap.authorities.iter().filter_map(|a| a.audi).collect();
-	let found = net::crawl(&cfg, &keys).await?;
+	let found = net::crawl(&cfg, &keys, &args.reference).await?;
+	let expected = version::expected(found.reference_agent.as_deref(), &record);
 	let time = SystemTime::now().duration_since(UNIX_EPOCH)?.as_secs();
 
 	let rows: Vec<Row> = snap
@@ -97,15 +99,24 @@ async fn main() -> Result<()> {
 		.iter()
 		.map(|a| {
 			let peer = a.audi.and_then(|k| found.peers.get(&k).copied());
+			let agent = peer.and_then(|p| found.agents.get(&p).cloned());
 			Row {
 				stash: format!("0x{}", hex::encode(a.stash)),
 				peer_id: peer.map(|p| p.to_string()),
-				agent: peer.and_then(|p| found.agents.get(&p).cloned()),
+				token: agent.as_deref().and_then(version::token).map(Into::into),
+				agent,
 				time,
 			}
 		})
 		.collect();
-	let u = u_now(&rows, &args.release_client);
+	let u: Vec<String> = match &expected {
+		Ok(e) => rows
+			.iter()
+			.filter(|r| version::on_release(r.agent.as_deref(), e))
+			.map(|r| r.stash.clone())
+			.collect(),
+		Err(_) => Vec::new(),
+	};
 	let resolved = rows.iter().filter(|r| r.peer_id.is_some()).count();
 	let identified = rows.iter().filter(|r| r.agent.is_some()).count();
 	eprintln!(
@@ -118,38 +129,11 @@ async fn main() -> Result<()> {
 	);
 
 	let path = args.out_dir.join(format!("census-{}.json", snap.session));
-	std::fs::write(&path, serde_json::to_vec_pretty(&Output { rows, u_now: u })?)
+	let out = Output { expected: expected.as_ref().ok().cloned(), rows, u_now: u };
+	std::fs::write(&path, serde_json::to_vec_pretty(&out)?)
 		.with_context(|| format!("write {}", path.display()))?;
 	eprintln!("wrote {}", path.display());
-	Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-	use super::*;
-
-	fn row(stash: &str, agent: Option<&str>) -> Row {
-		Row { stash: stash.into(), peer_id: None, agent: agent.map(Into::into), time: 0 }
-	}
-
-	#[test]
-	fn the_client_version_is_the_agent_before_the_node_name() {
-		assert_eq!(client_version("Cere Node/v8.7.0-abc (node-1)"), "Cere Node/v8.7.0-abc");
-		assert_eq!(
-			client_version("Cere Node/v8.7.0-abc (node-1) (litep2p)"),
-			"Cere Node/v8.7.0-abc"
-		);
-		assert_eq!(client_version("bare"), "bare");
-	}
-
-	#[test]
-	fn only_stashes_on_the_release_client_are_in_u_now() {
-		let rows = [
-			row("new", Some("Cere Node/v8.7.0-abc (a)")),
-			row("old", Some("Cere Node/v8.6.0-def (b)")),
-			row("prefix", Some("Cere Node/v8.7.0-abcd (c)")),
-			row("unresolved", None),
-		];
-		assert_eq!(u_now(&rows, "Cere Node/v8.7.0-abc"), vec!["new".to_string()]);
-	}
+	expected
+		.map(|e| eprintln!("EXPECTED {e:?}"))
+		.map_err(|e| anyhow!("no EXPECTED, u_now left empty: {e}"))
 }
