@@ -257,28 +257,39 @@ show() {
 
 sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 
+kept_check_path() { printf '%s/upgrade-check-%s.sh' "$(cd "$(dirname "$0")" && pwd)" "${CHECK_SCRIPT_SHA256:0:12}"; }
+
 check_script() {
 	# S2: only a check script with the expected SHA-256 runs. A copy next to the helper (or one directory up) is used
 	# only if it matches; otherwise the pinned one is downloaded and verified.
-	local here f kept
+	# R1: the helper never runs that file in place. It copies it into its own work directory (mktemp -d: mode 0700,
+	# owned by the user running the helper, root under sudo), checks the copy's SHA-256 again and runs only that copy,
+	# so changing the file in your directory while the helper runs has no effect.
+	local here f src="" kept private="$WORK/upgrade-check.verified.sh"
 	here=$(cd "$(dirname "$0")" && pwd)
-	# a verified copy is kept next to the helper under a name with its checksum, so the commands the helper prints
-	# keep working after it exits
-	kept="$here/upgrade-check-${CHECK_SCRIPT_SHA256:0:12}.sh"
+	# a verified copy is also kept next to the helper, so the commands the helper prints for you keep working
+	kept=$(kept_check_path)
 	for f in "$kept" "$here/upgrade-check.sh" "$here/../upgrade-check.sh"; do
 		[ -f "$f" ] || continue
-		if [ "$(sha256_of "$f")" = "$CHECK_SCRIPT_SHA256" ]; then printf '%s' "$f"; return; fi
+		if [ "$(sha256_of "$f")" = "$CHECK_SCRIPT_SHA256" ]; then src="$f"; break; fi
 		say "note: ignoring $f: it is not the check script this helper was built with (it uses its own)" >&2
 	done
-	if [ ! -f "$WORK/upgrade-check.sh" ]; then
-		curl -fsSL -o "$WORK/upgrade-check.sh" "$CHECK_SCRIPT_URL" || die "cannot download the check script from $CHECK_SCRIPT_URL: nothing was changed"
+	if [ -z "$src" ]; then
+		curl -fsSL -o "$WORK/upgrade-check.download" "$CHECK_SCRIPT_URL" || die "cannot download the check script from $CHECK_SCRIPT_URL: nothing was changed"
+		src="$WORK/upgrade-check.download"
+		if [ "$(sha256_of "$src")" = "$CHECK_SCRIPT_SHA256" ]; then
+			cp "$src" "$kept" 2>/dev/null && chmod 644 "$kept"
+		elif [ -z "$DEV" ] || [ -n "$CHECK_SCRIPT_SHA256_SET" ]; then
+			die "the check script from $CHECK_SCRIPT_URL does not have the SHA-256 this helper expects ($CHECK_SCRIPT_SHA256): it will not run it. Nothing was changed; contact us"
+		fi
 	fi
-	if [ "$(sha256_of "$WORK/upgrade-check.sh")" != "$CHECK_SCRIPT_SHA256" ]; then
-		[ -n "$DEV" ] && [ -z "$CHECK_SCRIPT_SHA256_SET" ] && { say "WARNING (--dev): running an unverified check script from $CHECK_SCRIPT_URL" >&2; printf '%s' "$WORK/upgrade-check.sh"; return; }
-		die "the check script from $CHECK_SCRIPT_URL does not have the SHA-256 this helper expects ($CHECK_SCRIPT_SHA256): it will not run it. Nothing was changed; contact us"
+	cp "$src" "$private" || die "cannot copy the check script into $WORK: nothing was changed"
+	chmod 500 "$private"
+	if [ "$(sha256_of "$private")" != "$CHECK_SCRIPT_SHA256" ]; then
+		[ -n "$DEV" ] && [ -z "$CHECK_SCRIPT_SHA256_SET" ] || die "the check script changed while the helper copied it: nothing was changed; run the helper again"
+		say "WARNING (--dev): running an unverified check script from $CHECK_SCRIPT_URL" >&2
 	fi
-	cp "$WORK/upgrade-check.sh" "$kept" 2>/dev/null && chmod 644 "$kept" && { printf '%s' "$kept"; return; }
-	printf '%s' "$WORK/upgrade-check.sh"
+	printf '%s' "$private"
 }
 
 set_env_line() {
@@ -459,7 +470,8 @@ upgrade() {
 	else
 		say ""
 		say "The check above reported a FAIL. If the node is still catching up, run the same check again in a few minutes:"
-		say "  bash $check ${post_args[*]}"
+		say "  bash $(kept_check_path) ${post_args[*]}"
+		say "  (that copy is in your directory: first check that sha256sum $(kept_check_path) prints $CHECK_SCRIPT_SHA256)"
 		say "To go back to your previous version: $0 rollback --dir $DIR"
 		exit 1
 	fi
