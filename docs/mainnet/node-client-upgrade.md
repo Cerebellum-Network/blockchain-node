@@ -72,9 +72,10 @@ P9 <SUPPORT_CHANNEL>
    Why:     the guide tells operators to contact us instead of deleting data or switching back.
    Needs:   nothing.
 
-P10 <UPGRADE_CHECK_URL> — FILLED: pinned to #823's merge commit bd7e039b (owner: "if needed you can update
-   URL"). scripts/mainnet/upgrade-check.sh is not at tag v8.7.0 (#823 was merged after the tag), so a
-   tag-pinned URL would 404. A commit-pinned URL cannot change under operators either.
+P10 <UPGRADE_CHECK_URL> — FILLED: pinned to commit 7b6dbac3, the check script with the A80 fixes (it adds
+   --peer-id and the exact version check this text uses; the earlier pin bd7e039b lacks them). The script is
+   not at tag v8.7.0, so a tag-pinned URL would 404. A commit-pinned URL cannot change under operators. Merge
+   the PR with a merge commit, not a squash, so 7b6dbac3 stays in dev's history.
    What:    a raw download URL of scripts/mainnet/upgrade-check.sh at the release tag, e.g.
             https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/v<R_VERSION>/scripts/mainnet/upgrade-check.sh
    Who:     follows from the release tag once this PR (#823) is merged into the release branch.
@@ -139,7 +140,7 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 | Release notes     | `https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v8.7.0`                             |
 | Platform          | Docker on Linux, amd64 (x86_64)               |
 | Hardware          | Validators: at least 16 GB of RAM             |
-| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/bd7e039ba99816347e34435b78bf06f7d725b11b/scripts/mainnet/upgrade-check.sh`                         |
+| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/7b6dbac37aa3d32666b90a4479ba43df0ff476bd/scripts/mainnet/upgrade-check.sh`                         |
 
 **The release is a Docker image only.** If you run the `cere` binary today (for example under
 systemd), you switch to the Docker image in this upgrade; see "Switching from the binary to Docker"
@@ -161,11 +162,19 @@ on arm64, contact us at `<SUPPORT_CHANNEL>` before upgrading.
      `~/.local/share/cere` of the user the node runs as). It becomes the container's `/data`.
    - The new client refuses to start a validator that has no node key file and no `--node-key` /
      `--node-key-file` (5.x generated one silently). The pre-flight check tells you if yours is missing.
+   - Stop the old node before you start the new one, and never run both. Two nodes signing with the
+     same keys is an equivocation, which can be slashed. The post-flight check warns if another Cere
+     node is running on the host.
 2. **Pass the database backend explicitly, matching what is on disk.** The pre-flight check finds
    your database (RocksDB or ParityDB) and tells you which `--database` value to use. If your command
-   already has a `--database` flag that matches, keep it. A client started without a matching
-   `--database` flag can open a new, empty database next to your existing one and resync Mainnet from
-   genesis, with no error.
+   already has a `--database` flag that matches, keep it. A missing flag is a `FAIL` in the check. A
+   client started without a matching `--database` flag can open a new, empty database next to your
+   existing one and resync Mainnet from genesis, with no error. Where the flag goes:
+   - in a `docker run` command: after your other flags;
+   - in a compose `command:` of the form `bash -c "/usr/local/bin/cere …"`: **inside the quotes**. After the
+     closing quote it does not reach the node;
+   - if that command ends with `${CUSTOM_PARAMETERS}` inside the quotes, you can put it in the
+     `CUSTOM_PARAMETERS=` line of the env file instead.
 3. **Change nothing else.** Keep `--chain`, `--name`, `--validator`, ports, RPC flags, telemetry and
    bootnodes as they are. The only changes are the image and, if it was missing, the
    `--database` flag. One exception: `--keystore-uri` (remote keystore) no longer exists in the new
@@ -178,7 +187,7 @@ Run the pre-flight check on the host, against your running node. It only reads. 
 restart or change anything.
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/bd7e039ba99816347e34435b78bf06f7d725b11b/scripts/mainnet/upgrade-check.sh   # P10
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/7b6dbac37aa3d32666b90a4479ba43df0ff476bd/scripts/mainnet/upgrade-check.sh   # P10
 chmod +x upgrade-check.sh
 
 # Docker
@@ -200,7 +209,9 @@ It reports:
 - whether the keystore and node key are present
 - free disk space
 - for Docker, whether the release image you pulled has the expected digest
-- the node's current best block. **Write it down**: the post-flight check needs it (`--min-block`)
+- the node's current best block and its peer id. **Write both down**: the post-flight check needs them
+  (`--min-block`, `--peer-id`). They come from the node's RPC when that RPC is this node, otherwise from
+  the node's logs, so you do not need to open the RPC.
 
 Fix anything marked `FAIL` before you continue.
 
@@ -233,8 +244,9 @@ the node's private network key. When you share details with us, share the versio
    VERSION=8.7.0@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
    ```
 
-   Change nothing else in `.env`: it often holds the node's other settings. Then run
-   `docker compose up -d --no-deps <service>`.
+   Add the `--database` flag too if the check asked for it (rule 2): in the compose `command:`, or in
+   `CUSTOM_PARAMETERS=` if your command passes it on. Change nothing else in `.env`: it often holds
+   the node's other settings. Then run `docker compose up -d --no-deps <service>`.
 
    To check which image the running container uses, without printing its command line:
 
@@ -261,6 +273,45 @@ the node's private network key. When you share details with us, share the versio
    anonymous volume. A new container does not reuse it: it would start with an empty database and an
    empty keystore. The pre-flight check reports this and prints the volume name. Pass it explicitly
    to the new container as `-v <volume-name>:/data`.
+
+### If you installed with Cere's earlier validator guide (`nodes-installation-scripts`)
+
+You have this setup if your node runs from a clone of `nodes-installation-scripts`, with settings in
+`configs/.env.mainnet`, and a container named `add_validation_node_custom` (from `docker-compose.yaml`),
+`cere_validator_node` (from `docker-compose.nodes.yaml`, service `validator_node`) or `cere_full_node`
+(service `full_node`). The data is in `./chain-data` (or `~/cere-data` with `docker-compose.nodes.yaml`),
+mounted at `/data`. The commands below are run from the clone's directory.
+
+1. Run the pre-flight check against your container, for example
+   `./upgrade-check.sh pre --docker add_validation_node_custom --image cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`.
+2. Open the compose file and look at your service's `command:`. If it still contains `--ws-port 9944`,
+   `--ws-external` or `--unsafe-ws-external`, delete those three. Client 8.7.0 does not know them and
+   does not start with them. Its RPC already serves both HTTP and WebSocket on port 9944, and your
+   command keeps `--rpc-external` and `--rpc-methods=Unsafe`. If your node runs a 5.x or 7.x client
+   today, you have already removed them.
+3. In `configs/.env.mainnet`, change only these two lines:
+
+   ```sh
+   VERSION=8.7.0@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   CUSTOM_PARAMETERS=<what it held before> --database <value from the pre-flight check>
+   ```
+
+   In these compose files `${CUSTOM_PARAMETERS}` sits inside the quoted `bash -c "…"` command, so the
+   flag reaches the node.
+4. Pull and recreate the service. **Always pass `--env-file ./configs/.env.mainnet`**: there is no
+   `.env` in this setup, and without the flag the image version, node name and chain spec path are empty.
+
+   ```sh
+   docker-compose --env-file ./configs/.env.mainnet pull add_validation_node_custom
+   docker-compose --env-file ./configs/.env.mainnet up -d --no-deps add_validation_node_custom
+   ```
+
+   With `docker-compose.nodes.yaml`, add `-f docker-compose.nodes.yaml` and use the service name
+   `validator_node` (or `full_node`). Newer Docker installs spell the command `docker compose`; the
+   arguments are the same.
+5. Run the post-flight check with `--docker add_validation_node_custom` (or `cere_validator_node`).
+   This setup publishes the node's RPC on port 9944 with `--rpc-methods=Unsafe`, so the check reads the
+   RPC. Leave those settings as they are for this upgrade.
 
 ## Switching from the binary to Docker
 
@@ -303,18 +354,22 @@ same data directory, keys and flags.
    ```
 
    - `--network host` keeps the ports your node uses today, and its RPC stays on `127.0.0.1` of the host.
-   - If your flags include `--keystore-path` or `--node-key-file`, add `-v <path>:<path>` for each, so
-     the container sees them at the same path.
-   - Remove any `--base-path` your flags already had; `--base-path /data` replaces it.
+   - Every host path in your flags must be mounted at the same path: add `-v <path>:<path>` for
+     `--keystore-path`, `--node-key-file`, a `--chain` given as a file, `--password-filename` and any
+     other flag that names a file or directory. A missing mount stops the node from starting.
+   - Remove any `--base-path` or `-d` your flags already had; `--base-path /data` replaces it. The node
+     refuses to start with both.
 
 6. Run the post-flight check with `--docker cere-node` (next section).
 
 ## After the restart
 
-**The first start takes a few minutes. Do not restart the node during it.** Client 8.7.0 opens your
+**The first start can take a while. Do not restart the node during it.** Client 8.7.0 opens your
 existing database in place. On one of our Mainnet validators the log showed the
 `Database: RocksDb at …` line and then nothing for 2 minutes 18 seconds, after which the node continued
-and its RPC came up. A restart in that window only starts the wait again.
+and its RPC came up. That is one measurement. A larger database, such as an archive node's, can take
+longer, and we have no figure for it. If something restarts the node automatically when its RPC does
+not answer (a health check), switch that off for the first start.
 
 After that, the node reconnects to the network. On our validator it had 8 peers about a minute after its
 RPC came up and 9 to 12 later in the first hour, and it authored its first block about 17 minutes after
@@ -339,15 +394,22 @@ script reads the node's own logs instead. **Do not open or widen your node's RPC
 for this check.**
 
 ```sh
-./upgrade-check.sh post --expect-version 8.7.0 --min-block <best block from the pre-flight> \
+./upgrade-check.sh post --expect-version 8.7.0-72052060ed2 \
+  --min-block <best block from the pre-flight> --peer-id <peer id from the pre-flight> \
   [--reference-rpc <a Mainnet HTTP RPC you trust>] [--rpc http://127.0.0.1:9944] \
-  [--session-keys <hex>] [--docker <container-name>]
+  [--session-keys <hex>] [--docker <container-name> --image cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724]
 ```
+
+If more than one node runs on the host, the check uses the RPC only when it belongs to the node you
+named with `--docker` (the same peer id as in that node's logs). Otherwise it reads that node's logs and
+says so. Pass `--rpc` with your node's own RPC address to use its RPC.
 
 It checks:
 
-- `system_version` is exactly `8.7.0-72052060ed2` (`8.7.0` plus the build's commit suffix). Release candidates and
-  other builds fail
+- `system_version` is exactly `8.7.0-72052060ed2`. Release candidates and other builds fail
+- with `--docker` and `--image`, the container runs the release image (by digest), not just that the
+  image is on the host
+- with `--peer-id`, the node kept its network identity
 - the node has peers (`system_health`)
 - the best block **and** the finalized block both advance during the wait, and the gap between them
   is shown
@@ -393,9 +455,12 @@ blocks and still be healthy. Check again after an hour or so, or watch your logs
   uid 1000; see step 4 of "Switching from the binary to Docker".
 - **Anything else.** Contact us at `<SUPPORT_CHANNEL>` before you delete or move any data.
 
-Switching back to your previous client has not been tested. After the runtime upgrade it is not
-possible at all, because the previous client cannot run the new runtime. If you hit a problem, contact
-us rather than switching back.
+Switching back is possible until the runtime upgrade. In our local test network, a node switched from
+8.7.0 back to v7.3.16, and another back to v5.1.0, on the same data volume. Each opened its database,
+kept importing blocks and took part in finality. To switch
+back, recreate the container with your previous image and the same volume and command. After the runtime
+upgrade it is not possible at all, because the previous client cannot run the new runtime. If you hit a
+problem, contact us before switching back.
 
 ## If you do not upgrade by the deadline
 

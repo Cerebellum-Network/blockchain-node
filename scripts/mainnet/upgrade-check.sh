@@ -33,6 +33,10 @@ readonly IDLE_LOG_STATUS="Idle ("
 readonly VERSION_LOG_PREFIX="version"
 readonly ROLE_LOG_PREFIX="Role:"
 readonly AUTHORITY_LOG_ROLE="AUTHORITY"
+readonly IDENTITY_LOG_PATTERN="Local node identity is: "
+readonly PEER_ID_PATTERN="12D3[1-9A-HJ-NP-Za-km-z]+"
+readonly RELEASE_IMAGE_REPO="cerebellumnetwork/pos-node"
+readonly NODE_EXECUTABLE_PATTERN="(^|/)cere( |\$)"
 
 fails=0
 warns=0
@@ -56,11 +60,14 @@ pre options:
   --base-path PATH         host path of the node's base path (overrides detection)
   --image REF              release image to verify locally: cerebellumnetwork/pos-node@sha256:...
   --min-free-gib N         minimum free disk at the base path (default 10)
-  --rpc URL                node RPC, for the current version and best block (default http://127.0.0.1:9944)
+  --rpc URL                node RPC, for the current version and best block (default http://127.0.0.1:9944).
+                           Used only if its peer id is the node's (from --docker/--systemd logs)
 
 post options:
-  --expect-version VERSION release version; system_version must be exactly VERSION or VERSION-<commit>
+  --expect-version VERSION release version. With a commit suffix (8.7.0-72052060ed2) system_version
+                           must equal it exactly; without one, VERSION or VERSION-<commit> is accepted
   --min-block N            best block the node had before the upgrade (printed by pre)
+  --peer-id ID             peer id the node had before the upgrade (printed by pre)
   --reference-rpc URL      a Mainnet RPC you trust (HTTP JSON-RPC), to compare head and runtime
   --max-lag N              allowed blocks behind --reference-rpc (default 20)
   --rpc URL                node RPC (default http://127.0.0.1:9944)
@@ -69,7 +76,7 @@ post options:
                            Checked over RPC if allowed, otherwise against the keystore files
                            (a weaker check: the files exist under the right key types)
   --role validator|full    the node's role, when neither RPC, its logs nor its flags show it
-  --image REF              Docker: the release image, checked when the version line is not in the logs
+  --image REF              Docker: the release image by digest; the container must run it
   --args "FLAGS"           the node's real command line, when the unit hides it
   --docker NAME | --systemd UNIT | --base-path PATH
                            where the keystore is; --docker/--systemd also count blocks authored
@@ -369,7 +376,7 @@ pre_base_path() {
 	[ "$norm" = "paritydb-experimental" ] && norm=paritydb
 	if [ -n "$detected" ]; then
 		if [ -z "$flag" ]; then
-			warn "no --database flag today: add '--database $detected' to the new command"
+			fail "no --database flag today: add '--database $detected' to the new command (inside the quotes if the command is 'bash -c \"...\"', or in CUSTOM_PARAMETERS if the command ends with \${CUSTOM_PARAMETERS})"
 		elif [ "$norm" = "auto" ]; then
 			ok "--database auto opens the existing $detected database: keep it"
 		elif [ "$norm" = "$detected" ]; then
@@ -456,18 +463,23 @@ pre() {
 	fi
 	pre_base_path
 
-	if ! have_curl; then
-		info "curl not installed: current version and best block not read (needed for 'post --min-block')"
-		return
-	fi
-	local ver best
-	ver=$(rpc system_version '[]' | json_str result)
-	if [ -n "$ver" ]; then
-		best=$(best_number_at "$RPC_URL")
-		info "node at $RPC_URL reports version $ver, best block #$best"
-		info "after the upgrade run: upgrade-check.sh post --min-block $best ..."
-	else
-		info "node RPC at $RPC_URL not reachable from here: note your node's best block before upgrading, for 'post --min-block'"
+	have_curl || info "curl not installed: reading the node's logs only"
+	select_source
+	local best="" ver=""
+	case "$SOURCE" in
+		rpc)
+			ver=$(rpc system_version '[]' | json_str result)
+			best=$(best_number_at "$RPC_URL")
+			info "node at $RPC_URL reports version $ver, best block #$best" ;;
+		logs)
+			best=$(log_status_line | sed -n 's/.*best: #\([0-9]*\).*/\1/p')
+			info "node RPC not used: best block #$best from the node's logs" ;;
+		*)
+			fail "cannot read the node's best block: no RPC for this node and no status lines in its logs" ;;
+	esac
+	[ -n "$NODE_PEER_ID" ] && info "peer id: $NODE_PEER_ID"
+	if [ -n "$best" ]; then
+		info "WRITE THESE DOWN. After the upgrade run: upgrade-check.sh post --min-block $best${NODE_PEER_ID:+ --peer-id $NODE_PEER_ID} ..."
 	fi
 }
 
@@ -494,6 +506,70 @@ node_logs() {
 
 # last informant line: "<icon> <Status> (<n> peers), best: #<b> (...), finalized #<f> (...)"
 log_status_line() { node_logs | grep -E "$INFORMANT_PATTERN" | tail -1; }
+
+# the peer id the node printed at startup ("Local node identity is: 12D3...")
+log_peer_id() { node_logs | grep "$IDENTITY_LOG_PATTERN" | grep -Eo "$PEER_ID_PATTERN" | tail -1; }
+
+select_source() {
+	# SOURCE=rpc only when the RPC answers AND, with --docker/--systemd, it is that node (same peer
+	# id as in the node's logs). Otherwise SOURCE=logs when the logs have status lines; else none.
+	SOURCE=none
+	NODE_PEER_ID=""
+	local rpc_up="" rpc_id="" log_id=""
+	[ -n "$(rpc system_version '[]' | json_str result)" ] && rpc_up=1
+	if [ -n "$CONTAINER$UNIT" ]; then
+		log_id=$(log_peer_id)
+		if [ -n "$rpc_up" ]; then
+			rpc_id=$(rpc system_localPeerId '[]' | json_str result)
+			if [ -n "$log_id" ] && [ "$rpc_id" = "$log_id" ]; then
+				SOURCE=rpc
+			elif [ -n "$log_id" ]; then
+				warn "the RPC at $RPC_URL is another node (peer id ${rpc_id:-unknown}), not ${CONTAINER:-$UNIT} ($log_id): reading ${CONTAINER:-$UNIT}'s logs instead. Pass --rpc with this node's own RPC to use it"
+			else
+				warn "cannot tie the RPC at $RPC_URL to ${CONTAINER:-$UNIT}: its startup 'Local node identity' line is not in the logs. Reading the logs instead"
+			fi
+		fi
+		if [ "$SOURCE" != rpc ] && [ -n "$(log_status_line)" ]; then SOURCE=logs; fi
+		NODE_PEER_ID="${log_id:-$rpc_id}"
+		[ "$SOURCE" = rpc ] && NODE_PEER_ID="$rpc_id"
+	elif [ -n "$rpc_up" ]; then
+		SOURCE=rpc
+		NODE_PEER_ID=$(rpc system_localPeerId '[]' | json_str result)
+	fi
+}
+
+check_container_image() {
+	# the container must run the release image given by digest
+	local running wanted
+	running=$(docker inspect --format '{{.Image}}' "$CONTAINER" 2>/dev/null)
+	wanted=$(docker image inspect --format '{{.Id}}' "$IMAGE" 2>/dev/null)
+	if [ -n "$wanted" ] && [ "$running" = "$wanted" ]; then ok "container runs the release image $IMAGE"
+	else fail "container runs image ${running:-unknown}, not the release image $IMAGE"; fi
+}
+
+check_other_nodes() {
+	# another Cere node on this host is fine (an RPC node), unless it is the old instance of this
+	# node with the same keys
+	local others="" name image
+	if command -v docker >/dev/null 2>&1; then
+		while read -r name image; do
+			[ -z "$name" ] && continue
+			[ "$name" = "$CONTAINER" ] && continue
+			case "$image" in *"$RELEASE_IMAGE_REPO"*) others="$others container:$name($image)" ;; esac
+		done <<EOF
+$(docker ps --format '{{.Names}} {{.Image}}' 2>/dev/null)
+EOF
+	fi
+	local pid
+	for pid in $(pgrep -f "$NODE_EXECUTABLE_PATTERN" 2>/dev/null); do
+		grep -Eq 'docker|containerd|kubepods' "/proc/$pid/cgroup" 2>/dev/null && continue
+		if [ -n "$UNIT" ] && [ "$(systemctl show -p MainPID --value "$UNIT" 2>/dev/null)" = "$pid" ]; then continue; fi
+		others="$others process:$pid"
+	done
+	if [ -n "$others" ]; then
+		warn "other Cere node(s) running on this host:$others. If one is the old instance of THIS node with the same keys, stop it now: two nodes signing with the same keys is an equivocation (slashable)"
+	fi
+}
 
 # in logs mode every status read in one step comes from the same informant line
 snapshot() { [ "$SOURCE" = logs ] && SNAP=$(log_status_line); return 0; }
@@ -548,9 +624,11 @@ status_syncing() {
 }
 
 version_matches() {
-	# exact VERSION, or VERSION-<commit> where <commit> is a bare hex hash or "unknown"
+	# exact VERSION; VERSION-<commit> (bare hex hash or "unknown") only when VERSION itself has
+	# no commit suffix
 	local ver="$1" want="$2" rest
 	[ "$ver" = "$want" ] && return 0
+	case "$want" in *-*) return 1 ;; esac
 	case "$ver" in "$want"-*) ;; *) return 1 ;; esac
 	rest="${ver#"$want"-}"
 	printf '%s' "$rest" | grep -Eq '^([0-9a-f]+|unknown)$'
@@ -618,25 +696,21 @@ post() {
 		return
 	fi
 
-	SOURCE=rpc
 	SNAP=""
-	if [ -z "$(rpc system_version '[]' | json_str result)" ]; then
-		if [ -n "$CONTAINER" ] || [ -n "$UNIT" ]; then
-			if [ -n "$(log_status_line)" ]; then
-				SOURCE=logs
-				info "node RPC at $RPC_URL not reachable: reading the node's logs instead (do not open the RPC for this check)"
+	select_source
+	case "$SOURCE" in
+		rpc) info "reading the node's RPC at $RPC_URL${CONTAINER:+ (peer id matches $CONTAINER)}" ;;
+		logs) info "reading the node's logs (do not open the RPC for this check)" ;;
+		*)
+			if [ -n "$CONTAINER$UNIT" ]; then
+				fail "no RPC for this node and no status lines (\"(N peers), best: #...\") in its logs since it started: a --log filter, a log file or log rotation can remove them"
+			elif ! have_curl; then
+				fail "curl is not installed: install it, or pass --docker or --systemd to read the node's logs"
 			else
-				fail "node RPC at $RPC_URL not reachable and no status lines (\"(N peers), best: #...\") in the node's logs since it started: a --log filter, a log file or log rotation can remove them"
-				return
+				fail "no answer from $RPC_URL: if the node's RPC is not reachable from this host, pass --docker or --systemd to read its logs instead (do not open the RPC for this check)"
 			fi
-		elif ! have_curl; then
-			fail "curl is not installed: install it, or pass --docker or --systemd to read the node's logs"
-			return
-		else
-			fail "no answer from $RPC_URL: if the node's RPC is not reachable from this host, pass --docker or --systemd to read its logs instead (do not open the RPC for this check)"
-			return
-		fi
-	fi
+			return ;;
+	esac
 
 	local ver
 	load_args
@@ -644,9 +718,20 @@ post() {
 	if [ -n "$ver" ]; then
 		if version_matches "$ver" "$EXPECT_VERSION"; then ok "version $ver"
 		else fail "version $ver is not release $EXPECT_VERSION"; fi
-	else
+	elif [ -z "$CONTAINER" ] || [ -z "$IMAGE" ]; then
 		check_version_without_log
 	fi
+	if [ -n "$CONTAINER" ] && [ -n "$IMAGE" ]; then
+		if [ "${IMAGE#*@sha256:}" = "$IMAGE" ]; then fail "--image $IMAGE is not a digest reference: use $RELEASE_IMAGE_REPO@sha256:..."
+		else check_container_image; fi
+	fi
+
+	if [ -n "$PEER_ID" ]; then
+		if [ -z "$NODE_PEER_ID" ]; then fail "peer id not read (no RPC for this node and no 'Local node identity' line in its logs)"
+		elif [ "$NODE_PEER_ID" = "$PEER_ID" ]; then ok "peer id unchanged: $NODE_PEER_ID"
+		else fail "peer id changed: $PEER_ID -> $NODE_PEER_ID (the node lost its network key)"; fi
+	fi
+	check_other_nodes
 
 	case "$(status_role)" in
 		validator)
@@ -726,7 +811,7 @@ MODE="${1:-}"
 [ $# -gt 0 ] && shift
 CONTAINER="" UNIT="" ARGS="" ARGS_GIVEN="" ROLE="" BASE_PATH="" IMAGE=""
 RPC_URL="$DEFAULT_RPC" WAIT_SECS="$DEFAULT_WAIT_SECS" MIN_FREE_GIB="$DEFAULT_MIN_FREE_GIB"
-EXPECT_VERSION="" SESSION_KEYS="" MIN_BLOCK="" REFERENCE_RPC="" MAX_LAG_BLOCKS="$DEFAULT_MAX_LAG_BLOCKS"
+EXPECT_VERSION="" SESSION_KEYS="" MIN_BLOCK="" REFERENCE_RPC="" MAX_LAG_BLOCKS="$DEFAULT_MAX_LAG_BLOCKS" PEER_ID=""
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -742,6 +827,7 @@ while [ $# -gt 0 ]; do
 		--expect-version) EXPECT_VERSION="$2"; shift 2 ;;
 		--session-keys) SESSION_KEYS="$2"; shift 2 ;;
 		--min-block) MIN_BLOCK="$2"; shift 2 ;;
+		--peer-id) PEER_ID="$2"; shift 2 ;;
 		--reference-rpc) REFERENCE_RPC="$2"; shift 2 ;;
 		--max-lag) MAX_LAG_BLOCKS="$2"; shift 2 ;;
 		-h|--help) usage; exit 0 ;;
