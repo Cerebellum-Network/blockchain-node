@@ -31,28 +31,34 @@ On the server, in the folder you start your node from:
 ```sh
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
 curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/515d1afeef4897d626949bd1f7102fe0bccb8859/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
-sudo bash cere-upgrade-helper.sh insert-key       # it refuses to run before the runtime upgrade
+sudo bash cere-upgrade-helper.sh insert-key --stash <your stash address>   # refuses before the runtime upgrade
 ```
 
-The helper creates a new key, puts it into your node's keystore, checks that it is there and prints its
-public key (`0x…`). Copy that value. The secret part is never shown and is not stored anywhere else;
-you do not need it.
+The helper creates a new key, puts it into your node's keystore and checks that it is there. It then reads
+your four current keys from the chain and prints **all five values to paste in Step 3**, plus the same
+keys as one value in case a form asks for that. These are public keys only. The secret part is never
+shown and is not stored anywhere else; you do not need it.
+
+If it prints `STOP:` because the runtime upgrade has not happened yet, wait for it. Any other `STOP:`:
+see the full guide, or contact us at `<SUPPORT_CHANNEL>`.
 
 **Do not use "rotate keys" (`author_rotateKeys`)**: it replaces all five keys and can stop your
 validator.
 
-## Step 2: copy your four current keys
+## Step 2: check the values (only if the helper could not print them)
 
-In Polkadot.js Apps (`<APPS_URL>`): **Developer → Chain state**, choose `session` → `nextKeys`, select
-your **stash** account and press `+`. Note the four values `grandpa`, `babe`, `imOnline` and
+The helper prints the five values for you. Only if it says it could not read your current keys: in
+Polkadot.js Apps (`<APPS_URL>`), **Developer → Chain state**, choose `session` → `nextKeys`, select your
+**stash** account and press `+`. Note the four values `grandpa`, `babe`, `imOnline` and
 `authorityDiscovery`.
 
 ## Step 3: submit the keys from your stash
 
 **Developer → Extrinsics**, account: your **stash**, call `session` → `setKeys`:
 
-- `grandpa`, `babe`, `imOnline`, `authorityDiscovery`: the four values from Step 2, unchanged;
-- the fifth field: the public key the helper printed;
+- `grandpa`, `babe`, `imOnline`, `authorityDiscovery`: the four values the helper printed (or from Step 2),
+  unchanged;
+- the fifth field (`ddcVerification`): the new public key the helper printed;
 - `proof`: `0x`.
 
 Submit and sign with the stash.
@@ -80,4 +86,5 @@ not need to submit anything else. If you want to know when, ask us at `<SUPPORT_
      again from the stash and submit again, with the same new key.
   Only if both are right and the call still fails, someone may have copied your new key from an earlier
   pending transaction: run `insert-key` once more for a fresh key and submit that.
-- Anything else: contact us at `<SUPPORT_CHANNEL>` before you change any other key.
+- The transaction fails for another reason: see the full guide, or contact us at `<SUPPORT_CHANNEL>`
+  before you change any other key.

@@ -28,6 +28,8 @@ readonly OPTIONAL_COMPOSE_VARS="CUSTOM_PARAMETERS"
 readonly ELF_MAGIC="ELF"
 readonly AUTHORITY_ROLE="Authority"
 readonly SESSION_KEY_HEX_LEN=64
+# the one telemetry argument a recreate may add (ruling K5a), with a node name when the node has none
+readonly TELEMETRY_ARG="--telemetry-url 'wss://telemetry.polkadot.io/submit/ 0'"
 # the validator minimum the guides state: 16 GB of RAM and 4 CPU cores. MemTotal shows a little less than
 # the installed RAM (the kernel keeps some), so the RAM line allows for that.
 readonly MIN_VALIDATOR_RAM_BYTES=15000000000
@@ -650,11 +652,18 @@ EOF
 			not_compared "the compose command of $service is not of the form bash -c \"...\": not compared with the running command"
 		else
 			rendered=$(expand_vars "$rendered" "$env")
-			local want_words have_words
-			want_words=$(command_words "$rendered")
-			have_words=$(command_words "$running_inner")
+			local want_words have_words want_cmd have_cmd
+			# allowed additions: --database (command_words), the telemetry argument, and --name when the node has none
+			want_cmd=${rendered//" $TELEMETRY_ARG"/}
+			have_cmd=${running_inner//" $TELEMETRY_ARG"/}
+			if [ -z "$(flag_value --name "$have_cmd")" ]; then
+				want_cmd=$(printf '%s\n' "$want_cmd" | sed -E 's/ --name[ =][^ ]+//')
+			fi
+			want_words=$(command_words "$want_cmd")
+			have_words=$(command_words "$have_cmd")
 			if [ "$want_words" = "$have_words" ]; then
-				ok "a recreate renders the same command as the running node (apart from --database)"
+				ok "a recreate renders the same command as the running node (apart from --database, telemetry and a node name)"
+				case "$rendered" in *"$TELEMETRY_ARG"*) ok "a recreate sends telemetry to telemetry.polkadot.io" ;; esac
 			else
 				fail "a recreate would change the node's command beyond --database: STOP. $(command_drift "$have_words" "$want_words")"
 			fi

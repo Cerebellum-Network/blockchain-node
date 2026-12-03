@@ -28,7 +28,10 @@ point. Upgrading now changes nothing on chain and keeps your keys and data.
 
 - A login to the server that runs your node, with `sudo`.
 - An x86_64 (amd64) server. Validators need at least 16 GB of RAM and 4 CPU cores.
-- About 15 minutes. Your node restarts once.
+- About 25 minutes. Your node restarts once.
+- The release image: `cerebellumnetwork/pos-node:8.7.0` (optional extra check: its digest is
+  `sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`; the helper checks it for
+  you and stops if the image is anything else).
 
 ## Step 1: get the helper
 
@@ -38,6 +41,9 @@ On the server, go to the folder you start your node from and download the helper
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
 curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/515d1afeef4897d626949bd1f7102fe0bccb8859/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
+
+If the download fails, check the server's internet access; if it still fails, contact us at
+`<SUPPORT_CHANNEL>`.
 
 ## Step 2: let it look at your setup
 
@@ -49,31 +55,22 @@ It shows what it found: your node's container, which settings file it uses (`.en
 `configs/.env.mainnet`), where your data is, and which database you use. It changes nothing.
 
 If it prints `STOP:`, the helper does not recognise your setup, or found something it will not upgrade
-(for example a node on client 4.x or older). Use the [full guide](node-client-upgrade.md) instead, or
-contact us.
+(for example a node on client 4.x or older). Go to the [full guide](node-client-upgrade.md), section **"Which Docker Compose
+setup you have"**, or contact us at `<SUPPORT_CHANNEL>`.
 
 Running it with `sudo` is fine. The helper reads your node's folders from the running container itself,
 not from settings in your shell, and writes them into the settings file, so they cannot get lost.
 
 ## Step 3: upgrade
 
-Validators: the helper can also confirm that your node holds your current session keys. For that it
-needs them as one `0x…` value. If you rejoined with Cere's 2024 instructions, these are the keys you set
-then, not the ones from when you first became a validator. To get the value:
-
-1. In Polkadot.js Apps, go to **Developer → Chain state**, choose `session` → `nextKeys`, select your
-   **stash** account and press `+`.
-2. Join the four values in this order: `grandpa`, `babe`, `imOnline`, `authorityDiscovery`. Keep the `0x`
-   of the first one and drop the `0x` of the other three.
-
-Then run:
+Validators, give the helper your **stash address** (the `6…` address you validate with). It reads your
+node's current session keys from the chain itself and checks that your node holds them:
 
 ```sh
-sudo bash cere-upgrade-helper.sh upgrade --session-keys 0x<your session keys>
+sudo bash cere-upgrade-helper.sh upgrade --stash <your stash address>
 ```
 
-Other nodes, or a validator without that value (the upgrade works the same; only the key check is
-skipped):
+Other nodes (or a validator who prefers to skip the key check; the upgrade works the same):
 
 ```sh
 sudo bash cere-upgrade-helper.sh upgrade
@@ -85,24 +82,32 @@ The helper:
 2. shows exactly what it will change and asks you to confirm;
 3. downloads the 8.7.0 image (it changes nothing until that succeeds);
 4. saves copies of your settings files;
-5. sets the new version and the database setting the new client needs, and records your node's data
-   and chain-spec folders in the settings file if they are not there yet;
+5. sets the new version and the database setting the new client needs, turns on telemetry if your node
+   does not report to it yet (your node keeps its name), and records your node's data and chain-spec
+   folders in the settings file if they are not there yet;
 6. checks that restarting would keep the same data folder, the same keys, every setting and the same
-   command line (only the database setting may be added), using every compose file your node was
-   started with. **If not, it puts your settings file back and stops without touching the node**;
+   command line (only the database and telemetry settings may be added), using every compose file your
+   node was started with. **If not, it puts your settings file back and stops without touching the
+   node.** Then go to the [full guide](node-client-upgrade.md), section **"Upgrade: Docker"**, or contact us;
 7. restarts your node on 8.7.0;
 8. waits for it to start and checks it;
 9. watches it for another 10 minutes, while its memory use settles, before it says `Done`.
 
 The first start can take several minutes while the node opens its database. **Do not stop it.**
 If your server has less than 16 GB of RAM or fewer than 4 cores, the check warns you before anything
-changes. The new client needs more memory than the old one, so add memory first.
+changes. The new client needs more memory than the old one, so add memory first (full guide, section
+**"What you need"**).
 
 ## Step 4: read the result
 
-- `Done: the node runs the release` means you are finished.
+- `Done: the node runs the release` means you are finished. Your node now also shows on
+  [telemetry](https://telemetry.polkadot.io/): choose the chain **Cere Mainnet Beta** at the top and look
+  for your node's name. It shows the client version (`8.7.0`) and whether the node is in sync.
 - If the check reports `FAIL` because the node is still catching up, wait a few minutes and run the
-  check command the helper printed again.
+  check command the helper printed again. If it still fails, see the full guide, section **"After the
+  restart"**.
+- If the node stops or restarts during the 10-minute watch, the helper says so: roll back (below) and see
+  the full guide, section **"If something goes wrong"**.
 - A validator authors blocks only in its own time slots, so it can take a while before you see one.
 
 ## If something goes wrong
@@ -113,8 +118,9 @@ Go back to your previous version with:
 sudo bash cere-upgrade-helper.sh rollback
 ```
 
-This puts back the settings files the helper saved and restarts the node. It works until the Mainnet
-upgrade happens; after that, the old client cannot follow the chain.
+This puts back the settings files the helper saved and restarts the node, also when the new node has
+crashed. It works until the Mainnet upgrade happens; after that, the old client cannot follow the chain.
+If the rollback itself prints `STOP:`, see the full guide, section **"If something goes wrong"**.
 
 Then contact us at `<SUPPORT_CHANNEL>`. Please do not delete or move any data.
 

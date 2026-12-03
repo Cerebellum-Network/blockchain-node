@@ -12,7 +12,9 @@
 set -euo pipefail
 
 readonly IMAGE_REPO="cerebellumnetwork/pos-node"
-readonly RELEASE_TAG="${RELEASE_TAG:-8.7.0@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724}"
+readonly RELEASE_TAG="${RELEASE_TAG:-8.7.0}"
+# the digest the release tag must resolve to: the helper stops if the pulled image is anything else
+readonly RELEASE_DIGEST="${RELEASE_DIGEST:-sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724}"
 readonly EXPECT_VERSION="${EXPECT_VERSION:-8.7.0-72052060ed2}"
 readonly CHECK_SCRIPT_URL="${CHECK_SCRIPT_URL:-https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/0b173e1065164ad6239594e8d085c47ce9f51209/scripts/mainnet/upgrade-check.sh}"
 readonly EARLIER_GUIDE_ENV_FILE="configs/.env.mainnet"
@@ -43,6 +45,13 @@ readonly WATCH_POLL_SECS=30
 # guide #2's key is usable only from the Mainnet release runtime on (ruling M2)
 readonly RELEASE_SPEC_VERSION="${RELEASE_SPEC_VERSION:-81000}"
 readonly NODE_RPC_PORT_IN_CONTAINER="9944/tcp"
+# K5a: every upgraded node reports to the public telemetry under a node name
+readonly TELEMETRY_ARG="--telemetry-url 'wss://telemetry.polkadot.io/submit/ 0'"
+readonly NODE_NAME_LOG_PREFIX="Node name: "
+# K5c: storage prefix of Session::NextKeys (twox128("Session") ++ twox128("NextKeys"))
+readonly NEXT_KEYS_PREFIX="0xcec5070d609dd3497f72bde07fc96ba04c014e6bf8b8c2c011e7290b85696bb3"
+readonly SESSION_KEY_HEX_LEN=64
+readonly KEYS_PAGE_SIZE=1000
 
 say()  { printf '%s\n' "$*"; }
 # never print a node key: --node-key and its value can sit in CUSTOM_PARAMETERS
@@ -66,6 +75,8 @@ Usage: cere-upgrade-helper.sh COMMAND [--dir DIR] [--container NAME] [--yes] [--
                      grandpa, babe, imOnline and authorityDiscovery, in that order, into one 0x... value
   --runtime-checked  insert-key: you checked yourself that Mainnet runs spec 81000 or later
                      (only needed when the helper cannot read it from the node)
+  --stash ADDR       validators: your stash address. upgrade reads its current session keys from chain to check
+                     the keystore; insert-key shows exactly what to paste into session.setKeys (public keys only)
   --yes              do not ask for confirmation
 EOF
 }
@@ -300,10 +311,15 @@ upgrade() {
 	local check pre_out min_block peer_id custom="" new_custom="" other_fails
 	check=$(check_script)
 
-	if [ -n "$VALIDATOR" ] && [ -z "$SESSION_KEYS" ]; then
-		say "NOTE: no --session-keys given, so the check after the upgrade cannot confirm this validator's keys."
-		say "      To include it: Polkadot.js, Developer, Chain state, session.nextKeys(your stash); join grandpa,"
-		say "      babe, imOnline and authorityDiscovery in that order into one 0x... value (drop the 0x of the last three)."
+	# K5c: with --stash the helper reads the validator's current session keys from chain itself
+	if [ -n "$VALIDATOR" ] && [ -z "$SESSION_KEYS" ] && [ -n "$STASH" ]; then
+		local derived
+		derived=$(stash_session_keys "$STASH")
+		if [ -n "$derived" ]; then SESSION_KEYS="0x$derived"; say "session keys of $STASH read from chain (public keys): $SESSION_KEYS"
+		else say "NOTE: could not read the session keys of $STASH through this node: the check after the upgrade skips the key check"; fi
+	elif [ -n "$VALIDATOR" ] && [ -z "$SESSION_KEYS" ]; then
+		say "NOTE: no --stash given, so the check after the upgrade cannot confirm this validator's keys."
+		say "      Run with --stash <your stash address> to include it."
 	fi
 
 	step "Checking the node before the upgrade"
@@ -315,12 +331,25 @@ upgrade() {
 	peer_id=$(printf '%s\n' "$pre_out" | sed -n 's/.*--peer-id \(12D3[^ ]*\).*/\1/p' | tail -1)
 	[ -n "$min_block" ] || die "could not read the node's best block before the upgrade"
 
+	local extra="" node_name="" telemetry_note=""
 	if [ -z "$DATABASE_FLAG" ]; then
-		[ -n "$CUSTOM_IN_COMPOSE" ] || die "the node's command has no --database flag and the compose file does not pass CUSTOM_PARAMETERS: add '--database $DATABASE' to the command yourself (see the full guide)"
-		custom=$(env_value CUSTOM_PARAMETERS "$ENV_FILE")
-		new_custom=$(printf '%s --database %s' "$custom" "$DATABASE" | sed 's/^ *//')
+		[ -n "$CUSTOM_IN_COMPOSE" ] || die "the node's command has no --database flag and the compose file does not pass CUSTOM_PARAMETERS: add '--database $DATABASE' to the command yourself (full guide, section 'Upgrade: Docker', step 2)"
+		extra="$extra --database $DATABASE"
 	elif [ "$(printf '%s' "$DATABASE_FLAG" | tr 'A-Z' 'a-z')" != "$DATABASE" ] && [ "$DATABASE_FLAG" != "auto" ]; then
-		die "the node's --database $DATABASE_FLAG does not match the $DATABASE database on disk: follow the full guide"
+		die "the node's --database $DATABASE_FLAG does not match the $DATABASE database on disk: follow the full guide, section 'Before you start'"
+	fi
+	# K5a: telemetry, and a node name if the node has none (its current name, so it is not renamed)
+	if ! printf '%s' "$COMMAND" | grep -qF -- "--telemetry-url"; then
+		if [ -n "$CUSTOM_IN_COMPOSE" ]; then extra="$extra $TELEMETRY_ARG"
+		else telemetry_note="the compose file does not pass CUSTOM_PARAMETERS: add $TELEMETRY_ARG to the node's command yourself to show it on telemetry"; fi
+	fi
+	if [ -z "$(flag_value --name "$COMMAND")" ] && [ -n "$CUSTOM_IN_COMPOSE" ]; then
+		node_name=$(docker logs "$CONTAINER" 2>&1 | sed -n "s/.*$NODE_NAME_LOG_PREFIX\([^ ]*\).*/\1/p" | head -1)
+		[ -n "$node_name" ] && extra="$extra --name $node_name"
+	fi
+	if [ -n "$extra" ]; then
+		custom=$(env_value CUSTOM_PARAMETERS "$ENV_FILE")
+		new_custom=$(printf '%s%s' "$custom" "$extra" | sed 's/^ *//')
 	fi
 
 	# volume sources the compose file takes from variables: from the running container, never the shell
@@ -335,8 +364,10 @@ upgrade() {
 	done
 
 	step "Planned changes"
-	say "  $ENV_FILE: VERSION=$VERSION_NOW  ->  VERSION=$RELEASE_TAG"
+	say "  $ENV_FILE: VERSION=$VERSION_NOW  ->  VERSION=$RELEASE_TAG (the image's digest is checked after the download)"
 	[ -n "$new_custom" ] && say "  $ENV_FILE: CUSTOM_PARAMETERS=$custom  ->  CUSTOM_PARAMETERS=$new_custom" | redact
+	[ -n "$node_name" ] && say "  the node keeps its current name on telemetry: $node_name"
+	[ -n "$telemetry_note" ] && say "  NOTE: $telemetry_note"
 	local f
 	for f in "${fills[@]+"${fills[@]}"}"; do say "  $ENV_FILE: add $f (the folder the running node uses)"; done
 	say "  then: recreate $SERVICE with the release image (the node restarts once)"
@@ -346,6 +377,9 @@ upgrade() {
 
 	step "Pulling the release image (nothing is changed before it is on this host)"
 	docker pull "$IMAGE_REPO:$RELEASE_TAG" || die "could not pull $IMAGE_REPO:$RELEASE_TAG: nothing was changed"
+	docker image inspect --format '{{join .RepoDigests " "}}' "$IMAGE_REPO:$RELEASE_TAG" | tr ' ' '\n' | grep -qxF "$IMAGE_REPO@$RELEASE_DIGEST" ||
+		die "the image $IMAGE_REPO:$RELEASE_TAG on this host is not the release ($RELEASE_DIGEST): nothing was changed. Contact us"
+	say "the image is the release: $IMAGE_REPO:$RELEASE_TAG ($RELEASE_DIGEST)"
 
 	step "Backing up"
 	# a second run keeps the first backup: that one holds the settings from before any upgrade
@@ -372,7 +406,7 @@ upgrade() {
 	wait_for_node
 
 	step "Checking the node after the upgrade"
-	local post_args=(post --docker "$CONTAINER" --expect-version "$EXPECT_VERSION" --min-block "$min_block" --image "$IMAGE_REPO@${RELEASE_TAG#*@}")
+	local post_args=(post --docker "$CONTAINER" --expect-version "$EXPECT_VERSION" --min-block "$min_block" --image "$IMAGE_REPO@$RELEASE_DIGEST")
 	[ -n "$peer_id" ] && post_args+=(--peer-id "$peer_id")
 	[ -n "$SESSION_KEYS" ] && post_args+=(--session-keys "$SESSION_KEYS")
 	if bash "$check" "${post_args[@]}"; then
@@ -435,6 +469,73 @@ check_release_runtime() {
 	fi
 }
 
+node_rpc() {
+	# METHOD PARAMS_JSON -> the JSON response of the node's own RPC (its published 9944), or nothing
+	local port
+	port=$(docker port "$CONTAINER" "$NODE_RPC_PORT_IN_CONTAINER" 2>/dev/null | sed -n 's/^.*:\([0-9][0-9]*\)$/\1/p' | head -1)
+	[ -n "$port" ] && command -v curl >/dev/null 2>&1 || return 0
+	curl -s -m 20 -H 'Content-Type: application/json' -d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2}" "http://127.0.0.1:$port"
+}
+
+stash_public_hex() {
+	# SS58 address -> its 32-byte public key as hex (no 0x), checksum verified; empty if not decodable
+	command -v python3 >/dev/null 2>&1 || return 0
+	python3 -I - "$1" <<'PY' 2>/dev/null
+import hashlib, sys
+A = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+n = 0
+for ch in sys.argv[1]:
+    n = n * 58 + A.index(ch)
+raw = n.to_bytes((n.bit_length() + 7) // 8, "big")
+raw = b"\0" * (len(sys.argv[1]) - len(sys.argv[1].lstrip("1"))) + raw
+plen = 1 if raw[0] < 64 else 2
+body, check = raw[:plen + 32], raw[plen + 32:]
+if len(check) != 2 or hashlib.blake2b(b"SS58PRE" + body, digest_size=64).digest()[:2] != check:
+    sys.exit(1)
+print(body[plen:].hex())
+PY
+}
+
+stash_session_keys() {
+	# STASH -> its four current session public keys from chain, concatenated as hex (no 0x); empty if not found
+	local pub keys key="" start="" value
+	pub=$(stash_public_hex "$1")
+	[ -n "$pub" ] || return 0
+	while [ -z "$key" ]; do
+		keys=$(node_rpc state_getKeysPaged "[\"$NEXT_KEYS_PREFIX\",$KEYS_PAGE_SIZE${start:+,\"$start\"}]")
+		[ -n "$keys" ] || break
+		key=$(printf '%s' "$keys" | grep -o '"0x[0-9a-f]*"' | tr -d '"' | grep -i "$pub\$" | head -1)
+		[ -n "$key" ] && break
+		start=$(printf '%s' "$keys" | grep -o '"0x[0-9a-f]*"' | tr -d '"' | tail -1)
+		[ "$(printf '%s' "$keys" | grep -o '"0x[0-9a-f]*"' | grep -c .)" -lt "$KEYS_PAGE_SIZE" ] && break
+	done
+	[ -n "$key" ] || return 0
+	value=$(node_rpc state_getStorage "[\"$key\"]" | sed -n 's/.*"result":"0x\([0-9a-f]*\)".*/\1/p')
+	[ "${#value}" -ge $((4 * SESSION_KEY_HEX_LEN)) ] && printf '%s' "${value:0:$((4 * SESSION_KEY_HEX_LEN))}"
+}
+
+show_set_keys_values() {
+	# K5c: the stash's four current keys from chain plus the new key, as the session.setKeys form wants them
+	local stash="$1" new_public="$2" value i v
+	value=$(stash_session_keys "$stash")
+	if [ -z "$value" ]; then
+		say "Could not read the current keys of $stash through this node (python3 missing, an invalid address, or no keys for it)."
+		say "Check the address, or copy the four keys from Polkadot.js (docs/mainnet/session-keys-simple.md, step 2)."
+		return 0
+	fi
+	say "Paste these into session.setKeys (Developer, Extrinsics), signed by your stash $stash:"
+	i=0
+	for v in grandpa babe imOnline authorityDiscovery; do
+		say "    $v: 0x${value:$((i * SESSION_KEY_HEX_LEN)):$SESSION_KEY_HEX_LEN}"
+		i=$((i + 1))
+	done
+	say "    ddcVerification (the new key): $new_public"
+	say "    proof: 0x"
+	say "The first four are your current keys, read from chain, unchanged. All five together, if a form asks for one value:"
+	say "    0x$value${new_public#0x}"
+	say "These are public keys only."
+}
+
 insert_key() {
 	detect
 	show
@@ -475,8 +576,14 @@ insert_key() {
 	say ""
 	say "    $public"
 	say ""
-	say "Submit it with session.setKeys from your STASH account, as the fifth key, with your four"
-	say "existing keys unchanged and proof 0x (docs/mainnet/session-keys-simple.md, step 3)."
+	if [ -n "$STASH" ]; then
+		say ""
+		show_set_keys_values "$STASH" "$public"
+	else
+		say "Submit it with session.setKeys from your STASH account, as the fifth key, with your four"
+		say "existing keys unchanged and proof 0x (docs/mainnet/session-keys-simple.md, step 3)."
+		say "Run with --stash <your stash address> and the helper shows all five values to paste."
+	fi
 	say "The secret phrase was not shown and is not stored: you do not need it again."
 }
 
@@ -484,7 +591,7 @@ insert_key() {
 
 CMD="${1:-}"
 [ $# -gt 0 ] && shift
-DIR="." CONTAINER="" YES="" SESSION_KEYS="" SECRET_FILE="" RUNTIME_CHECKED=""
+DIR="." CONTAINER="" YES="" SESSION_KEYS="" SECRET_FILE="" RUNTIME_CHECKED="" STASH=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--dir) DIR="$2"; shift 2 ;;
@@ -492,6 +599,7 @@ while [ $# -gt 0 ]; do
 		--session-keys) SESSION_KEYS="$2"; shift 2 ;;
 		--yes) YES=1; shift ;;
 		--runtime-checked) RUNTIME_CHECKED=1; shift ;;
+		--stash) STASH="$2"; shift 2 ;;
 		-h|--help) usage; exit 0 ;;
 		*) usage; die "unknown option: $1" ;;
 	esac
