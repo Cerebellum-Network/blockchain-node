@@ -137,7 +137,7 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 | Item              | Value                                         |
 |-------------------|-----------------------------------------------|
 | Version           | `8.7.0`                                 |
-| Docker image      | `cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724` |
+| Docker image      | `cerebellumnetwork/pos-node:8.7.0` (digest `sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`, an optional extra check) |
 | Release notes     | `https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v8.7.0`                             |
 | Platform          | Docker on Linux, amd64 (x86_64)               |
 | Hardware          | Validators: at least 16 GB of RAM, 4 CPU cores |
@@ -224,11 +224,19 @@ Fix anything marked `FAIL` before you continue.
 anywhere public (chat, tickets, forums).** On a validator the command line usually holds `--node-key`,
 the node's private network key. When you share details with us, share the version and log lines only.
 
-1. Pull the release by digest:
+1. Pull the release:
 
    ```sh
-   docker pull cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   docker pull cerebellumnetwork/pos-node:8.7.0
    ```
+
+   Optional extra check: the image's digest must be `sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`.
+
+   ```sh
+   docker image inspect --format '{{json .RepoDigests}}' cerebellumnetwork/pos-node:8.7.0
+   ```
+
+   It lists `cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`. The pre- and post-flight checks verify this digest as well.
 
 2. Recreate the container with the **same** volume, ports, name and command. Change only the image
    reference, and add the `--database` flag the pre-flight check named if your command did not
@@ -240,11 +248,11 @@ the node's private network key. When you share details with us, share the versio
 
    **If your compose file takes the image from `.env`**, for example
    `image: cerebellumnetwork/pos-node:${VERSION}`, leave the compose `image:` line as it is and change
-   only the `VERSION=` line in `.env`. Pin the digest there too, so a later `docker compose pull` cannot
-   move you to another image:
+   only the `VERSION=` line in `.env`, to the release tag. The pre- and post-flight checks verify that the
+   image is the release, by its digest:
 
    ```sh
-   VERSION=8.7.0@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   VERSION=8.7.0
    ```
 
    Add the `--database` flag too if the check asked for it (rule 2): in the compose `command:`, or in
@@ -269,7 +277,7 @@ the node's private network key. When you share details with us, share the versio
    docker stop <container-name> && docker rm <container-name>
    docker run -d --name <container-name> \
      <your existing -p / -v / --restart options, unchanged> \
-     cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724 \
+     cerebellumnetwork/pos-node:8.7.0 \
      /usr/local/bin/cere <your existing flags, unchanged> --database <value from the pre-flight check>
    ```
 
@@ -346,7 +354,7 @@ them into `.env` from the running container, so they no longer depend on your sh
 3. In `.env`, change these two lines and nothing else:
 
    ```sh
-   VERSION=8.7.0@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   VERSION=8.7.0
    CUSTOM_PARAMETERS=<what it held before> --database <value from the pre-flight check>
    ```
 
@@ -399,7 +407,7 @@ commands below from the clone's directory.
 3. In `configs/.env.mainnet`, change only these two lines:
 
    ```sh
-   VERSION=8.7.0@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   VERSION=8.7.0
    CUSTOM_PARAMETERS=<what it held before> --database <value from the pre-flight check>
    ```
 
@@ -454,7 +462,7 @@ only sets the container's environment.
    ```
 
    ```yaml
-   image: cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   image: cerebellumnetwork/pos-node:8.7.0
    ```
 
    Add `--database <value from the pre-flight check>` to the command, inside the quotes if the command
@@ -492,11 +500,19 @@ same data directory, keys and flags.
 1. Run the pre-flight check against the running node (`pre --systemd <unit-name>`, above). Note the
    **base path**, the **`--database` value** and the **best block** it reports.
 
-2. Pull the release by digest:
+2. Pull the release:
 
    ```sh
-   docker pull cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   docker pull cerebellumnetwork/pos-node:8.7.0
    ```
+
+   Optional extra check: the image's digest must be `sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`.
+
+   ```sh
+   docker image inspect --format '{{json .RepoDigests}}' cerebellumnetwork/pos-node:8.7.0
+   ```
+
+   It lists `cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`. The pre- and post-flight checks verify this digest as well.
 
 3. Stop the binary and keep it from starting again:
 
@@ -520,7 +536,7 @@ same data directory, keys and flags.
    ```sh
    docker run -d --name cere-node --restart unless-stopped --network host \
      -v <base path>:/data \
-     cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724 \
+     cerebellumnetwork/pos-node:8.7.0 \
      /usr/local/bin/cere --base-path /data <your other flags, unchanged> --database <value from step 1>
    ```
 
