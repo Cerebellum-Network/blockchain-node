@@ -175,7 +175,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80062,
+	spec_version: 81000,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -1701,11 +1701,7 @@ parameter_types! {
 impl polkadot_sdk::pallet_migrations::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	#[cfg(not(feature = "runtime-benchmarks"))]
-	type Migrations = (
-		pallet_ddc_payouts::migrations::v6::MigrateToV6<Runtime>,
-		pallet_ddc_payouts::migrations::v7::MigrateToV7<Runtime>,
-		pallet_ddc_payouts::migrations::v8::MigrateToV8<Runtime>,
-	);
+	type Migrations = ();
 	// type Migrations = pallet_ddc_customers::migrations::v5_mbm::LazyMigrationV4ToV5<Runtime>; // enable after migrating Cluster Gov Params
 	// Benchmarks need mocked migrations to guarantee that they succeed.
 	#[cfg(feature = "runtime-benchmarks")]
@@ -2116,10 +2112,14 @@ pub type CheckedExtrinsic = generic::CheckedExtrinsic<AccountId, RuntimeCall, Tx
 // 	>,
 // );
 
+/// Mainnet: the session keys upgrade (chain-safe on its own), then the Mainnet-only steps behind one
+/// pre-switch check, then clusters-gov v1 (it decodes clusters and nodes in their current layout, so it
+/// runs after the switch), then the storage versions of the pallets new on Mainnet.
 type Migrations = (
-	pallet_ddc_clusters::migrations::v7::MigrateToV7<Runtime>,
-	pallet_ddc_nodes::migrations::v3::MigrateToV3<Runtime>,
+	session_keys::UpgradeSessionKeys<session_keys::DdcVerificationKeyMap>,
+	mainnet_switch::MainnetSwitch,
 	pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>,
+	mainnet_switch::InitNewPallets,
 );
 
 parameter_types! {
