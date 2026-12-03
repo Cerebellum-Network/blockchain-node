@@ -1,7 +1,7 @@
 <!--
 MAINTAINER NOTES. Short version of session-key-update.md (guide #2) for operators who set up their node
 with Cere's earlier validator guide. The full guide stays the reference. Placeholders, as in the full
-guide: <E_SPEC_VERSION> (P1), <APPS_URL> (P3), <SUPPORT_CHANNEL> (P4). The helper URL is pinned to commit 42740da0,
+guide: <E_SPEC_VERSION> (P1), <APPS_URL> (P3), <SUPPORT_CHANNEL> (P4). The helper URL is pinned to commit 515d1afe,
 which added the helper; merge with a merge commit so it stays in dev history. The link to session-key-update.md works once PR #844 (the full guide #2) is merged.
 -->
 
@@ -30,7 +30,7 @@ On the server, in the folder you start your node from:
 
 ```sh
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/42740da035b383a6225b2db2a68ab75661146257/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/515d1afeef4897d626949bd1f7102fe0bccb8859/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
 sudo bash cere-upgrade-helper.sh insert-key       # it refuses to run before the runtime upgrade
 ```
 
