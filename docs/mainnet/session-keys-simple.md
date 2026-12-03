@@ -1,8 +1,8 @@
 <!--
 MAINTAINER NOTES. Short version of session-key-update.md (guide #2) for operators who set up their node
 with Cere's earlier validator guide. The full guide stays the reference. Placeholders, as in the full
-guide: <E_SPEC_VERSION> (P1), <APPS_URL> (P3), <SUPPORT_CHANNEL> (P4). The helper URL is pinned to commit 0966dd34,
-which added the helper; merge with a merge commit so it stays in dev history. The link to session-key-update.md works once PR #844 (the full guide #2) is merged.
+guide: <SUPPORT_CHANNEL> (P4); P1 (81000) and P3 (the Apps link) are filled. The helper URL is pinned to commit 0966dd34,
+which added the helper; merge with a merge commit so it stays in dev history. The link to session-key-update.md resolves (#844 is merged).
 -->
 
 # Add your new Cere Mainnet session key (short version)
@@ -20,8 +20,8 @@ Your other four keys stay exactly as they are.
 ## Before you start
 
 - Your node runs client 8.7.0 (see the short upgrade guide).
-- In Polkadot.js Apps (`<APPS_URL>`), the runtime version shown at the top left is
-  **<E_SPEC_VERSION>** or higher. Before that, these steps do not work.
+- In Polkadot.js Apps (`https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws`), the runtime version shown at the top left is
+  **81000** or higher. Before that, these steps do not work.
 - You can sign with your **stash** account (or with a proxy of it of type `Any` or `NonTransfer`).
 
 ## Step 1: create the key on your node
@@ -50,7 +50,7 @@ validator.
 ## Step 2: check the values (only if the helper could not print them)
 
 The helper prints the five values for you. Only if it says it could not read your current keys: in
-Polkadot.js Apps (`<APPS_URL>`), **Developer → Chain state**, choose `session` → `nextKeys`, select your
+Polkadot.js Apps (`https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws`), **Developer → Chain state**, choose `session` → `nextKeys`, select your
 **stash** account and press `+`. Note the four values `grandpa`, `babe`, `imOnline` and
 `authorityDiscovery`.
 
