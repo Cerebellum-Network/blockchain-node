@@ -10,68 +10,68 @@ const SS58_PREFIX: &[u8] = b"SS58PRE";
 const SS58_CHECKSUM_LEN: usize = 2;
 const SS58_ONE_BYTE_PREFIX_MAX: u8 = 63;
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Referendum {
 	pub index: u32,
 	pub raw: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Whitelist {
 	pub whitelisted_call_hashes: Vec<String>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct Preimage {
 	pub hash: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct ProposalCall {
 	pub data: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct Voting {
 	pub index: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct Proposal {
 	pub hash: String,
 	pub call: ProposalCall,
 	pub voting: Voting,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct TechComm {
 	pub proposals: Vec<Proposal>,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct AccountData {
 	pub free: u128,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct AccountInfo {
 	pub data: AccountData,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct Account {
 	pub hex: String,
 	pub account: AccountInfo,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 pub struct TreasuryAccount {
 	pub hex: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Accounts {
 	pub payouts_vault: Account,
@@ -84,7 +84,7 @@ pub struct Timepoint {
 	pub index: u32,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Cancel {
 	pub threshold: u16,
@@ -95,7 +95,7 @@ pub struct Cancel {
 	pub encoded_call_spec73158: String,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Multisig {
 	pub multisig_account: String,
@@ -104,7 +104,7 @@ pub struct Multisig {
 	pub cancel: Cancel,
 }
 
-#[derive(Deserialize)]
+#[derive(Deserialize, Clone)]
 #[serde(rename_all = "camelCase")]
 pub struct Targets {
 	pub referendum51: Referendum,

@@ -288,9 +288,8 @@ async fn verify(
 			},
 		}
 	}
-	if !r.multisigs_missing.is_empty() {
-		r.missing.push(format!("{} multisigs", r.multisigs_missing.len()));
-	}
+	// A multisig no longer on chain was executed or cancelled since the targets file was made: it needs no
+	// cancel. It is reported (multisigs_missing) and left out of act f, but does not stop the other acts.
 	if !r.multisigs_depositor_mismatch.is_empty() {
 		r.missing.push(format!(
 			"{} multisigs with another depositor",
@@ -955,6 +954,15 @@ async fn main() -> Result<()> {
 			let r = verify(&api, &t, &args.preimages, &agendas).await?;
 			if !r.missing.is_empty() {
 				bail!("refusing to encode: targets missing on chain: {:?}", r.missing);
+			}
+			let mut t = t.clone();
+			t.multisigs.retain(|m| !r.multisigs_missing.contains(&m.call_hash));
+			if !r.multisigs_missing.is_empty() {
+				eprintln!(
+					"{} multisigs of the targets file are no longer on chain (executed or cancelled) and are left out of act f: {:?}",
+					r.multisigs_missing.len(),
+					r.multisigs_missing
+				);
 			}
 			std::fs::create_dir_all(&out_dir)?;
 			std::fs::write(out_dir.join("verify.json"), serde_json::to_vec_pretty(&r)?)?;

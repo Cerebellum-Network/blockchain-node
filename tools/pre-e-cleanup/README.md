@@ -10,7 +10,9 @@ unnote (`--preimage`) and the agendas to clear (`--agenda`, default #13,896,000 
 
 - `verify` re-reads every target at the finalized head and lists anything missing or changed.
 - `encode` refuses if any target is missing, then writes one file per act, each with its call data and
-  blake2-256 hash:
+  blake2-256 hash. The one exception is a multisig that is no longer on chain (executed or cancelled since the
+  targets file was made): it needs no cancel, so it is reported and left out of act f.
+  For example, Mainnet had 29 of the file's 30 pending at #28,210,173:
   - a: `sudo(batch_all([Referenda::cancel, refund_decision_deposit, refund_submission_deposit]))`
   - b: `sudo(force_batch([Scheduler::cancel(when, i) …]))` for every task in each agenda
   - c: `sudo(Whitelist::remove_whitelisted_call(hash))`
