@@ -28,6 +28,12 @@ readonly OPTIONAL_COMPOSE_VARS="CUSTOM_PARAMETERS"
 readonly ELF_MAGIC="ELF"
 readonly AUTHORITY_ROLE="Authority"
 readonly SESSION_KEY_HEX_LEN=64
+# the validator minimum the guides state: 16 GB of RAM and 4 CPU cores. MemTotal shows a little less than
+# the installed RAM (the kernel keeps some), so the RAM line allows for that.
+readonly MIN_VALIDATOR_RAM_BYTES=15000000000
+readonly MIN_VALIDATOR_CORES=4
+readonly MEMINFO=/proc/meminfo
+readonly BYTES_PER_KB=1024
 # SessionKeys field order and key types of the Mainnet runtime (grandpa, babe, im_online,
 # authority_discovery); a 5th key (ddc_verification, "cer!") follows on the staging runtime
 readonly SESSION_KEY_TYPES="gran babe imon audi cer!"
@@ -73,6 +79,9 @@ pre options:
                            only, that recreating the service would mount the same /data and spec
                            directories as the running container and set every variable it uses
   --env-file FILE          the env file compose uses (relative to --compose-dir; default .env)
+  --node-may-be-down       if the container is stopped or restarting, its best block is a WARN, not a FAIL
+                           (the helper's rollback, for a node that crashed after an upgrade)
+  --require-command-compare  FAIL, not WARN, when the compose command cannot be compared with the running one
 
 post options:
   --expect-version VERSION release version. With a commit suffix (8.7.0-72052060ed2) system_version
@@ -454,6 +463,8 @@ pre_base_path() {
 		info "no node key found: the node will generate one and get a new peer id"
 	fi
 
+	check_host_size
+
 	local avail_kib avail_gib
 	avail_kib=$(df -Pk "$BASE_PATH" 2>/dev/null | awk 'NR == 2 {print $4}')
 	if [ -n "$avail_kib" ]; then
@@ -561,6 +572,11 @@ command_drift() {
 	fi
 }
 
+not_compared() {
+	# with --require-command-compare a command that could not be compared stops the upgrade
+	if [ -n "$REQUIRE_COMMAND_COMPARE" ]; then fail "$1: compare it by hand (see the full guide)"; else warn "$1"; fi
+}
+
 pre_compose() {
 	# a recreate must mount the same data and spec directories, set every variable the service uses
 	# and render the same command as the running container (apart from --database)
@@ -607,16 +623,22 @@ EOF
 	fi
 
 	# the command a recreate renders (the last file that sets one) against the running one
-	local cmd rendered running_path running_inner
+	local cmd rendered running_path running_inner cmd_form=""
 	cmd=""
 	while IFS= read -r f; do
 		[ -n "$f" ] || continue
 		block=$(compose_service_block "$f" "$service")
+		printf '%s\n' "$block" | grep -q '^[[:space:]]*command:' || continue
 		val=$(printf '%s\n' "$block" | sed -n 's/^[[:space:]]*command:[[:space:]]*//p' | tail -1)
-		[ -n "$val" ] && cmd="$val"
+		# a YAML list or block (command: on its own line, |, >, [...]) is not a command line this check can render
+		case "$val" in
+			""|"|"*|">"*|"["*) cmd="" cmd_form="a YAML list or block" ;;
+			*) cmd="$val" cmd_form="" ;;
+		esac
 	done <<EOF
 $files
 EOF
+	[ -n "$cmd_form" ] && not_compared "the compose command of $service is $cmd_form, not one bash -c \"...\" line: not compared with the running command"
 	running_path=$(docker inspect --format '{{.Path}}' "$CONTAINER" 2>/dev/null)
 	if [ -n "$cmd" ] && [ "$running_path" = "bash" ] && [ "$(docker inspect --format '{{index .Args 0}}' "$CONTAINER" 2>/dev/null)" = "-c" ]; then
 		case "$cmd" in
@@ -625,7 +647,7 @@ EOF
 		esac
 		running_inner=$(docker inspect --format '{{index .Args 1}}' "$CONTAINER" 2>/dev/null)
 		if [ -z "$rendered" ]; then
-			warn "the compose command of $service is not of the form bash -c \"...\": not compared with the running command"
+			not_compared "the compose command of $service is not of the form bash -c \"...\": not compared with the running command"
 		else
 			rendered=$(expand_vars "$rendered" "$env")
 			local want_words have_words
@@ -638,7 +660,7 @@ EOF
 			fi
 		fi
 	elif [ -n "$cmd" ]; then
-		warn "the running command is not bash -c \"...\": the rendered command was not compared"
+		not_compared "the running command is not bash -c \"...\": the rendered command was not compared"
 	fi
 
 	if [ -n "$NEED_DATABASE" ]; then
@@ -682,6 +704,28 @@ EOF
 	done
 }
 
+container_down() {
+	# stopped, or crash-looping (Docker reports Running=true between restarts, with Restarting=true)
+	local state
+	state=$(docker inspect --format '{{.State.Running}} {{.State.Restarting}}' "$CONTAINER" 2>/dev/null)
+	[ "$state" != "true false" ]
+}
+
+check_host_size() {
+	# validators: RAM and cores against the guides' minimum (Linux hosts; elsewhere not read)
+	has_flag --validator "$ARGS" || return 0
+	local mem_kb cores
+	mem_kb=$(awk '/^MemTotal:/ {print $2}' "$MEMINFO" 2>/dev/null)
+	cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)
+	if [ -z "$mem_kb" ]; then info "host RAM not read ($MEMINFO missing): validators need at least 16 GB of RAM and 4 cores"
+	elif [ $((mem_kb * BYTES_PER_KB)) -lt "$MIN_VALIDATOR_RAM_BYTES" ]; then
+		warn "this host has $((mem_kb / BYTES_PER_KB)) MiB of RAM, below the 16 GB validators need: the new client uses more memory and can be killed for lack of it. Add memory before upgrading"
+	else ok "host RAM $((mem_kb / BYTES_PER_KB)) MiB (validators need at least 16 GB)"; fi
+	if [ -z "$cores" ]; then :
+	elif [ "$cores" -lt "$MIN_VALIDATOR_CORES" ]; then warn "this host has $cores CPU cores, below the $MIN_VALIDATOR_CORES validators need"
+	else ok "host CPU cores: $cores"; fi
+}
+
 pre() {
 	if [ -n "$CONTAINER" ]; then pre_docker
 	elif [ -n "$UNIT" ]; then pre_systemd
@@ -704,7 +748,11 @@ pre() {
 			best=$(log_status_line | sed -n 's/.*best: #\([0-9]*\).*/\1/p')
 			info "node RPC not used: best block #$best from the node's logs" ;;
 		*)
-			fail "cannot read the node's best block: no RPC for this node and no status lines in its logs" ;;
+			if [ -n "$NODE_MAY_BE_DOWN" ] && [ -n "$CONTAINER" ] && container_down; then
+				warn "the node is not running (stopped or restarting): its best block was not read. The checks of the compose files, data and keys above do not need it"
+			else
+				fail "cannot read the node's best block: no RPC for this node and no status lines in its logs"
+			fi ;;
 	esac
 	if [ -n "$NODE_PEER_ID" ]; then info "peer id: $NODE_PEER_ID"
 	else info "peer id unknown: the node's startup 'Local node identity' line is no longer in its logs (log rotation). Post-flight then cannot compare it"; fi
@@ -966,7 +1014,7 @@ post() {
 	case "$(status_role)" in
 		validator)
 			info "node role: validator"
-			[ -z "$SESSION_KEYS" ] && fail "this node is a validator: pass --session-keys (and --docker, --systemd or --base-path) so the keystore is checked" ;;
+			[ -z "$SESSION_KEYS" ] && warn "this node is a validator, but no --session-keys was given, so its keystore was not checked. To check it, take your stash's session.nextKeys in Polkadot.js (Developer, Chain state): join the four values grandpa, babe, imOnline and authorityDiscovery, in that order, into one 0x... value (drop the 0x of the last three) and pass it as --session-keys" ;;
 		full) info "node role: not a validator" ;;
 		*) fail "cannot tell whether this node is a validator: its startup 'Role:' log line is gone (log rotation or a log file) and its flags are not visible. Pass --role validator or --role full" ;;
 	esac
@@ -1042,7 +1090,7 @@ MODE="${1:-}"
 CONTAINER="" UNIT="" ARGS="" ARGS_GIVEN="" ROLE="" BASE_PATH="" IMAGE=""
 RPC_URL="$DEFAULT_RPC" WAIT_SECS="$DEFAULT_WAIT_SECS" MIN_FREE_GIB="$DEFAULT_MIN_FREE_GIB"
 EXPECT_VERSION="" SESSION_KEYS="" MIN_BLOCK="" REFERENCE_RPC="" MAX_LAG_BLOCKS="$DEFAULT_MAX_LAG_BLOCKS" PEER_ID=""
-COMPOSE_DIR="" ENV_FILE_ARG="" NEED_DATABASE=""
+COMPOSE_DIR="" ENV_FILE_ARG="" NEED_DATABASE="" NODE_MAY_BE_DOWN="" REQUIRE_COMMAND_COMPARE=""
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -1055,6 +1103,8 @@ while [ $# -gt 0 ]; do
 		--min-free-gib) MIN_FREE_GIB="$2"; shift 2 ;;
 		--compose-dir) COMPOSE_DIR="$2"; shift 2 ;;
 		--env-file) ENV_FILE_ARG="$2"; shift 2 ;;
+		--node-may-be-down) NODE_MAY_BE_DOWN=1; shift ;;
+		--require-command-compare) REQUIRE_COMMAND_COMPARE=1; shift ;;
 		--rpc) RPC_URL="$2"; shift 2 ;;
 		--wait) WAIT_SECS="$2"; shift 2 ;;
 		--expect-version) EXPECT_VERSION="$2"; shift 2 ;;

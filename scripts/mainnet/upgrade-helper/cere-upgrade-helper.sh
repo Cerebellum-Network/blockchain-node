@@ -37,6 +37,12 @@ readonly NODE_UID=1000
 readonly OLD_CLIENT_FLAGS_PATTERN=' --ws-port[ =]| --unsafe-ws-external| --ws-external'
 # the one pre-flight FAIL expected before the upgrade: the running command has no --database yet
 readonly EXPECTED_PRE_FAIL="no --database flag today"
+# after the post-check passes, watch the node through its memory peak before calling it done
+readonly WATCH_SECS="${WATCH_SECS:-600}"
+readonly WATCH_POLL_SECS=30
+# guide #2's key is usable only from the Mainnet release runtime on (ruling M2)
+readonly RELEASE_SPEC_VERSION="${RELEASE_SPEC_VERSION:-81000}"
+readonly NODE_RPC_PORT_IN_CONTAINER="9944/tcp"
 
 say()  { printf '%s\n' "$*"; }
 # never print a node key: --node-key and its value can sit in CUSTOM_PARAMETERS
@@ -46,7 +52,7 @@ die()  { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 
 usage() {
 	cat <<'EOF'
-Usage: cere-upgrade-helper.sh COMMAND [--dir DIR] [--container NAME] [--yes] [--session-keys HEX]
+Usage: cere-upgrade-helper.sh COMMAND [--dir DIR] [--container NAME] [--yes] [--session-keys HEX] [--runtime-checked]
 
   detect       show what the helper found
   upgrade      upgrade the node to the release (asks before changing anything unless --yes)
@@ -55,7 +61,11 @@ Usage: cere-upgrade-helper.sh COMMAND [--dir DIR] [--container NAME] [--yes] [--
 
   --dir DIR          directory with your compose file (default: the current directory)
   --container NAME   the node's container, if more than one runs from that directory
-  --session-keys HEX validators: the session keys you submitted, for the check after the upgrade
+  --session-keys HEX validators: your current session keys, for the check after the upgrade. In
+                     Polkadot.js (Developer, Chain state) take session.nextKeys of your stash and join
+                     grandpa, babe, imOnline and authorityDiscovery, in that order, into one 0x... value
+  --runtime-checked  insert-key: you checked yourself that Mainnet runs spec 81000 or later
+                     (only needed when the helper cannot read it from the node)
   --yes              do not ask for confirmation
 EOF
 }
@@ -264,11 +274,37 @@ Run '$0 rollback --dir $DIR' to go back"
 	die "the node did not report its status within ${START_WAIT_SECS}s. Check 'docker logs $CONTAINER'"
 }
 
+watch_node() {
+	# the new client's memory grows after the start: no "Done" until it has run WATCH_SECS without a restart
+	local restarts waited=0 state
+	restarts=$(docker inspect --format '{{.RestartCount}}' "$CONTAINER")
+	step "Watching the node for $((WATCH_SECS / 60)) minutes while its memory use settles (do not stop it)"
+	while [ "$waited" -lt "$WATCH_SECS" ]; do
+		sleep "$WATCH_POLL_SECS"
+		waited=$((waited + WATCH_POLL_SECS))
+		state=$(docker inspect --format '{{.State.Running}} {{.State.OOMKilled}} {{.RestartCount}}' "$CONTAINER" 2>/dev/null)
+		case "$state" in
+			"true false $restarts") ;;
+			*" true "*) die "the node was killed for lack of memory (OOM). Validators need at least 16 GB of RAM. Run '$0 rollback --dir $DIR' to go back, then add memory" ;;
+			*) die "the node stopped or restarted during the first $((WATCH_SECS / 60)) minutes. Its last log lines:
+$(docker logs --tail 20 "$CONTAINER" 2>&1)
+Run '$0 rollback --dir $DIR' to go back" ;;
+		esac
+	done
+	say "the node ran $((WATCH_SECS / 60)) minutes without a restart; memory now: $(docker stats --no-stream --format '{{.MemUsage}}' "$CONTAINER" 2>/dev/null)"
+}
+
 upgrade() {
 	detect
 	show
 	local check pre_out min_block peer_id custom="" new_custom="" other_fails
 	check=$(check_script)
+
+	if [ -n "$VALIDATOR" ] && [ -z "$SESSION_KEYS" ]; then
+		say "NOTE: no --session-keys given, so the check after the upgrade cannot confirm this validator's keys."
+		say "      To include it: Polkadot.js, Developer, Chain state, session.nextKeys(your stash); join grandpa,"
+		say "      babe, imOnline and authorityDiscovery in that order into one 0x... value (drop the 0x of the last three)."
+	fi
 
 	step "Checking the node before the upgrade"
 	pre_out=$(bash "$check" pre --docker "$CONTAINER" 2>&1 || true)
@@ -323,7 +359,7 @@ upgrade() {
 
 	step "Checking what a recreate would do"
 	local recheck rc=0
-	recheck=$(bash "$check" pre --docker "$CONTAINER" --compose-dir "$DIR" --env-file "$ENV_FILE" 2>&1) || rc=$?
+	recheck=$(bash "$check" pre --docker "$CONTAINER" --compose-dir "$DIR" --env-file "$ENV_FILE" --require-command-compare 2>&1) || rc=$?
 	printf '%s\n' "$recheck" | grep -E '^(FAIL|WARN)|recreate|does not set|every variable|compose files' || true
 	if [ "$rc" -ne 0 ]; then
 		cp -p "$WORK/env.before-this-run" "$ENV_FILE"
@@ -340,6 +376,7 @@ upgrade() {
 	[ -n "$peer_id" ] && post_args+=(--peer-id "$peer_id")
 	[ -n "$SESSION_KEYS" ] && post_args+=(--session-keys "$SESSION_KEYS")
 	if bash "$check" "${post_args[@]}"; then
+		watch_node
 		step "Done: the node runs the release"
 	else
 		say ""
@@ -365,7 +402,9 @@ rollback() {
 		host="${v#*:}"; v="${v%%:*}"
 		[ -n "$v" ] && [ -n "$host" ] && [ -z "$(env_value "$v" "$ENV_FILE")" ] && set_env_line "$v" "$host" "$ENV_FILE"
 	done
-	recheck=$(bash "$check" pre --docker "$CONTAINER" --compose-dir "$DIR" --env-file "$ENV_FILE" 2>&1) || rc=$?
+	# a node that crashed after the upgrade cannot report its best block: the checks that matter for going
+	# back (the files, mounts, variables and command) come from the container's record and the disk
+	recheck=$(bash "$check" pre --docker "$CONTAINER" --compose-dir "$DIR" --env-file "$ENV_FILE" --node-may-be-down 2>&1) || rc=$?
 	printf '%s\n' "$recheck" | grep -E '^(FAIL|WARN)|recreate|does not set|every variable|compose files' || true
 	if [ "$rc" -ne 0 ]; then
 		cp -p "$WORK/env.before-rollback" "$ENV_FILE"
@@ -378,11 +417,30 @@ rollback() {
 
 # ---------- insert-key ----------
 
+check_release_runtime() {
+	# the fifth key exists only from the release runtime on; before it, session.setKeys has no place for it
+	local port spec=""
+	port=$(docker port "$CONTAINER" "$NODE_RPC_PORT_IN_CONTAINER" 2>/dev/null | sed -n 's/^.*:\([0-9][0-9]*\)$/\1/p' | head -1)
+	if [ -n "$port" ] && command -v curl >/dev/null 2>&1; then
+		spec=$(curl -s -m 10 -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' "http://127.0.0.1:$port" |
+			sed -n 's/.*"specVersion":\([0-9][0-9]*\).*/\1/p')
+	fi
+	if [ -n "$spec" ]; then
+		[ "$spec" -ge "$RELEASE_SPEC_VERSION" ] || die "Mainnet runs runtime spec $spec. This key is used only from spec $RELEASE_SPEC_VERSION on, after the runtime upgrade: run insert-key then"
+		say "runtime spec $spec (>= $RELEASE_SPEC_VERSION)"
+	elif [ -n "$RUNTIME_CHECKED" ]; then
+		say "runtime spec not readable from the node; --runtime-checked given"
+	else
+		die "cannot read the runtime version from the node. In Polkadot.js the version at the top left must be $RELEASE_SPEC_VERSION or higher; if it is, run again with --runtime-checked"
+	fi
+}
+
 insert_key() {
 	detect
 	show
 	[ -n "$VALIDATOR" ] || die "$CONTAINER is not a validator (no --validator flag): only validators need this key"
 	[ -n "$CHAIN_ARG" ] || die "cannot find the node's --chain value in its command"
+	check_release_runtime
 	local image key_json phrase public keystore_host secret_in
 	image=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")
 
@@ -426,13 +484,14 @@ insert_key() {
 
 CMD="${1:-}"
 [ $# -gt 0 ] && shift
-DIR="." CONTAINER="" YES="" SESSION_KEYS="" SECRET_FILE=""
+DIR="." CONTAINER="" YES="" SESSION_KEYS="" SECRET_FILE="" RUNTIME_CHECKED=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--dir) DIR="$2"; shift 2 ;;
 		--container) CONTAINER="$2"; shift 2 ;;
 		--session-keys) SESSION_KEYS="$2"; shift 2 ;;
 		--yes) YES=1; shift ;;
+		--runtime-checked) RUNTIME_CHECKED=1; shift ;;
 		-h|--help) usage; exit 0 ;;
 		*) usage; die "unknown option: $1" ;;
 	esac

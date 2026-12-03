@@ -31,7 +31,7 @@ On the server, in the folder you start your node from:
 ```sh
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
 curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/42740da035b383a6225b2db2a68ab75661146257/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
-sudo bash cere-upgrade-helper.sh insert-key
+sudo bash cere-upgrade-helper.sh insert-key       # it refuses to run before the runtime upgrade
 ```
 
 The helper creates a new key, puts it into your node's keystore, checks that it is there and prints its
@@ -66,6 +66,10 @@ with a delay cannot use `proxy.proxy` directly; it has to announce the call firs
 
 Look at `session` → `nextKeys` for your stash again. The fifth value must now be your new public key and
 the other four unchanged. The new key is used from the session after next (within about 8 hours).
+
+This key lets your validator take part in DDC verification. It does so only once Cere has added your
+validator to the list of validators allowed to do it. Cere does this after you set the key; you do
+not need to submit anything else. If you want to know when, ask us at `<SUPPORT_CHANNEL>`.
 
 ## If something goes wrong
 
