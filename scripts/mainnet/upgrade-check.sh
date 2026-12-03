@@ -18,6 +18,13 @@ readonly KIB_PER_GIB=1048576
 readonly AUTHORED_LOG_PATTERN="Pre-sealed block for proposal"
 readonly ANON_VOLUME_NAME_LEN=64
 readonly COMPOSE_PROJECT_LABEL="com.docker.compose.project"
+readonly COMPOSE_CONFIG_LABEL="com.docker.compose.project.config_files"
+readonly COMPOSE_SERVICE_LABEL="com.docker.compose.service"
+readonly COMPOSE_WORKDIR_LABEL="com.docker.compose.project.working_dir"
+readonly SPEC_DIR_IN_CONTAINER="/cereio/spec-data"
+readonly DEFAULT_ENV_FILE=".env"
+# compose variables that may be empty
+readonly OPTIONAL_COMPOSE_VARS="CUSTOM_PARAMETERS"
 readonly ELF_MAGIC="ELF"
 readonly AUTHORITY_ROLE="Authority"
 readonly SESSION_KEY_HEX_LEN=64
@@ -62,6 +69,10 @@ pre options:
   --min-free-gib N         minimum free disk at the base path (default 10)
   --rpc URL                node RPC, for the current version and best block (default http://127.0.0.1:9944).
                            Used only if its peer id is the node's (from --docker/--systemd logs)
+  --compose-dir DIR        Docker Compose: the directory you run compose in. Checks, from the env file
+                           only, that recreating the service would mount the same /data and spec
+                           directories as the running container and set every variable it uses
+  --env-file FILE          the env file compose uses (relative to --compose-dir; default .env)
 
 post options:
   --expect-version VERSION release version. With a commit suffix (8.7.0-72052060ed2) system_version
@@ -375,7 +386,10 @@ pre_base_path() {
 	norm=$(printf '%s' "$flag" | tr 'A-Z' 'a-z')
 	[ "$norm" = "paritydb-experimental" ] && norm=paritydb
 	if [ -n "$detected" ]; then
-		if [ -z "$flag" ]; then
+		if [ -z "$flag" ] && [ -n "$COMPOSE_DIR" ]; then
+			info "the running command has no --database: the compose check below says whether a recreate adds '--database $detected'"
+			NEED_DATABASE="$detected"
+		elif [ -z "$flag" ]; then
 			fail "no --database flag today: add '--database $detected' to the new command (inside the quotes if the command is 'bash -c \"...\"', or in CUSTOM_PARAMETERS if the command ends with \${CUSTOM_PARAMETERS})"
 		elif [ "$norm" = "auto" ]; then
 			ok "--database auto opens the existing $detected database: keep it"
@@ -454,6 +468,220 @@ pre_base_path() {
 	fi
 }
 
+env_file_value() {
+	# KEY FILE -> value from the env file, outer quotes removed; returns 1 if the key is absent
+	grep -q "^$1=" "$2" || return 1
+	sed -n "s/^$1=//p" "$2" | tail -1 | sed -e 's/^"\(.*\)"$/\1/' -e "s/^'\\(.*\\)'\$/\\1/"
+}
+
+compose_service_block() {
+	# FILE SERVICE -> the lines of that service in a compose file
+	awk -v svc="$2" '
+		$0 ~ "^  " svc ":[[:space:]]*$" { inb = 1; next }
+		inb && /^  [^ #]/ { exit }
+		inb { print }' "$1"
+}
+
+resolve_volume_source() {
+	# SOURCE ENVFILE DIR -> host path compose would mount, with ${VAR} taken from the env file only
+	local src="$1" var rest
+	case "$src" in
+		'${'*'}'*)
+			var="${src#\$\{}"; rest="${var#*\}}"; var="${var%%\}*}"
+			src="$(env_file_value "$var" "$2" || true)$rest" ;;
+	esac
+	case "$src" in
+		"") ;;
+		"~"/*) src="$HOME/${src#\~/}" ;;
+		/*) ;;
+		*) src="$3/${src#./}" ;;
+	esac
+	printf '%s' "$src"
+}
+
+compose_files() {
+	# the compose files the container was created from, in order (later ones override), absolute
+	local files wd f
+	files=$(docker inspect --format "{{index .Config.Labels \"$COMPOSE_CONFIG_LABEL\"}}" "$CONTAINER" 2>/dev/null)
+	wd=$(docker inspect --format "{{index .Config.Labels \"$COMPOSE_WORKDIR_LABEL\"}}" "$CONTAINER" 2>/dev/null)
+	printf '%s\n' "$files" | tr ',' '\n' | while IFS= read -r f; do
+		[ -z "$f" ] && continue
+		case "$f" in /*) printf '%s\n' "$f" ;; *) printf '%s\n' "$wd/$f" ;; esac
+	done
+}
+
+expand_vars() {
+	# TEXT ENVFILE -> TEXT with every ${VAR} replaced by its value in the env file
+	local text="$1" v val
+	for v in $(printf '%s' "$text" | grep -o '\${[A-Za-z_][A-Za-z0-9_]*}' | tr -d '${}' | sort -u); do
+		val=$(env_file_value "$v" "$2" 2>/dev/null || true)
+		text=${text//"\${$v}"/"$val"}
+	done
+	printf '%s' "$text"
+}
+
+command_words() {
+	# a command string -> one word per line, --database and its value removed (the one allowed change)
+	printf '%s\n' "$1" | tr -s ' \t' '\n\n' | awk '
+		skip { skip = 0; next }
+		$0 == "--database" || $0 == "--db" { skip = 1; next }
+		/^--(database|db)=/ { next }
+		NF { print }'
+}
+
+secret_words() {
+	# the values of --node-key/--password in word lists (one word per line), one per line
+	printf '%s\n' "$@" | awk '
+		take { print; take = 0; next }
+		$0 == "--node-key" || $0 == "--password" { take = 1; next }
+		/^--(node-key|password)=/ { sub(/^[^=]*=/, ""); print }'
+}
+
+mask_words() {
+	# one word per line in, with every value listed in $SECRETS (one per line) replaced by <redacted>
+	SECRETS="$1" awk '
+		BEGIN { n = split(ENVIRON["SECRETS"], s, "\n"); for (i = 1; i <= n; i++) if (s[i] != "") m[s[i]] = 1 }
+		{ w = $0; v = w; sub(/^--(node-key|password)=/, "", v)
+		  if (w in m) print "<redacted>"
+		  else if (v != w && (v in m)) print substr(w, 1, length(w) - length(v)) "<redacted>"
+		  else print w }'
+}
+
+command_drift() {
+	# two word lists (running, rendered) -> what differs, with secret values masked. Sorting separates
+	# a secret from its flag, so the values themselves are masked, not the word after a flag
+	local secrets only_new only_old
+	secrets=$(secret_words "$1" "$2")
+	only_new=$(comm -13 <(printf '%s\n' "$1" | sort) <(printf '%s\n' "$2" | sort) | mask_words "$secrets" | tr '\n' ' ')
+	only_old=$(comm -23 <(printf '%s\n' "$1" | sort) <(printf '%s\n' "$2" | sort) | mask_words "$secrets" | tr '\n' ' ')
+	if [ -z "$only_new$only_old" ]; then
+		printf 'The same words in a different order'
+	else
+		printf 'Only in the new command: %s; only in the running one: %s' "${only_new:-none}" "${only_old:-none}"
+	fi
+}
+
+pre_compose() {
+	# a recreate must mount the same data and spec directories, set every variable the service uses
+	# and render the same command as the running container (apart from --database)
+	[ -z "$COMPOSE_DIR" ] && return 0
+	[ -n "$CONTAINER" ] || { fail "--compose-dir needs --docker"; return; }
+	local service env files="" f
+	service=$(docker inspect --format "{{index .Config.Labels \"$COMPOSE_SERVICE_LABEL\"}}" "$CONTAINER" 2>/dev/null)
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		if [ ! -f "$f" ]; then fail "compose file $f, which $CONTAINER was created from, is not on this host"; return; fi
+		files="$files$f"$'\n'
+	done <<EOF
+$(compose_files)
+EOF
+	if [ -z "$service" ] || [ -z "$files" ]; then
+		fail "$CONTAINER was not started by Docker Compose from a file on this host (labels: service '${service:-none}')"
+		return
+	fi
+	env="${ENV_FILE_ARG:-$DEFAULT_ENV_FILE}"
+	case "$env" in /*) ;; *) env="${COMPOSE_DIR%/}/$env" ;; esac
+	[ -f "$env" ] || { fail "env file $env not found"; return; }
+	info "compose files (later ones override): $(printf '%s' "$files" | tr '\n' ' ')service $service, env file $env"
+
+	# every block of the service, one per file, in order
+	local blocks="" block
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		block=$(compose_service_block "$f" "$service")
+		blocks="$blocks$block"$'\n'
+	done <<EOF
+$files
+EOF
+	[ -n "$(printf '%s' "$blocks" | tr -d '[:space:]')" ] || { fail "service $service not found in its compose files"; return; }
+
+	local var val missing=""
+	for var in $(printf '%s\n' "$blocks" | grep -o '\${[A-Za-z_][A-Za-z0-9_]*}' | tr -d '${}' | sort -u); do
+		if ! val=$(env_file_value "$var" "$env"); then missing="$missing $var(not in the file)"
+		elif [ -z "$val" ] && ! printf ' %s ' "$OPTIONAL_COMPOSE_VARS" | grep -q " $var "; then missing="$missing $var(empty)"; fi
+	done
+	if [ -n "$missing" ]; then
+		fail "$env does not set:$missing. A recreate would leave them empty, or take them from your shell, which sudo clears. Set them in $env before recreating"
+	else
+		ok "every variable service $service uses is set in $env"
+	fi
+
+	# the command a recreate renders (the last file that sets one) against the running one
+	local cmd rendered running_path running_inner
+	cmd=""
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		block=$(compose_service_block "$f" "$service")
+		val=$(printf '%s\n' "$block" | sed -n 's/^[[:space:]]*command:[[:space:]]*//p' | tail -1)
+		[ -n "$val" ] && cmd="$val"
+	done <<EOF
+$files
+EOF
+	running_path=$(docker inspect --format '{{.Path}}' "$CONTAINER" 2>/dev/null)
+	if [ -n "$cmd" ] && [ "$running_path" = "bash" ] && [ "$(docker inspect --format '{{index .Args 0}}' "$CONTAINER" 2>/dev/null)" = "-c" ]; then
+		case "$cmd" in
+			'bash -c "'*'"') rendered=${cmd#bash -c \"}; rendered=${rendered%\"} ;;
+			*) rendered="" ;;
+		esac
+		running_inner=$(docker inspect --format '{{index .Args 1}}' "$CONTAINER" 2>/dev/null)
+		if [ -z "$rendered" ]; then
+			warn "the compose command of $service is not of the form bash -c \"...\": not compared with the running command"
+		else
+			rendered=$(expand_vars "$rendered" "$env")
+			local want_words have_words
+			want_words=$(command_words "$rendered")
+			have_words=$(command_words "$running_inner")
+			if [ "$want_words" = "$have_words" ]; then
+				ok "a recreate renders the same command as the running node (apart from --database)"
+			else
+				fail "a recreate would change the node's command beyond --database: STOP. $(command_drift "$have_words" "$want_words")"
+			fi
+		fi
+	elif [ -n "$cmd" ]; then
+		warn "the running command is not bash -c \"...\": the rendered command was not compared"
+	fi
+
+	if [ -n "$NEED_DATABASE" ]; then
+		if printf '%s' "$(expand_vars "$cmd" "$env")" | grep -Eq -- "--database[= ]$NEED_DATABASE([ \"]|\$)"; then
+			ok "a recreate passes --database $NEED_DATABASE"
+		else
+			fail "a recreate would still start without '--database $NEED_DATABASE': add it to CUSTOM_PARAMETERS in $env (or inside the quoted command)"
+		fi
+	fi
+
+	# mounts: for each target, the last file that mounts something there wins
+	local target line want running src_file dir
+	for target in "$DOCKER_DATA_DIR" "$SPEC_DIR_IN_CONTAINER"; do
+		running=$(docker inspect --format "{{range .Mounts}}{{if eq .Destination \"$target\"}}{{.Source}}{{end}}{{end}}" "$CONTAINER" 2>/dev/null)
+		line="" src_file=""
+		while IFS= read -r f; do
+			[ -n "$f" ] || continue
+			val=$(compose_service_block "$f" "$service" | sed -n "s|^[[:space:]]*-[[:space:]]*['\"]*\([^'\"]*\):$target\(:[a-z]*\)\{0,1\}['\"]*[[:space:]]*\$|\1|p" | tail -1)
+			[ -n "$val" ] && { line="$val"; src_file="$f"; }
+		done <<EOF
+$files
+EOF
+		if [ -z "$line" ]; then
+			[ -n "$running" ] && fail "no compose file of $service mounts anything at $target, but the running node mounts $running there: a recreate would start without it. STOP"
+			continue
+		fi
+		dir=$(dirname "$src_file")
+		want=$(resolve_volume_source "$line" "$env" "$dir")
+		if [ -z "$want" ] || [ "${want%%:*}" = "" ]; then
+			fail "a recreate would mount no directory at $target ('$line' is empty from $env): STOP, set it to $running"
+		elif [ "$want" != "$running" ]; then
+			fail "a recreate would mount $want at $target, but the running node uses $running: STOP, do not recreate"
+		elif [ "$target" = "$DOCKER_DATA_DIR" ] && [ ! -d "$want/chains/$CHAIN_ID" ]; then
+			fail "$want has no chains/$CHAIN_ID: a recreate would start on an empty data directory"
+		else
+			ok "a recreate mounts the same $target: $want"
+			case "$line" in
+				"~"/*) warn "$target comes from '$line', which is $want only for user $(id -un) (HOME=$HOME). Run docker compose as this same user, not with sudo or as another account: otherwise ~ is another directory" ;;
+			esac
+		fi
+	done
+}
+
 pre() {
 	if [ -n "$CONTAINER" ]; then pre_docker
 	elif [ -n "$UNIT" ]; then pre_systemd
@@ -462,6 +690,7 @@ pre() {
 		exit 2
 	fi
 	pre_base_path
+	pre_compose
 
 	have_curl || info "curl not installed: reading the node's logs only"
 	select_source
@@ -477,7 +706,8 @@ pre() {
 		*)
 			fail "cannot read the node's best block: no RPC for this node and no status lines in its logs" ;;
 	esac
-	[ -n "$NODE_PEER_ID" ] && info "peer id: $NODE_PEER_ID"
+	if [ -n "$NODE_PEER_ID" ]; then info "peer id: $NODE_PEER_ID"
+	else info "peer id unknown: the node's startup 'Local node identity' line is no longer in its logs (log rotation). Post-flight then cannot compare it"; fi
 	if [ -n "$best" ]; then
 		info "WRITE THESE DOWN. After the upgrade run: upgrade-check.sh post --min-block $best${NODE_PEER_ID:+ --peer-id $NODE_PEER_ID} ..."
 	fi
@@ -530,8 +760,8 @@ select_source() {
 			fi
 		fi
 		if [ "$SOURCE" != rpc ] && [ -n "$(log_status_line)" ]; then SOURCE=logs; fi
-		NODE_PEER_ID="${log_id:-$rpc_id}"
-		[ "$SOURCE" = rpc ] && NODE_PEER_ID="$rpc_id"
+		# only the node's own identity line names its peer id; an RPC not tied to it may be another node
+		NODE_PEER_ID="$log_id"
 	elif [ -n "$rpc_up" ]; then
 		SOURCE=rpc
 		NODE_PEER_ID=$(rpc system_localPeerId '[]' | json_str result)
@@ -812,6 +1042,7 @@ MODE="${1:-}"
 CONTAINER="" UNIT="" ARGS="" ARGS_GIVEN="" ROLE="" BASE_PATH="" IMAGE=""
 RPC_URL="$DEFAULT_RPC" WAIT_SECS="$DEFAULT_WAIT_SECS" MIN_FREE_GIB="$DEFAULT_MIN_FREE_GIB"
 EXPECT_VERSION="" SESSION_KEYS="" MIN_BLOCK="" REFERENCE_RPC="" MAX_LAG_BLOCKS="$DEFAULT_MAX_LAG_BLOCKS" PEER_ID=""
+COMPOSE_DIR="" ENV_FILE_ARG="" NEED_DATABASE=""
 
 while [ $# -gt 0 ]; do
 	case "$1" in
@@ -822,6 +1053,8 @@ while [ $# -gt 0 ]; do
 		--base-path) BASE_PATH="$2"; shift 2 ;;
 		--image) IMAGE="$2"; shift 2 ;;
 		--min-free-gib) MIN_FREE_GIB="$2"; shift 2 ;;
+		--compose-dir) COMPOSE_DIR="$2"; shift 2 ;;
+		--env-file) ENV_FILE_ARG="$2"; shift 2 ;;
 		--rpc) RPC_URL="$2"; shift 2 ;;
 		--wait) WAIT_SECS="$2"; shift 2 ;;
 		--expect-version) EXPECT_VERSION="$2"; shift 2 ;;

@@ -72,10 +72,11 @@ P9 <SUPPORT_CHANNEL>
    Why:     the guide tells operators to contact us instead of deleting data or switching back.
    Needs:   nothing.
 
-P10 <UPGRADE_CHECK_URL> — FILLED: pinned to commit 7b6dbac3, the check script with the A80 fixes (it adds
-   --peer-id and the exact version check this text uses; the earlier pin bd7e039b lacks them). The script is
+P10 <UPGRADE_CHECK_URL> — FILLED: pinned to commit fb83170f, the check script with the A80 fixes and the
+   --compose-dir check this text uses, including override files, the rendered-command comparison and its redacted diff
+   (earlier pins 868b7c64, 7b6dbac3, bd7e039b and a7d65b9c lack parts of it; a7d65b9c can print a node key in that diff). The script is
    not at tag v8.7.0, so a tag-pinned URL would 404. A commit-pinned URL cannot change under operators. Merge
-   the PR with a merge commit, not a squash, so 7b6dbac3 stays in dev's history.
+   the PR with a merge commit, not a squash, so fb83170f stays in dev's history.
    What:    a raw download URL of scripts/mainnet/upgrade-check.sh at the release tag, e.g.
             https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/v<R_VERSION>/scripts/mainnet/upgrade-check.sh
    Who:     follows from the release tag once this PR (#823) is merged into the release branch.
@@ -140,7 +141,7 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 | Release notes     | `https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v8.7.0`                             |
 | Platform          | Docker on Linux, amd64 (x86_64)               |
 | Hardware          | Validators: at least 16 GB of RAM             |
-| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/7b6dbac37aa3d32666b90a4479ba43df0ff476bd/scripts/mainnet/upgrade-check.sh`                         |
+| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/fb83170f1a4fd33a9e196058fe9f6bbce5cfffd6/scripts/mainnet/upgrade-check.sh`                         |
 
 **The release is a Docker image only.** If you run the `cere` binary today (for example under
 systemd), you switch to the Docker image in this upgrade; see "Switching from the binary to Docker"
@@ -187,7 +188,7 @@ Run the pre-flight check on the host, against your running node. It only reads. 
 restart or change anything.
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/7b6dbac37aa3d32666b90a4479ba43df0ff476bd/scripts/mainnet/upgrade-check.sh   # P10
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/fb83170f1a4fd33a9e196058fe9f6bbce5cfffd6/scripts/mainnet/upgrade-check.sh   # P10
 chmod +x upgrade-check.sh
 
 # Docker
@@ -211,7 +212,9 @@ It reports:
 - for Docker, whether the release image you pulled has the expected digest
 - the node's current best block and its peer id. **Write both down**: the post-flight check needs them
   (`--min-block`, `--peer-id`). They come from the node's RPC when that RPC is this node, otherwise from
-  the node's logs, so you do not need to open the RPC.
+  the node's logs, so you do not need to open the RPC. If the node's startup line has rotated out of
+  its logs, the check says the peer id is unknown rather than guessing; post-flight then skips that
+  comparison.
 
 Fix anything marked `FAIL` before you continue.
 
@@ -246,7 +249,11 @@ the node's private network key. When you share details with us, share the versio
 
    Add the `--database` flag too if the check asked for it (rule 2): in the compose `command:`, or in
    `CUSTOM_PARAMETERS=` if your command passes it on. Change nothing else in `.env`: it often holds
-   the node's other settings. Then run `docker compose up -d --no-deps <service>`.
+   the node's other settings. **Before you recreate, run the pre-flight check again with
+   `--compose-dir <the directory you run compose in>`.** It reads the compose file and the env file the
+   way a recreate will, and FAILs if the new container would mount a different or empty data directory,
+   or start with an empty variable such as `NODE_KEY`. Any FAIL there: do not recreate. Then run
+   `docker compose up -d --no-deps <service>`. The setups described below are the common ones.
 
    To check which image the running container uses, without printing its command line:
 
@@ -274,21 +281,111 @@ the node's private network key. When you share details with us, share the versio
    empty keystore. The pre-flight check reports this and prints the volume name. Pass it explicitly
    to the new container as `-v <volume-name>:/data`.
 
-### If you installed with Cere's earlier validator guide (`nodes-installation-scripts`)
+### Which Docker Compose setup you have
 
-You have this setup if your node runs from a clone of `nodes-installation-scripts`, with settings in
-`configs/.env.mainnet`, and a container named `add_validation_node_custom` (from `docker-compose.yaml`),
-`cere_validator_node` (from `docker-compose.nodes.yaml`, service `validator_node`) or `cere_full_node`
-(service `full_node`). The data is in `./chain-data` (or `~/cere-data` with `docker-compose.nodes.yaml`),
-mounted at `/data`. The commands below are run from the clone's directory.
+External validators most likely run one of two setups, both based on Cere's `nodes-installation-scripts`
+repository. Tell them apart by what is in the files, not by the container's name: `cere_validator_node`
+appears in both.
+
+Find the directory you start the node from:
+
+```sh
+docker inspect --format '{{index .Config.Labels "com.docker.compose.project.working_dir"}}' <container-name>
+```
+
+- **Setup A, Cere's 2024 validator instructions.** That directory (usually `~/cere-network`) has a
+  `.env` with `NODE_KEY=` and `BOOT_NODE_ID=` lines, and its `docker-compose.yaml` mounts
+  `${MOUNT_SOURCE}:/data` and `${SPEC_SOURCE}:/cereio/spec-data`. We expect this to be the most common
+  setup, because it is how validators rejoined after the 2024 recovery; we cannot see external hosts
+  to confirm it.
+- **Setup B, the earlier public guide.** There is no `.env` with `NODE_KEY=`. The settings are in
+  `configs/.env.mainnet`, and the compose command has `--chain /cereio/spec-data/${SPEC_PATH}/customSpecRaw.json`.
+
+If neither matches, use the general steps above.
+
+### Setup A: Cere's 2024 validator instructions (`~/cere-network`)
+
+The 2024 instructions set `MOUNT_SOURCE` and `SPEC_SOURCE` as shell variables, and the compose file
+needs them. In a new shell they are gone, so a recreate would mount nothing at `/data`. Step 2 writes
+them into `.env` from the running container, so they no longer depend on your shell or on `sudo`.
+
+1. Go to the directory and run the pre-flight check. **Write down the best block and peer id it prints.**
+
+   ```sh
+   cd ~/cere-network                  # the directory found above
+   C=cere_validator_node              # your container, as `docker ps` shows it
+   ./upgrade-check.sh pre --docker "$C" --image cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   ```
+
+2. Write the running container's folders into `.env`:
+
+   ```sh
+   MS=$(docker inspect -f '{{ range .Mounts }}{{ if eq .Destination "/data" }}{{ .Source }}{{ end }}{{ end }}' "$C")
+   SS=$(docker inspect -f '{{ range .Mounts }}{{ if eq .Destination "/cereio/spec-data" }}{{ .Source }}{{ end }}{{ end }}' "$C")
+   echo "data: $MS"; echo "spec: $SS"
+   cp -p .env .env.before-8.7.0
+   grep -q '^MOUNT_SOURCE=' .env || echo "MOUNT_SOURCE=$MS" >> .env
+   grep -q '^SPEC_SOURCE=' .env || echo "SPEC_SOURCE=$SS" >> .env
+   ```
+
+   Both paths must be non-empty. If `echo` shows an empty path, stop and contact us. If `.env` already
+   had `MOUNT_SOURCE=` or `SPEC_SOURCE=` lines, they must equal these two paths. The
+   `DATA_MOUNT_SOURCE=` and `SPEC_MOUNT_SOURCE=` lines from 2024 are not used by the compose file;
+   leave them.
+
+3. In `.env`, change these two lines and nothing else:
+
+   ```sh
+   VERSION=8.7.0@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   CUSTOM_PARAMETERS=<what it held before> --database <value from the pre-flight check>
+   ```
+
+   `${CUSTOM_PARAMETERS}` sits inside the quoted `bash -c "…"` command of this compose file, so the
+   flag reaches the node.
+
+4. **Check before you recreate.** It must show no FAIL about the compose setup:
+
+   ```sh
+   ./upgrade-check.sh pre --docker "$C" --compose-dir . --image cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   ```
+
+   Look for `a recreate mounts the same /data`, `a recreate mounts the same /cereio/spec-data`,
+   `every variable service validator_node uses is set`, `a recreate renders the same command as the
+   running node` and `a recreate passes --database`. The check reads every compose file the container
+   was created from, including a `docker-compose.override.yml`. **Any FAIL on these lines: do not
+   recreate.** Run the check and the recreate below as the same user. Fix `.env`, or put back `.env.before-8.7.0` and contact us. Note
+   that the check still says the running command has no `--database`; that is the old container.
+
+5. Recreate the node from the same directory:
+
+   ```sh
+   unset MOUNT_SOURCE SPEC_SOURCE
+   docker-compose --env-file .env pull validator_node
+   docker-compose --env-file .env up -d --no-deps validator_node
+   ```
+
+   `unset` makes sure old shell variables cannot override `.env`. Newer Docker installs spell the
+   command `docker compose`, with the same arguments. If `docker-compose` stops with
+   `Network … needs to be recreated - option "com.docker.network.enable_ipv6" has changed`, nothing was
+   changed: run the same two lines with `docker compose`. We saw this with docker-compose 1.29.2 and a
+   current Docker Engine.
+
+6. Run the post-flight check with `--docker "$C"`, the best block and the peer id from step 1. Your
+   node key comes from `NODE_KEY` in `.env`, so the peer id stays the same.
+
+### Setup B: the earlier public guide (`configs/.env.mainnet`)
+
+The settings are in `configs/.env.mainnet`. The data is in `./chain-data`, mounted at `/data`. Run the
+commands below from the clone's directory.
 
 1. Run the pre-flight check against your container, for example
    `./upgrade-check.sh pre --docker add_validation_node_custom --image cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`.
+   Write down the best block and peer id.
 2. Open the compose file and look at your service's `command:`. If it still contains `--ws-port 9944`,
-   `--ws-external` or `--unsafe-ws-external`, delete those three. Client 8.7.0 does not know them and
-   does not start with them. Its RPC already serves both HTTP and WebSocket on port 9944, and your
-   command keeps `--rpc-external` and `--rpc-methods=Unsafe`. If your node runs a 5.x or 7.x client
-   today, you have already removed them.
+   `--ws-external` or `--unsafe-ws-external`, your node runs client 4.x or older: clients from 5.x on
+   refuse those flags. **Moving a 4.x database straight to 8.7.0 has not been tested. Contact us at
+   `<SUPPORT_CHANNEL>` before you upgrade such a node.** If your node runs a 5.x or 7.x client today,
+   those flags are already gone and you can continue.
 3. In `configs/.env.mainnet`, change only these two lines:
 
    ```sh
@@ -298,20 +395,35 @@ mounted at `/data`. The commands below are run from the clone's directory.
 
    In these compose files `${CUSTOM_PARAMETERS}` sits inside the quoted `bash -c "…"` command, so the
    flag reaches the node.
-4. Pull and recreate the service. **Always pass `--env-file ./configs/.env.mainnet`**: there is no
-   `.env` in this setup, and without the flag the image version, node name and chain spec path are empty.
+4. **Check before you recreate:**
 
    ```sh
-   docker-compose --env-file ./configs/.env.mainnet pull add_validation_node_custom
-   docker-compose --env-file ./configs/.env.mainnet up -d --no-deps add_validation_node_custom
+   ./upgrade-check.sh pre --docker <container-name> --compose-dir . --env-file configs/.env.mainnet \
+     --image cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
    ```
 
-   With `docker-compose.nodes.yaml`, add `-f docker-compose.nodes.yaml` and use the service name
-   `validator_node` (or `full_node`). Newer Docker installs spell the command `docker compose`; the
-   arguments are the same.
-5. Run the post-flight check with `--docker add_validation_node_custom` (or `cere_validator_node`).
-   This setup publishes the node's RPC on port 9944 with `--rpc-methods=Unsafe`, so the check reads the
-   RPC. Leave those settings as they are for this upgrade.
+   Any FAIL about the compose setup (a different or empty `/data`, an empty variable, a changed
+   command): do not recreate. Run the check and the recreate as the same user: a `~/…` path in the
+   compose file means a different directory for another user or under `sudo`, and the check says
+   which user it checked for.
+   This matters in particular if your container was started from `docker-compose.nodes.yaml`. That file
+   mounts `~/cere-data`, which is a different directory when you run it as another user or with
+   `sudo`, and a recreate would then start the node on empty data.
+5. Recreate the service. **Always pass `--env-file ./configs/.env.mainnet`**: without it the image
+   version, node name and chain spec path are empty.
+
+   ```sh
+   docker-compose --env-file ./configs/.env.mainnet pull <service>
+   docker-compose --env-file ./configs/.env.mainnet up -d --no-deps <service>
+   ```
+
+   `<service>` is `add_validation_node_custom` with `docker-compose.yaml`. If the check in step 4 listed
+   other compose files than `docker-compose.yaml` (and its `docker-compose.override.yml`, which compose
+   loads by itself), pass every listed file with `-f`, in the listed order, and use the service name the
+   check printed. `docker compose` works with the same arguments.
+6. Run the post-flight check with `--docker <container-name>`. This setup publishes the node's RPC on
+   port 9944 with `--rpc-methods=Unsafe`, so the check reads the RPC. Leave those settings as they are
+   for this upgrade.
 
 ## Switching from the binary to Docker
 
