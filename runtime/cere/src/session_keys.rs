@@ -1,8 +1,10 @@
 //! Adds the `ddc_verification` key to every validator's session keys: four-field
 //! `OldSessionKeys` become five-field `SessionKeys`.
 //!
-//! The migration runs once. It runs only while every stored `QueuedKeys` entry still has the
-//! four-key layout; on any other state it does nothing.
+//! It translates entry by entry: a `NextKeys` entry is translated when its encoded value is four
+//! keys long and left as it is when it already holds five, and `QueuedKeys` is translated only when
+//! all of it is in the four-key layout. So it is safe on any mix of the two layouts, and a second
+//! run changes nothing.
 
 use codec::{Compact, Decode};
 use polkadot_sdk::frame_support::storage::unhashed;
@@ -108,42 +110,88 @@ pub fn queued_keys_have_old_layout() -> bool {
 
 pub struct UpgradeSessionKeys<M>(PhantomData<M>);
 
+/// The `NextKeys` entries whose encoded value is exactly four keys, decoded.
+fn four_key_next_keys() -> (u64, Vec<(AccountId, OldSessionKeys)>) {
+	let mut reads = 0u64;
+	let mut found = Vec::new();
+	for stash in polkadot_sdk::pallet_session::NextKeys::<Runtime>::iter_keys() {
+		reads += 1;
+		let Some(raw) = unhashed::get_raw(
+			&polkadot_sdk::pallet_session::NextKeys::<Runtime>::hashed_key_for(&stash),
+		) else {
+			continue;
+		};
+		if raw.len() != OLD_SESSION_KEY_COUNT * PUBLIC_KEY_LEN {
+			continue;
+		}
+		if let Ok(old) = OldSessionKeys::decode(&mut &raw[..]) {
+			found.push((stash, old));
+		}
+	}
+	(reads, found)
+}
+
 impl<M: Get<&'static [([u8; 32], [u8; 32])]>> OnRuntimeUpgrade for UpgradeSessionKeys<M> {
 	fn on_runtime_upgrade() -> Weight {
-		if !queued_keys_have_old_layout() {
-			log::info!(
-				target: LOG_TARGET,
-				"QueuedKeys does not have the four-key layout; session keys left unchanged"
-			);
-			return <Runtime as frame_system::Config>::DbWeight::get().reads(1);
-		}
+		use polkadot_sdk::pallet_session::{KeyOwner, NextKeys};
 
 		let map = M::get();
-		Session::upgrade_keys::<OldSessionKeys, _>(|stash, old| {
-			transform_session_keys(map, stash, old)
-		});
-		log::info!(target: LOG_TARGET, "session keys upgraded to five keys");
-		Perbill::from_percent(50) * RuntimeBlockWeights::get().max_block
+		let (mut reads, pending) = four_key_next_keys();
+		let mut writes: u64 = 0;
+		let translated = pending.len();
+		for (stash, old) in pending {
+			let key = ddc_verification_key(map, &stash);
+			NextKeys::<Runtime>::insert(&stash, transform_session_keys(map, stash.clone(), old));
+			KeyOwner::<Runtime>::insert(
+				(ddc_primitives::DAC_VERIFICATION_KEY_TYPE, key.to_vec()),
+				stash,
+			);
+			writes += 2;
+		}
+
+		reads += 1;
+		if queued_keys_have_old_layout() {
+			if let Some(raw) = unhashed::get_raw(&QueuedKeys::<Runtime>::hashed_key()) {
+				if let Ok(old) = Vec::<(AccountId, OldSessionKeys)>::decode(&mut &raw[..]) {
+					let new: Vec<(AccountId, SessionKeys)> = old
+						.into_iter()
+						.map(|(stash, keys)| {
+							(stash.clone(), transform_session_keys(map, stash, keys))
+						})
+						.collect();
+					QueuedKeys::<Runtime>::put(new);
+					writes += 1;
+				}
+			}
+		}
+
+		if writes == 0 {
+			log::info!(
+				target: LOG_TARGET,
+				"no session keys in the four-key layout; session keys left unchanged"
+			);
+		} else {
+			log::info!(
+				target: LOG_TARGET,
+				"session keys upgraded to five keys: {} NextKeys entries, QueuedKeys {}",
+				translated,
+				if writes > 2 * translated as u64 { "translated" } else { "unchanged" }
+			);
+		}
+		<Runtime as frame_system::Config>::DbWeight::get().reads_writes(reads, writes)
 	}
 
 	#[cfg(feature = "try-runtime")]
 	fn pre_upgrade() -> Result<Vec<u8>, polkadot_sdk::sp_runtime::DispatchError> {
-		if !queued_keys_have_old_layout() {
-			return Ok(None::<Vec<(AccountId, OldSessionKeys)>>.encode());
-		}
-		let next: Vec<(AccountId, OldSessionKeys)> =
-			polkadot_sdk::pallet_session::NextKeys::<Runtime>::iter_keys()
-				.map(|stash| {
-					let raw = unhashed::get_raw(
-						&polkadot_sdk::pallet_session::NextKeys::<Runtime>::hashed_key_for(&stash),
-					)
+		use polkadot_sdk::pallet_session::NextKeys;
+		let before: Vec<(AccountId, Vec<u8>)> = NextKeys::<Runtime>::iter_keys()
+			.map(|stash| {
+				let raw = unhashed::get_raw(&NextKeys::<Runtime>::hashed_key_for(&stash))
 					.ok_or("a NextKeys entry has no value")?;
-					let old = OldSessionKeys::decode(&mut &raw[..])
-						.map_err(|_| "a NextKeys entry is not four keys")?;
-					Ok((stash, old))
-				})
-				.collect::<Result<_, &'static str>>()?;
-		Ok(Some(next).encode())
+				Ok((stash, raw))
+			})
+			.collect::<Result<_, &'static str>>()?;
+		Ok(before.encode())
 	}
 
 	#[cfg(feature = "try-runtime")]
@@ -151,50 +199,53 @@ impl<M: Get<&'static [([u8; 32], [u8; 32])]>> OnRuntimeUpgrade for UpgradeSessio
 		use polkadot_sdk::frame_support::ensure;
 		use polkadot_sdk::pallet_session::{KeyOwner, NextKeys};
 
-		let Some(before): Option<Vec<(AccountId, OldSessionKeys)>> =
-			Decode::decode(&mut &state[..]).map_err(|_| "pre_upgrade state does not decode")?
-		else {
-			return Ok(());
-		};
+		let before: Vec<(AccountId, Vec<u8>)> =
+			Decode::decode(&mut &state[..]).map_err(|_| "pre_upgrade state does not decode")?;
 		let map = M::get();
 
 		ensure!(
 			NextKeys::<Runtime>::iter_keys().count() == before.len(),
 			"NextKeys entry count changed"
 		);
-		for (stash, old) in &before {
+		for (stash, raw) in &before {
 			let new = NextKeys::<Runtime>::get(stash)
 				.ok_or("a NextKeys entry does not decode as five keys")?;
-			ensure!(new.grandpa == old.grandpa, "a grandpa key changed");
-			ensure!(new.babe == old.babe, "a babe key changed");
-			ensure!(new.im_online == old.im_online, "an im_online key changed");
-			ensure!(
-				new.authority_discovery == old.authority_discovery,
-				"an authority_discovery key changed"
-			);
-			let expected = ddc_verification_key(map, stash);
-			ensure!(
-				new.ddc_verification.as_slice() == expected.as_slice(),
-				"a ddc_verification key is not the mapped or dummy key"
-			);
-			ensure!(
-				KeyOwner::<Runtime>::get((
-					ddc_primitives::DAC_VERIFICATION_KEY_TYPE,
-					expected.to_vec()
-				)) == Some(stash.clone()),
-				"a ddc_verification key is not owned by its stash"
-			);
+			if raw.len() == OLD_SESSION_KEY_COUNT * PUBLIC_KEY_LEN {
+				let old = OldSessionKeys::decode(&mut &raw[..])
+					.map_err(|_| "a four-key NextKeys entry does not decode")?;
+				ensure!(new.grandpa == old.grandpa, "a grandpa key changed");
+				ensure!(new.babe == old.babe, "a babe key changed");
+				ensure!(new.im_online == old.im_online, "an im_online key changed");
+				ensure!(
+					new.authority_discovery == old.authority_discovery,
+					"an authority_discovery key changed"
+				);
+				let expected = ddc_verification_key(map, stash);
+				ensure!(
+					new.ddc_verification.as_slice() == expected.as_slice(),
+					"a ddc_verification key is not the mapped or dummy key"
+				);
+				ensure!(
+					KeyOwner::<Runtime>::get((
+						ddc_primitives::DAC_VERIFICATION_KEY_TYPE,
+						expected.to_vec()
+					)) == Some(stash.clone()),
+					"a ddc_verification key is not owned by its stash"
+				);
+			} else {
+				ensure!(
+					unhashed::get_raw(&NextKeys::<Runtime>::hashed_key_for(stash)).as_ref()
+						== Some(raw),
+					"a five-key NextKeys entry changed"
+				);
+			}
 		}
 
-		let queued = Session::queued_keys();
-		ensure!(!queued.is_empty(), "QueuedKeys is empty after the upgrade");
-		for (stash, keys) in &queued {
-			ensure!(
-				keys.ddc_verification.as_slice() == ddc_verification_key(map, stash).as_slice(),
-				"a QueuedKeys ddc_verification key is not the mapped or dummy key"
-			);
-		}
-		ensure!(!queued_keys_have_old_layout(), "a second run would not be a no-op");
+		ensure!(!Session::queued_keys().is_empty(), "QueuedKeys does not decode as five keys");
+		ensure!(
+			four_key_next_keys().1.is_empty() && !queued_keys_have_old_layout(),
+			"a second run would not be a no-op"
+		);
 		Ok(())
 	}
 }
@@ -397,5 +448,80 @@ mod tests {
 		assert!(!key_map_is_valid(&[([1; 32], [9; 32]), ([2; 32], [9; 32])]));
 		assert!(!key_map_is_valid(&[([1; 32], [9; 32]), ([1; 32], [8; 32])]));
 		assert!(key_map_is_valid(DDC_VERIFICATION_KEY_MAP));
+	}
+
+	fn storage_root(ext: &mut TestExternalities) -> Vec<u8> {
+		ext.execute_with(|| polkadot_sdk::sp_io::storage::root(Default::default()))
+	}
+
+	const REAL_KEY: [u8; 32] = [0xCD; 32];
+
+	/// Stash 1 already set five keys with a real ddc_verification key, stashes 2..=STASH_COUNT
+	/// still hold four, and QueuedKeys holds five-key entries.
+	fn mixed_state() -> TestExternalities {
+		let mut ext = four_key_state();
+		ext.execute_with(|| {
+			let mut five = transform_session_keys(&[], stash(1), old_keys(1));
+			five.ddc_verification =
+				polkadot_sdk::sp_core::sr25519::Public::from_raw(REAL_KEY).into();
+			unhashed::put_raw(&NextKeys::<Runtime>::hashed_key_for(stash(1)), &five.encode());
+			let queued: Vec<_> = (1..=STASH_COUNT)
+				.map(|i| (stash(i), transform_session_keys(&[], stash(i), old_keys(i))))
+				.collect();
+			unhashed::put_raw(&QueuedKeys::<Runtime>::hashed_key(), &queued.encode());
+		});
+		ext
+	}
+
+	#[test]
+	fn the_upgrade_translates_four_key_entries_and_keeps_five_key_entries() {
+		mixed_state().execute_with(|| {
+			assert!(!queued_keys_have_old_layout());
+			UpgradeSessionKeys::<OneMappedStash>::on_runtime_upgrade();
+
+			let kept = NextKeys::<Runtime>::get(stash(1)).expect("five keys decode");
+			assert_eq!(kept.ddc_verification.as_slice(), REAL_KEY.as_slice());
+			for i in 2..=STASH_COUNT {
+				let keys = NextKeys::<Runtime>::get(stash(i)).expect("five keys decode");
+				let expected = ddc_verification_key(OneMappedStash::get(), &stash(i));
+				assert_eq!(keys.ddc_verification.as_slice(), expected.as_slice());
+				assert_eq!(keys.grandpa, old_keys(i).grandpa);
+				assert_eq!(
+					KeyOwner::<Runtime>::get((
+						ddc_primitives::DAC_VERIFICATION_KEY_TYPE,
+						expected.to_vec()
+					)),
+					Some(stash(i))
+				);
+			}
+			assert_eq!(Session::queued_keys().len(), STASH_COUNT as usize);
+		});
+	}
+
+	#[test]
+	fn a_four_key_next_keys_entry_beside_four_key_queued_keys_is_translated() {
+		let mut ext = four_key_state();
+		ext.execute_with(|| {
+			let five = transform_session_keys(&[], stash(2), old_keys(2));
+			unhashed::put_raw(&NextKeys::<Runtime>::hashed_key_for(stash(2)), &five.encode());
+			UpgradeSessionKeys::<OneMappedStash>::on_runtime_upgrade();
+			for i in 1..=STASH_COUNT {
+				assert!(NextKeys::<Runtime>::get(stash(i)).is_some());
+			}
+			assert_eq!(Session::queued_keys().len(), STASH_COUNT as usize);
+		});
+	}
+
+	#[test]
+	fn a_second_run_on_mixed_state_changes_nothing() {
+		let mut ext = mixed_state();
+		ext.execute_with(|| {
+			UpgradeSessionKeys::<OneMappedStash>::on_runtime_upgrade();
+		});
+		let first = storage_root(&mut ext);
+		ext.execute_with(|| {
+			UpgradeSessionKeys::<OneMappedStash>::on_runtime_upgrade();
+		});
+		assert_eq!(first, storage_root(&mut ext));
 	}
 }
