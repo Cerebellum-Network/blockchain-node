@@ -1,0 +1,72 @@
+<!--
+MAINTAINER NOTES. Short version of session-key-update.md (guide #2) for operators who set up their node
+with Cere's earlier validator guide. The full guide stays the reference. Placeholders, as in the full
+guide: <E_SPEC_VERSION> (P1), <APPS_URL> (P3), <SUPPORT_CHANNEL> (P4). The helper URL is pinned to commit ab301467,
+which added the helper; merge with a merge commit so it stays in dev history. The link to session-key-update.md works once PR #844 (the full guide #2) is merged.
+-->
+
+# Add your new Cere Mainnet session key (short version)
+
+For: Cere Mainnet validators who installed their node with Cere's earlier guide (the
+`nodes-installation-scripts` folder). Other setups: use the [full guide](session-key-update.md).
+
+## Why
+
+The Mainnet upgrade added a fifth session key, used for DDC verification. Your validator has a
+placeholder for it that cannot sign anything. This replaces it with a real key that your node holds.
+Your other four keys stay exactly as they are.
+
+## Before you start
+
+- Your node runs client 8.7.0 (see the short upgrade guide).
+- In Polkadot.js Apps (`<APPS_URL>`), the runtime version shown at the top left is
+  **<E_SPEC_VERSION>** or higher. Before that, these steps do not work.
+- You can sign with your **stash** account (or with a proxy of it of type `Any` or `NonTransfer`).
+
+## Step 1: create the key on your node
+
+On the server, in the folder you start your node from:
+
+```sh
+cd ~/nodes-installation-scripts          # or wherever that folder is
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/ab301467a7746475f34047a67ea9e41aba77bd42/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
+sudo bash cere-upgrade-helper.sh insert-key
+```
+
+The helper creates a new key, puts it into your node's keystore, checks that it is there and prints its
+public key (`0x…`). Copy that value. The secret part is never shown and is not stored anywhere else;
+you do not need it.
+
+**Do not use "rotate keys" (`author_rotateKeys`)**: it replaces all five keys and can stop your
+validator.
+
+## Step 2: copy your four current keys
+
+In Polkadot.js Apps (`<APPS_URL>`): **Developer → Chain state**, choose `session` → `nextKeys`, select
+your **stash** account and press `+`. Note the four values `grandpa`, `babe`, `imOnline` and
+`authorityDiscovery`.
+
+## Step 3: submit the keys from your stash
+
+**Developer → Extrinsics**, account: your **stash**, call `session` → `setKeys`:
+
+- `grandpa`, `babe`, `imOnline`, `authorityDiscovery`: the four values from Step 2, unchanged;
+- the fifth field: the public key the helper printed;
+- `proof`: `0x`.
+
+Submit and sign with the stash.
+
+If your stash is kept offline behind a proxy, use `proxy` → `proxy` from the proxy account instead, with
+`real` = your stash and `call` = the `session.setKeys` above.
+
+## Step 4: check
+
+Look at `session` → `nextKeys` for your stash again. The fifth value must now be your new public key and
+the other four unchanged. The new key is used from the session after next (within about 8 hours).
+
+## If something goes wrong
+
+- **`DuplicatedKey`**: check that you signed with the stash (or through `proxy.proxy` with `real` = your
+  stash). A call from any other account always fails this way; submit it again from the stash with the
+  same key. If it was the stash, run `insert-key` again for a fresh key and submit that.
+- Anything else: contact us at `<SUPPORT_CHANNEL>` before you change any other key.
