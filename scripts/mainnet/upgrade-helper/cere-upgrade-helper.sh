@@ -14,10 +14,14 @@ set -euo pipefail
 readonly IMAGE_REPO="cerebellumnetwork/pos-node"
 readonly RELEASE_TAG="${RELEASE_TAG:-8.7.0@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724}"
 readonly EXPECT_VERSION="${EXPECT_VERSION:-8.7.0-72052060ed2}"
-readonly CHECK_SCRIPT_URL="${CHECK_SCRIPT_URL:-https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/7b6dbac37aa3d32666b90a4479ba43df0ff476bd/scripts/mainnet/upgrade-check.sh}"
+readonly CHECK_SCRIPT_URL="${CHECK_SCRIPT_URL:-https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/868b7c644064ecaddd2395f332dc1609309083a4/scripts/mainnet/upgrade-check.sh}"
 readonly EARLIER_GUIDE_ENV_FILE="configs/.env.mainnet"
 readonly DEFAULT_ENV_FILE=".env"
 readonly DATA_DIR_IN_CONTAINER="/data"
+readonly SPEC_DIR_IN_CONTAINER="/cereio/spec-data"
+readonly LABEL_WORKDIR="com.docker.compose.project.working_dir"
+# compose variables that may be empty
+readonly OPTIONAL_VARS="CUSTOM_PARAMETERS"
 readonly LABEL_PROJECT_DIR="com.docker.compose.project.working_dir"
 readonly LABEL_CONFIG_FILES="com.docker.compose.project.config_files"
 readonly LABEL_SERVICE="com.docker.compose.service"
@@ -76,6 +80,28 @@ flag_value() {
 
 env_value() { sed -n "s/^$1=//p" "$2" | tail -1 | sed 's/^"\(.*\)"$/\1/'; }
 
+service_block() {
+	# FILE SERVICE -> the lines of that service in a compose file
+	awk -v svc="$2" '
+		$0 ~ "^  " svc ":[[:space:]]*$" { inb = 1; next }
+		inb && /^  [^ #]/ { exit }
+		inb { print }' "$1"
+}
+
+volume_var() {
+	# TARGET -> the variable a "- ${VAR}:TARGET" volume line of the service uses, if any
+	printf '%s\n' "$BLOCK" | sed -n "s|^[[:space:]]*-[[:space:]]*['\"]*\\\${\([A-Za-z_][A-Za-z0-9_]*\)}:$1\(:[a-z]*\)\{0,1\}['\"]*[[:space:]]*\$|\1|p" | head -1
+}
+
+mount_source() { docker inspect --format "{{range .Mounts}}{{if eq .Destination \"$1\"}}{{.Source}}{{end}}{{end}}" "$CONTAINER"; }
+
+compose_clean() {
+	# compose with the service's variables removed from the environment, so only the env file sets them
+	local unset_args=() v
+	for v in $SERVICE_VARS; do unset_args+=(-u "$v"); done
+	env "${unset_args[@]}" bash -c "$(declare -f compose die); compose \"\$@\"" compose "$@"
+}
+
 # ---------- detect ----------
 
 detect() {
@@ -95,23 +121,44 @@ detect() {
 	SERVICE=$(label "$CONTAINER" "$LABEL_SERVICE")
 	PROJECT=$(label "$CONTAINER" "$LABEL_PROJECT")
 	COMPOSE_FILE_PATH=$(label "$CONTAINER" "$LABEL_CONFIG_FILES" | cut -d, -f1)
+	case "$COMPOSE_FILE_PATH" in
+		/*|"") ;;
+		*) COMPOSE_FILE_PATH="$(label "$CONTAINER" "$LABEL_WORKDIR")/$COMPOSE_FILE_PATH" ;;
+	esac
 	[ -n "$SERVICE" ] && [ -f "$COMPOSE_FILE_PATH" ] || die "$CONTAINER was not started with Docker Compose from a file the helper can read: follow the full guide"
 
-	if [ -f "$DIR/$EARLIER_GUIDE_ENV_FILE" ]; then
-		LAYOUT="earlier-guide"
-		ENV_FILE="$DIR/$EARLIER_GUIDE_ENV_FILE"
-	elif [ -f "$DIR/$DEFAULT_ENV_FILE" ]; then
-		LAYOUT="env"
-		ENV_FILE="$DIR/$DEFAULT_ENV_FILE"
-	else
-		die "no $EARLIER_GUIDE_ENV_FILE or $DEFAULT_ENV_FILE in $DIR: the helper only handles setups that take the image version from an env file. Follow the full guide"
-	fi
+	# The env file is the one that sets every variable the service uses, apart from the volume
+	# sources the helper reads from the running container. Decided by content, not by file name.
+	BLOCK=$(service_block "$COMPOSE_FILE_PATH" "$SERVICE")
+	[ -n "$BLOCK" ] || die "service $SERVICE not found in $COMPOSE_FILE_PATH: follow the full guide"
+	SERVICE_VARS=$(printf '%s\n' "$BLOCK" | grep -o '\${[A-Za-z_][A-Za-z0-9_]*}' | tr -d '${}' | sort -u)
+	DATA_VAR=$(volume_var "$DATA_DIR_IN_CONTAINER")
+	SPEC_VAR=$(volume_var "$SPEC_DIR_IN_CONTAINER")
+	local candidate passing="" v
+	for candidate in "$DIR/$DEFAULT_ENV_FILE" "$DIR/$EARLIER_GUIDE_ENV_FILE"; do
+		[ -f "$candidate" ] || continue
+		local ok=1
+		for v in $SERVICE_VARS; do
+			case " $DATA_VAR $SPEC_VAR $OPTIONAL_VARS " in *" $v "*) continue ;; esac
+			[ -n "$(env_value "$v" "$candidate")" ] || { ok=""; break; }
+		done
+		[ -n "$ok" ] && passing="$passing $candidate"
+	done
+	case "$(printf '%s\n' $passing | grep -c .)" in
+		1) ENV_FILE=$(printf '%s' $passing) ;;
+		0) die "neither $DEFAULT_ENV_FILE nor $EARLIER_GUIDE_ENV_FILE in $DIR sets every variable $SERVICE uses ($(printf '%s' "$SERVICE_VARS" | tr '\n' ' ')): follow the full guide" ;;
+		*) die "both $DEFAULT_ENV_FILE and $EARLIER_GUIDE_ENV_FILE in $DIR set every variable $SERVICE uses: the helper cannot tell which one you start the node with. Follow the full guide" ;;
+	esac
+	if grep -q '^NODE_KEY=' "$ENV_FILE" && [ -n "$DATA_VAR" ]; then LAYOUT="2024-instructions"
+	elif [ "$ENV_FILE" = "$DIR/$EARLIER_GUIDE_ENV_FILE" ]; then LAYOUT="earlier-guide"
+	else LAYOUT="env"; fi
 	ENV_ARGS=(--env-file "$ENV_FILE")
 	grep -q '^VERSION=' "$ENV_FILE" || die "$ENV_FILE has no VERSION= line: follow the full guide"
 	grep -q '\${VERSION}' "$COMPOSE_FILE_PATH" || die "$COMPOSE_FILE_PATH does not take the image from \${VERSION}: follow the full guide"
 
 	COMMAND=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER")
-	DATA_HOST=$(docker inspect --format "{{range .Mounts}}{{if eq .Destination \"$DATA_DIR_IN_CONTAINER\"}}{{.Source}}{{end}}{{end}}" "$CONTAINER")
+	DATA_HOST=$(mount_source "$DATA_DIR_IN_CONTAINER")
+	SPEC_HOST=$(mount_source "$SPEC_DIR_IN_CONTAINER")
 	[ -n "$DATA_HOST" ] || die "$CONTAINER has no volume at $DATA_DIR_IN_CONTAINER: follow the full guide"
 	BASE_IN_CONTAINER=$(flag_value --base-path "$COMMAND")
 	[ -z "$BASE_IN_CONTAINER" ] && BASE_IN_CONTAINER=$(flag_value -d "$COMMAND")
@@ -221,10 +268,23 @@ upgrade() {
 	fi
 	grep -Eq -- "$REMOVED_FLAGS_PATTERN" "$COMPOSE_FILE_PATH" && removes=1
 
+	# volume sources the compose file takes from variables: from the running container, never the shell
+	local fills=() var v host target now
+	for var in "$DATA_VAR:$DATA_HOST:$DATA_DIR_IN_CONTAINER" "$SPEC_VAR:$SPEC_HOST:$SPEC_DIR_IN_CONTAINER"; do
+		IFS=: read -r v host target <<<"$var"
+		[ -n "$v" ] || continue
+		[ -n "$host" ] || die "the running container mounts nothing at $target, but $COMPOSE_FILE_PATH needs \${$v} for it: follow the full guide"
+		now=$(env_value "$v" "$ENV_FILE")
+		if [ -z "$now" ]; then fills+=("$v=$host")
+		elif [ "$now" != "$host" ]; then die "$ENV_FILE has $v=$now, but the running container mounts $host at $target: a recreate would use another directory. Fix it or follow the full guide"; fi
+	done
+
 	step "Planned changes"
 	say "  $ENV_FILE: VERSION=$VERSION_NOW  ->  VERSION=$RELEASE_TAG"
 	[ -n "$new_custom" ] && say "  $ENV_FILE: CUSTOM_PARAMETERS=$custom  ->  CUSTOM_PARAMETERS=$new_custom"
 	[ -n "$removes" ] && say "  $COMPOSE_FILE_PATH: remove --ws-port/--ws-external/--unsafe-ws-external (the new client does not accept them)"
+	local f
+	for f in "${fills[@]+"${fills[@]}"}"; do say "  $ENV_FILE: add $f (the folder the running node uses)"; done
 	say "  then: recreate $SERVICE with the release image (the node restarts once)"
 	say "  backups: $ENV_FILE$BACKUP_SUFFIX and $COMPOSE_FILE_PATH$BACKUP_SUFFIX"
 	confirm "Go ahead?"
@@ -239,6 +299,7 @@ upgrade() {
 	step "Changing the settings"
 	set_env_line VERSION "$RELEASE_TAG" "$ENV_FILE"
 	[ -n "$new_custom" ] && set_env_line CUSTOM_PARAMETERS "$new_custom" "$ENV_FILE"
+	for f in "${fills[@]+"${fills[@]}"}"; do set_env_line "${f%%=*}" "${f#*=}" "$ENV_FILE"; done
 	if [ -n "$removes" ]; then
 		local tmp
 		tmp=$(mktemp "$COMPOSE_FILE_PATH.XXXXXX")
@@ -247,8 +308,18 @@ upgrade() {
 		mv "$tmp" "$COMPOSE_FILE_PATH"
 	fi
 
+	step "Checking what a recreate would do"
+	local recheck
+	recheck=$(bash "$check" pre --docker "$CONTAINER" --compose-dir "$DIR" --env-file "$ENV_FILE" 2>&1 || true)
+	printf '%s\n' "$recheck" | grep -E 'recreate|does not set|every variable|Docker Compose|not found in' || true
+	if printf '%s\n' "$recheck" | grep -E '^FAIL' | grep -Eq 'recreate|does not set|Docker Compose|not found in'; then
+		cp -p "$ENV_FILE$BACKUP_SUFFIX" "$ENV_FILE"
+		cp -p "$COMPOSE_FILE_PATH$BACKUP_SUFFIX" "$COMPOSE_FILE_PATH"
+		die "a recreate would not keep this node's data, keys or settings (see the FAIL lines above). Your files are restored and the node was not touched"
+	fi
+
 	step "Recreating the node"
-	compose -p "$PROJECT" -f "$COMPOSE_FILE_PATH" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE" ||
+	compose_clean -p "$PROJECT" -f "$COMPOSE_FILE_PATH" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE" ||
 		die "recreating the node failed. Run '$0 rollback --dir $DIR' to go back"
 	wait_for_node
 
@@ -274,7 +345,13 @@ rollback() {
 	confirm "Go back?"
 	cp -p "$ENV_FILE$BACKUP_SUFFIX" "$ENV_FILE"
 	cp -p "$COMPOSE_FILE_PATH$BACKUP_SUFFIX" "$COMPOSE_FILE_PATH"
-	compose -p "$PROJECT" -f "$COMPOSE_FILE_PATH" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE"
+	# keep the volume sources the upgrade wrote: the same folders the running node mounts
+	local v host
+	for v in "$DATA_VAR:$DATA_HOST" "$SPEC_VAR:$SPEC_HOST"; do
+		host="${v#*:}"; v="${v%%:*}"
+		[ -n "$v" ] && [ -n "$host" ] && [ -z "$(env_value "$v" "$ENV_FILE")" ] && set_env_line "$v" "$host" "$ENV_FILE"
+	done
+	compose_clean -p "$PROJECT" -f "$COMPOSE_FILE_PATH" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE"
 	wait_for_node
 	step "Back on VERSION=$(env_value VERSION "$ENV_FILE")"
 }
