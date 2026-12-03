@@ -613,10 +613,15 @@ $files
 EOF
 	[ -n "$(printf '%s' "$blocks" | tr -d '[:space:]')" ] || { fail "service $service not found in its compose files"; return; }
 
-	local var val missing=""
+	local var val missing="" optional
 	for var in $(printf '%s\n' "$blocks" | grep -o '\${[A-Za-z_][A-Za-z0-9_]*}' | tr -d '${}' | sort -u); do
-		if ! val=$(env_file_value "$var" "$env"); then missing="$missing $var(not in the file)"
-		elif [ -z "$val" ] && ! printf ' %s ' "$OPTIONAL_COMPOSE_VARS" | grep -q " $var "; then missing="$missing $var(empty)"; fi
+		optional=""
+		printf ' %s ' "$OPTIONAL_COMPOSE_VARS" | grep -q " $var " && optional=1
+		if ! val=$(env_file_value "$var" "$env"); then
+			# an optional variable may be absent: compose renders it empty (our validators' .env has no CUSTOM_PARAMETERS)
+			if [ -n "$optional" ]; then info "$env has no $var line: a recreate passes it empty (unless the shell that runs compose sets $var)"
+			else missing="$missing $var(not in the file)"; fi
+		elif [ -z "$val" ] && [ -z "$optional" ]; then missing="$missing $var(empty)"; fi
 	done
 	if [ -n "$missing" ]; then
 		fail "$env does not set:$missing. A recreate would leave them empty, or take them from your shell, which sudo clears. Set them in $env before recreating"

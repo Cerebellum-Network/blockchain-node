@@ -1,7 +1,7 @@
 <!--
 MAINTAINER NOTES. Short version of session-key-update.md (guide #2) for operators who set up their node
 with Cere's earlier validator guide. The full guide stays the reference. Placeholders, as in the full
-guide: <SUPPORT_CHANNEL> (P4); P1 (81000) and P3 (the Apps link) are filled. The helper URL is pinned to commit 0966dd34,
+guide: <SUPPORT_CHANNEL> (P4); P1 (81000) and P3 (the Apps link) are filled. The helper URL is pinned to commit 6de07b2d,
 which added the helper; merge with a merge commit so it stays in dev history. The link to session-key-update.md resolves (#844 is merged).
 -->
 
@@ -24,22 +24,42 @@ Your other four keys stay exactly as they are.
   **81000** or higher. Before that, these steps do not work.
 - You can sign with your **stash** account (or with a proxy of it of type `Any` or `NonTransfer`).
 
+## Is this safe to run?
+
+The helper is open source, in Cere's public `blockchain-node` repository:
+[the helper at commit `6de07b2d`](https://github.com/Cerebellum-Network/blockchain-node/blob/6de07b2daf1ada72e84f51d5cf0bc0bdd101b0a8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh). To confirm your copy is exactly that one,
+`sha256sum cere-upgrade-helper.sh` must print `38d0a5b866aad0ddcd8e06ed0c0338e1b48b8883b1944fd2e31401b2947ce9be`.
+
+When it creates your new key, the helper generates the key and puts it into your node's keystore inside a short-lived
+container that has **no network and no log driver**. It uses your node's own image and binary, and the container sees
+your node's volumes and nothing more. The secret phrase is never shown, never logged, and never written to a file on
+your server. Your node keeps it in its keystore, as it does for every session key. Only the public key comes out. To
+show you the values to paste, the helper reads your stash's public keys from your node's own RPC on the local loopback
+address. It never sends a key, a seed or a secret phrase off the server.
+
+**Limits:** the phrase lives only in memory, which can be written to swap and which root on your server can read while
+the container runs. The checksum above is published in the same repository as the helper, so it shows that your copy is
+the published one. It cannot protect you if the repository itself were compromised. The helper runs with `sudo` and
+controls Docker, which is as powerful as root on your server.
+
 ## Step 1: create the key on your node
 
 On the server, in the folder you start your node from:
 
 ```sh
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/0966dd3431b06509c63a6b099147ee4dc078e720/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/6de07b2daf1ada72e84f51d5cf0bc0bdd101b0a8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
 sudo bash cere-upgrade-helper.sh insert-key --stash <your stash address>   # refuses before the runtime upgrade
 ```
+
+If you download it again, `sha256sum cere-upgrade-helper.sh` must print `38d0a5b866aad0ddcd8e06ed0c0338e1b48b8883b1944fd2e31401b2947ce9be`.
 
 The helper creates a new key, puts it into your node's keystore and checks that it is there. It then reads
 your stash's four current keys from the chain, checks that this node holds them, and prints **all five
 values to paste in Step 3**, plus the same keys as one value in case a form asks for that. If this node
 does not hold them, the address is not this node's stash (for example a controller): the helper says so
 and prints nothing to paste. These are public keys only. The secret part is never
-shown and is not stored anywhere else; you do not need it.
+shown, logged or stored anywhere except your node's keystore; you do not need it.
 
 If it prints `STOP:` because the runtime upgrade has not happened yet, wait for it. Any other `STOP:`:
 see the full guide, or contact us at `<SUPPORT_CHANNEL>`.

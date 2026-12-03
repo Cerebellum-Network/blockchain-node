@@ -2,7 +2,7 @@
 MAINTAINER NOTES. Short version of node-client-upgrade.md for operators who set up their node with Cere's
 earlier validator guide (nodes-installation-scripts). The full guide stays the reference; every case the
 helper refuses sends the reader there. Placeholders, as in the full guide: <R_DEADLINE> (P8),
-<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 0966dd34, which added the helper; merge with a merge commit so it stays in dev history.
+<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 6de07b2d, which added the helper; merge with a merge commit so it stays in dev history.
 -->
 
 # Upgrade your Cere Mainnet node to 8.7.0 (short version)
@@ -33,14 +33,66 @@ point. Upgrading now changes nothing on chain and keeps your keys and data.
   `sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`; the helper checks it for
   you and stops if the image is anything else).
 
+## Is this safe to run?
+
+The helper and the check it runs are open source, in Cere's public `blockchain-node` repository:
+[the helper at commit `6de07b2d`](https://github.com/Cerebellum-Network/blockchain-node/blob/6de07b2daf1ada72e84f51d5cf0bc0bdd101b0a8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `98350633`](https://github.com/Cerebellum-Network/blockchain-node/blob/98350633d419dc23945223645480200f74a3fa35/scripts/mainnet/upgrade-check.sh).
+You can read every line before you run them.
+
+To confirm that your download is exactly that helper:
+
+```sh
+sha256sum cere-upgrade-helper.sh   # must print 38d0a5b866aad0ddcd8e06ed0c0338e1b48b8883b1944fd2e31401b2947ce9be
+```
+
+The helper only runs a check script with the SHA-256 `17d65c09ee1e805d4ff8f3460cc1bb85c5755fdb8ba968849d269e64c34d3687`. It verifies that before using it.
+Overrides from your shell environment are ignored unless you pass `--dev`, which is meant for testing only.
+
+**What it sends.** It never sends a key, a seed, a secret phrase, a token or the contents of your `.env` off the
+server. It connects to Docker Hub (the node image `cerebellumnetwork/pos-node:8.7.0`, whose digest it checks before
+anything changes), to GitHub (the one pinned check script, verified by its SHA-256 before it runs), and to your node's
+own RPC on the local loopback address, with public keys only.
+
+**What it reads.** Your node container's settings (labels, mounts, command line), your compose files and your settings
+file (`.env` or `configs/.env.mainnet`). It reads `NODE_KEY` there only to check that it is set, and never prints it. It
+reads which key files exist in your keystore, by name, never their contents. It also reads your node's logs (status,
+version and name lines), the amount of memory and the number of CPU cores. It does not read your shell history, SSH
+keys, wallets or other files in your home directory.
+
+**What it writes.**
+- Your settings file: `VERSION`; `CUSTOM_PARAMETERS` with `--database` and telemetry; and the data and chain-spec
+  folder lines.
+- One backup, `…backup-before-upgrade`, readable only by its owner (mode 600).
+- A verified copy of the check script next to the helper.
+- Temporary files, removed when it exits.
+
+It does not edit your compose files or your node's data.
+
+**What it prints.** Public keys, folder paths, versions and check results. `NODE_KEY` and any `--node-key` value are
+masked in everything it prints.
+
+**Limits, so this note does not claim more than it should:**
+- The secret phrase of a new key lives only in memory (in that container's process and its `/dev/shm`). Memory can be
+  written to swap, and root on your server can read a running container's memory.
+- The checksum above is published in the same repository as the helper. It shows that your copy is the published one.
+  It cannot protect you if the repository itself were compromised.
+- The helper runs with `sudo` and controls Docker, which is as powerful as root on your server.
+- After the upgrade, your node itself reports to telemetry (see Step 4 for exactly what it sends).
+- On this setup your node's own command line carries its node key (`--node-key`). Other users on the same server can see
+  it there, as before. The helper does not change that, and never prints it.
+
 ## Step 1: get the helper
 
 On the server, go to the folder you start your node from and download the helper:
 
 ```sh
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/0966dd3431b06509c63a6b099147ee4dc078e720/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/6de07b2daf1ada72e84f51d5cf0bc0bdd101b0a8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
+
+Optional check that the file is the reviewed one: `sha256sum cere-upgrade-helper.sh` (on macOS
+`shasum -a 256 cere-upgrade-helper.sh`) must print `38d0a5b866aad0ddcd8e06ed0c0338e1b48b8883b1944fd2e31401b2947ce9be`. The helper in turn only
+runs a check script with the SHA-256 `17d65c09ee1e805d4ff8f3460cc1bb85c5755fdb8ba968849d269e64c34d3687`.
 
 If the download fails, check the server's internet access; if it still fails, contact us at
 `<SUPPORT_CHANNEL>`.
@@ -105,9 +157,13 @@ changes. The new client needs more memory than the old one, so add memory first 
   (the helper tells you if it does), it now also shows on [telemetry](https://telemetry.polkadot.io/):
   choose the chain **Cere Mainnet Beta** at the top and look for your node's name. It shows the client
   version (`8.7.0`) and whether the node is in sync.
-- What telemetry makes public: your node's name, client version, peer count, best and finalized block,
-  and a rough location derived from your server's IP address, which the telemetry server sees. It never
-  shows keys.
+- What telemetry makes public: your node's name; its client and version; its operating system and
+  architecture; its peer id (the node's network public key); its hardware (CPU model, memory, number of
+  cores, Linux kernel and distribution, and whether it runs in a virtual machine); the node's hardware
+  benchmark scores; its peer count and best and finalized block; and a rough location derived from your
+  server's IP address, which the telemetry server sees. It never sends secret keys.
+- To keep your node off telemetry, add `--no-telemetry` to its command. Cere then cannot see your node's
+  version or state during the upgrade, so we may need to ask you for them.
 - If the check reports `FAIL` because the node is still catching up, wait a few minutes and run the
   check command the helper printed again. If it still fails, see the full guide, section **"After the
   restart"**.
