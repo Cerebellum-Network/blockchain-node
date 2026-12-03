@@ -2,14 +2,20 @@
 MAINTAINER NOTES. Short version of node-client-upgrade.md for operators who set up their node with Cere's
 earlier validator guide (nodes-installation-scripts). The full guide stays the reference; every case the
 helper refuses sends the reader there. Placeholders, as in the full guide: <R_DEADLINE> (P8),
-<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit ab301467, which added the helper; merge with a merge commit so it stays in dev history.
+<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 8ba7fc89, which added the helper; merge with a merge commit so it stays in dev history.
 -->
 
 # Upgrade your Cere Mainnet node to 8.7.0 (short version)
 
-For: Cere Mainnet validators and node operators who installed their node with Cere's earlier guide
-(the `nodes-installation-scripts` folder). If you set up your node another way, use the
-[full guide](node-client-upgrade.md).
+For: Cere Mainnet validators and node operators who run their node with Docker Compose as Cere's
+instructions set it up:
+
+- Cere's 2024 validator instructions: a folder `~/cere-network` with a `.env` file and a container
+  `cere_validator_node`. Most validators have this.
+- Cere's earlier public guide: a folder `nodes-installation-scripts` with `configs/.env.mainnet`.
+
+The helper recognises which one you have from the files themselves. If you set up your node another
+way, use the [full guide](node-client-upgrade.md).
 
 Do it before: **<R_DEADLINE>**
 
@@ -29,8 +35,8 @@ point. Upgrading now changes nothing on chain and keeps your keys and data.
 On the server, go to the folder you start your node from and download the helper:
 
 ```sh
-cd ~/nodes-installation-scripts          # or wherever that folder is
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/ab301467a7746475f34047a67ea9e41aba77bd42/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
+cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8ba7fc89895b6ff89aaec1a5f90e9a31a79c2e51/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
 
 ## Step 2: let it look at your setup
@@ -39,11 +45,14 @@ curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/a
 sudo bash cere-upgrade-helper.sh detect
 ```
 
-It shows what it found: your node's container, its settings file (`configs/.env.mainnet`), where your
-data is, and which database you use. It changes nothing.
+It shows what it found: your node's container, which settings file it uses (`.env` or
+`configs/.env.mainnet`), where your data is, and which database you use. It changes nothing.
 
-If it prints `STOP:`, your setup is different from the earlier guide's. Use the
+If it prints `STOP:`, the helper does not recognise your setup. Use the
 [full guide](node-client-upgrade.md) instead.
+
+Running it with `sudo` is fine. The helper reads your node's folders from the running container itself,
+not from settings in your shell, and writes them into the settings file, so they cannot get lost.
 
 ## Step 3: upgrade
 
@@ -66,9 +75,12 @@ The helper:
 2. shows exactly what it will change and asks you to confirm;
 3. downloads the 8.7.0 image (it changes nothing until that succeeds);
 4. saves copies of your settings files;
-5. sets the new version and the database setting the new client needs;
-6. restarts your node on 8.7.0;
-7. waits for it to start and checks it.
+5. sets the new version and the database setting the new client needs, and records your node's data
+   and chain-spec folders in the settings file if they are not there yet;
+6. checks that restarting would keep the same data folder, the same keys and every setting. **If not, it
+   puts your files back and stops without touching the node**;
+7. restarts your node on 8.7.0;
+8. waits for it to start and checks it.
 
 The first start can take several minutes while the node opens its database. **Do not stop it.**
 
