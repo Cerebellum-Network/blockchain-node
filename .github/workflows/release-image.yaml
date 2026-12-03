@@ -1,0 +1,327 @@
+name: Release image (amd64)
+
+# Builds the release `cere` binary for linux/amd64 from a release tag, packages it with Dockerfile.prebuilt,
+# pushes the image by digest, and only then tags it. Manual dispatch only, and only from a release tag: it never runs
+# on push, PR or release events. A tag-only dispatch runs the workflow file as it is at that tag.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Release tag to build, e.g. v8.7.0; [workspace.package] version must equal it without the v"
+        required: true
+        type: string
+      image_repo:
+        description: "Image repository to push to"
+        required: true
+        default: "cerebellumnetwork/pos-node"
+        type: string
+      allow_retag:
+        description: "Allow moving a tag that already points at a different digest"
+        required: true
+        default: false
+        type: boolean
+      also_latest:
+        description: "Also point `latest` at this release"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-image-${{ inputs.ref }}
+  cancel-in-progress: false
+
+env:
+  BUILD_IMAGE: phusion/baseimage:jammy-1.0.1
+  PROTOC_VERSION: "3.15.8"
+  ARTIFACT_NAME: release-amd64
+
+jobs:
+  verify-ref:
+    name: "J0 verify ref"
+    runs-on: ubuntu-latest
+    outputs:
+      sha: ${{ steps.ref.outputs.sha }}
+      sha11: ${{ steps.ref.outputs.sha11 }}
+      version: ${{ steps.ref.outputs.version }}
+      version_string: ${{ steps.ref.outputs.version_string }}
+      actor: ${{ steps.ref.outputs.actor }}
+    steps:
+      - name: Runner
+        run: echo "RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT} runner=${RUNNER_NAME} arch=$(uname -m)"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.ref }}
+          fetch-depth: 1
+      - name: Dispatched from the release tag, and the workspace version equals it
+        id: ref
+        env:
+          REF: ${{ inputs.ref }}
+        run: |
+          set -euo pipefail
+          case "${GITHUB_REF}" in
+            refs/tags/v*) ;;
+            *) echo "::error::dispatch from a release tag (refs/tags/v*), not ${GITHUB_REF}"; exit 1 ;;
+          esac
+          if [ "${GITHUB_REF}" != "refs/tags/${REF}" ]; then
+            echo "::error::input ref ${REF} is not the tag this run was dispatched from (${GITHUB_REF})"
+            exit 1
+          fi
+          version=$(awk '/^\[workspace.package\]/ {s=1; next} /^\[/ {s=0}
+            s && /^version *=/ {gsub(/[" ]/, "", $0); split($0, a, "="); print a[2]; exit}' Cargo.toml)
+          expected="${REF#v}"
+          echo "workspace version: ${version}; ref: ${REF}"
+          if [ -z "${version}" ] || [ "${version}" != "${expected}" ]; then
+            echo "::error::[workspace.package] version ${version} does not equal ${REF} without the v"
+            exit 1
+          fi
+          sha=$(git rev-parse HEAD)
+          sha11="${sha:0:11}"
+          {
+            echo "sha=${sha}"
+            echo "sha11=${sha11}"
+            echo "version=${version}"
+            echo "version_string=cere ${version}-${sha11}"
+            echo "actor=${GITHUB_ACTOR}"
+          } >> "$GITHUB_OUTPUT"
+
+  build-amd64:
+    name: "J1 build amd64"
+    needs: verify-ref
+    runs-on: cere-network-large-disk
+    container:
+      image: phusion/baseimage:jammy-1.0.1
+    # Steps in a container job run under `sh` unless told otherwise; every step here uses bash (pipefail).
+    defaults:
+      run:
+        shell: bash
+    env:
+      SUBSTRATE_CLI_GIT_COMMIT_HASH: ${{ needs.verify-ref.outputs.sha11 }}
+      EXPECTED_VERSION: ${{ needs.verify-ref.outputs.version_string }}
+      # GH_READ_TOKEN reaches git (private cargo git dependencies) through its environment form only, in this job
+      # only, so nothing persists on the self-hosted runner.
+      GIT_CONFIG_COUNT: "1"
+      GIT_CONFIG_KEY_0: url.https://${{ secrets.GH_READ_TOKEN }}:x-oauth-basic@github.com/.insteadOf
+      GIT_CONFIG_VALUE_0: https://github.com/
+    steps:
+      - name: Runner
+        run: echo "RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT} runner=${RUNNER_NAME} arch=$(uname -m)"
+      - name: Build dependencies (as in ./Dockerfile)
+        run: |
+          set -euo pipefail
+          apt-get -qq update
+          apt-get -qq install -y clang cmake curl file git libclang-dev libpq-dev libssl-dev llvm pkg-config unzip wget
+          protoc_url="https://github.com/protocolbuffers/protobuf/releases/download/v${PROTOC_VERSION}"
+          curl -sLo /tmp/protoc.zip "${protoc_url}/protoc-${PROTOC_VERSION}-linux-x86_64.zip"
+          unzip -q /tmp/protoc.zip -d /usr/local/protoc
+          ln -sf /usr/local/protoc/bin/protoc /usr/local/bin/protoc
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify-ref.outputs.sha }}
+          submodules: recursive
+      - name: Mark the checkout safe for git
+        run: git config --global --add safe.directory "$GITHUB_WORKSPACE"
+      - name: Rust toolchain
+        run: |
+          set -euo pipefail
+          curl -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+      - name: Fail fast without a usable rustup
+        run: |
+          set -euo pipefail
+          test -d "${RUSTUP_HOME:-$HOME/.rustup}" || { echo "::error::no rustup home at ${RUSTUP_HOME:-$HOME/.rustup}"; exit 1; }
+          rustup show active-toolchain || rustup toolchain install
+          rustup target add wasm32-unknown-unknown
+          rustup component add rust-src
+      - name: Cache the cargo registry (never ~/.cargo/git)
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+          key: cargo-registry-${{ hashFiles('Cargo.lock') }}
+      - name: The committed lockfile already holds the merkleized-metadata update
+        run: |
+          set -euo pipefail
+          cp Cargo.lock /tmp/Cargo.lock.committed
+          cargo update -p merkleized-metadata
+          if ! cmp -s Cargo.lock /tmp/Cargo.lock.committed; then
+            diff /tmp/Cargo.lock.committed Cargo.lock || true
+            echo "::error::cargo update -p merkleized-metadata changes the committed Cargo.lock"
+            exit 1
+          fi
+      - name: Build
+        run: cargo build --release --locked --features on-chain-release-build
+      - name: Strip, hash and check the binary
+        run: |
+          set -euo pipefail
+          strip target/release/cere
+          out=release-amd64
+          mkdir -p "$out/wbuild"
+          cp target/release/cere "$out/cere"
+          cp -r target/release/wbuild/cere-runtime "$out/wbuild/cere-runtime"
+          cp -r target/release/wbuild/cere-dev-runtime "$out/wbuild/cere-dev-runtime"
+          actual=$("$out/cere" --version)
+          echo "cere --version: ${actual}"
+          if [ "${actual}" != "${EXPECTED_VERSION}" ]; then
+            echo "::error::cere --version is '${actual}', expected '${EXPECTED_VERSION}'"
+            exit 1
+          fi
+          file "$out/cere" | tee /dev/stderr | grep -q 'x86-64' || { echo "::error::cere is not an x86-64 binary"; exit 1; }
+          (cd "$out" && find . -type f \( -name cere -o -name '*.wasm' \) -print0 | sort -z | xargs -0 sha256sum) > "$out/SHA256SUMS"
+          cat "$out/SHA256SUMS"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: release-amd64
+          if-no-files-found: error
+
+  package-amd64:
+    name: "J2 package amd64"
+    needs: [verify-ref, build-amd64]
+    runs-on: ubuntu-latest
+    outputs:
+      digest: ${{ steps.push.outputs.digest }}
+    env:
+      EXPECTED_VERSION: ${{ needs.verify-ref.outputs.version_string }}
+      IMAGE_REPO: ${{ inputs.image_repo }}
+      LOCAL_IMAGE: local/pos-node:${{ needs.verify-ref.outputs.sha11 }}
+    steps:
+      - name: Runner
+        run: echo "RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT} runner=${RUNNER_NAME} arch=$(uname -m)"
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.verify-ref.outputs.sha }}
+          sparse-checkout: Dockerfile.prebuilt
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: ${{ env.ARTIFACT_NAME }}
+          path: context
+      - name: Restore the executable bit
+        run: chmod +x context/cere
+      - uses: docker/setup-buildx-action@v3
+      - name: Build the image locally
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/amd64 --load \
+            --file Dockerfile.prebuilt \
+            --build-arg COMMIT=${{ needs.verify-ref.outputs.sha }} \
+            --build-arg VERSION=${{ needs.verify-ref.outputs.version }} \
+            --tag "$LOCAL_IMAGE" context
+      - name: The image reports the release version
+        run: |
+          set -euo pipefail
+          actual=$(docker run --rm "$LOCAL_IMAGE" /usr/local/bin/cere --version)
+          echo "image cere --version: ${actual}"
+          [ "${actual}" = "${EXPECTED_VERSION}" ] || { echo "::error::image reports '${actual}', expected '${EXPECTED_VERSION}'"; exit 1; }
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      - name: Push by digest, untagged
+        id: push
+        run: |
+          set -euo pipefail
+          docker buildx build --platform linux/amd64 \
+            --file Dockerfile.prebuilt \
+            --build-arg COMMIT=${{ needs.verify-ref.outputs.sha }} \
+            --build-arg VERSION=${{ needs.verify-ref.outputs.version }} \
+            --provenance=false \
+            --output "type=image,name=${IMAGE_REPO},push-by-digest=true,name-canonical=true,push=true" \
+            --metadata-file /tmp/push.json context
+          digest=$(jq -r '."containerimage.digest"' /tmp/push.json)
+          if [ -z "$digest" ] || [ "$digest" = null ]; then
+            echo "::error::no digest from the push"
+            exit 1
+          fi
+          echo "digest=${digest}" >> "$GITHUB_OUTPUT"
+          echo "pushed ${IMAGE_REPO}@${digest}"
+      - name: The pushed digest reports the release version
+        run: |
+          set -euo pipefail
+          ref="${IMAGE_REPO}@${{ steps.push.outputs.digest }}"
+          docker pull "$ref"
+          actual=$(docker run --rm "$ref" /usr/local/bin/cere --version)
+          [ "${actual}" = "${EXPECTED_VERSION}" ] || { echo "::error::${ref} reports '${actual}'"; exit 1; }
+
+  tag:
+    name: "J3 tag"
+    needs: [verify-ref, package-amd64]
+    runs-on: ubuntu-latest
+    env:
+      IMAGE_REPO: ${{ inputs.image_repo }}
+      DIGEST: ${{ needs.package-amd64.outputs.digest }}
+      VERSION: ${{ needs.verify-ref.outputs.version }}
+      ALLOW_RETAG: ${{ inputs.allow_retag }}
+      ALSO_LATEST: ${{ inputs.also_latest }}
+    steps:
+      - name: Runner
+        run: echo "RUNNER_ENVIRONMENT=${RUNNER_ENVIRONMENT} runner=${RUNNER_NAME} arch=$(uname -m)"
+      - uses: docker/setup-buildx-action@v3
+      - uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+      # Tags are added by re-pushing the manifest pulled by digest, which keeps its digest unchanged.
+      - name: Refuse to move an existing tag
+        id: tags
+        run: |
+          set -euo pipefail
+          tags=("${VERSION}")
+          if [ "${ALSO_LATEST}" = "true" ]; then tags+=("latest"); fi
+          for t in "${tags[@]}"; do
+            current=$(docker buildx imagetools inspect "${IMAGE_REPO}:${t}" --format '{{json .Manifest.Digest}}' 2>/dev/null \
+              | tr -d '"' || true)
+            echo "${IMAGE_REPO}:${t} currently: ${current:-<none>}"
+            if [ -n "${current}" ] && [ "${current}" != "${DIGEST}" ] && [ "${ALLOW_RETAG}" != "true" ]; then
+              echo "::error::${IMAGE_REPO}:${t} already points at ${current}, not ${DIGEST}; rerun with allow_retag to move it"
+              exit 1
+            fi
+          done
+          echo "list=${tags[*]}" >> "$GITHUB_OUTPUT"
+      - name: Tag the pushed digest
+        run: |
+          set -euo pipefail
+          docker pull "${IMAGE_REPO}@${DIGEST}"
+          for t in ${{ steps.tags.outputs.list }}; do
+            docker tag "${IMAGE_REPO}@${DIGEST}" "${IMAGE_REPO}:${t}"
+            docker push "${IMAGE_REPO}:${t}"
+          done
+      - name: Every tag resolves to the pushed digest
+        run: |
+          set -euo pipefail
+          for t in ${{ steps.tags.outputs.list }}; do
+            got=$(docker buildx imagetools inspect "${IMAGE_REPO}:${t}" --format '{{json .Manifest.Digest}}' | tr -d '"')
+            echo "${IMAGE_REPO}:${t} -> ${got}"
+            [ "${got}" = "${DIGEST}" ] || { echo "::error::${IMAGE_REPO}:${t} resolves to ${got}, not ${DIGEST}"; exit 1; }
+          done
+
+  record:
+    name: "J4 release record"
+    needs: [verify-ref, package-amd64, tag]
+    runs-on: ubuntu-latest
+    steps:
+      - name: Write release-record.json
+        env:
+          REF: ${{ inputs.ref }}
+          SHA: ${{ needs.verify-ref.outputs.sha }}
+          VERSION_STRING: ${{ needs.verify-ref.outputs.version_string }}
+          ACTOR: ${{ needs.verify-ref.outputs.actor }}
+          IMAGE_REPO: ${{ inputs.image_repo }}
+          DIGEST: ${{ needs.package-amd64.outputs.digest }}
+        run: |
+          set -euo pipefail
+          jq -n \
+            --arg ref "$REF" --arg sha "$SHA" --arg version "$VERSION_STRING" --arg actor "$ACTOR" \
+            --arg digest "${IMAGE_REPO}@${DIGEST}" \
+            '{ref: $ref, sha: $sha, version: $version, actor: $actor, R_IMAGE_DIGEST: $digest}' > release-record.json
+          cat release-record.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: release-record
+          path: release-record.json
+          if-no-files-found: error
