@@ -16,7 +16,7 @@ readonly RELEASE_TAG="${RELEASE_TAG:-8.7.0}"
 # the digest the release tag must resolve to: the helper stops if the pulled image is anything else
 readonly RELEASE_DIGEST="${RELEASE_DIGEST:-sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724}"
 readonly EXPECT_VERSION="${EXPECT_VERSION:-8.7.0-72052060ed2}"
-readonly CHECK_SCRIPT_URL="${CHECK_SCRIPT_URL:-https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/0b173e1065164ad6239594e8d085c47ce9f51209/scripts/mainnet/upgrade-check.sh}"
+readonly CHECK_SCRIPT_URL="${CHECK_SCRIPT_URL:-https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/51b41232621f67a3bd6145ff61dadc26ae720f8d/scripts/mainnet/upgrade-check.sh}"
 readonly EARLIER_GUIDE_ENV_FILE="configs/.env.mainnet"
 readonly DEFAULT_ENV_FILE=".env"
 readonly DATA_DIR_IN_CONTAINER="/data"
