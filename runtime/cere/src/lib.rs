@@ -175,7 +175,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80060,
+	spec_version: 80061,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -775,9 +775,9 @@ parameter_types! {
 	/// ... and all of the validators as electable targets. Whilst this is the case, we cannot and
 	/// shall not increase the size of the validator intentions.
 	pub const MaxElectableTargets: u16 = u16::MAX;
-	/// Setup election pallet to support maximum winners upto 1200. This will mean Staking Pallet
-	/// cannot have active validators higher than this count.
-	pub const MaxActiveValidators: u32 = 1200;
+	/// Setup election pallet to support maximum winners upto 1000, the same as staking's
+	/// `MaxValidatorSet`, so an election never outputs more winners than staking can hold.
+	pub const MaxActiveValidators: u32 = 1000;
 	/// We take the top 22500 nominators as electing voters and all of the validators as electable
 	/// targets. Whilst this is the case, we cannot and shall not increase the size of the
 	/// validator intentions.
@@ -2729,6 +2729,31 @@ mod tests {
 		}
 
 		is_submit_signed_transaction::<Runtime>();
+	}
+
+	#[test]
+	fn election_winners_fit_the_staking_validator_set() {
+		let max_validators: u32 = polkadot_sdk::pallet_staking::MaxWinnersOf::<Runtime>::get();
+		let max_winners_per_page: u32 = polkadot_sdk::pallet_staking::MaxWinnersPerPageOf::<
+			<Runtime as polkadot_sdk::pallet_staking::Config>::ElectionProvider,
+		>::get();
+		assert!(
+			max_validators >= max_winners_per_page,
+			"{max_validators} < {max_winners_per_page}"
+		);
+	}
+
+	#[cfg(feature = "try-runtime")]
+	#[test]
+	fn staking_try_state_passes_on_a_fresh_era() {
+		use polkadot_sdk::frame_support::traits::{TryState, TryStateSelect};
+		polkadot_sdk::sp_io::TestExternalities::new_empty().execute_with(|| {
+			polkadot_sdk::pallet_staking::ActiveEra::<Runtime>::put(
+				polkadot_sdk::pallet_staking::ActiveEraInfo { index: 0, start: None },
+			);
+			<Staking as TryState<BlockNumber>>::try_state(0, TryStateSelect::All)
+				.expect("staking try_state");
+		});
 	}
 
 	#[test]
