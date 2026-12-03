@@ -148,9 +148,10 @@ systemd), you switch to the Docker image in this upgrade; see "Switching from th
 below. The image is for linux/amd64 (x86_64) hosts. An arm64 image is not published yet; if your node runs
 on arm64, contact us at `<SUPPORT_CHANNEL>` before upgrading.
 
-**Use the image by its digest, not by a tag.** Several published `v8.*` images are not suitable:
+**Use exactly `cerebellumnetwork/pos-node:8.7.0`.** Several published `v8.*` images are not suitable:
 `v8.1.0-rc1` lacks some of the required host functions, and `v8.5.0` / `v8.6.0` report version
-`8.0.1`. "Any v8 image" is not enough. Only the digest above is the release.
+`8.0.1`. "Any v8 image" is not enough. The pre- and post-flight checks confirm, by the digest above,
+that the image you run is the release.
 
 ## The three rules
 
