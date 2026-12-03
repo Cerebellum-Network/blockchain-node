@@ -105,9 +105,13 @@ changes. The new client needs more memory than the old one, so add memory first 
   (the helper tells you if it does), it now also shows on [telemetry](https://telemetry.polkadot.io/):
   choose the chain **Cere Mainnet Beta** at the top and look for your node's name. It shows the client
   version (`8.7.0`) and whether the node is in sync.
-- What telemetry makes public: your node's name, client version, peer count, best and finalized block,
-  and a rough location derived from your server's IP address, which the telemetry server sees. It never
-  shows keys.
+- What telemetry makes public: your node's name; its client and version; its operating system and
+  architecture; its peer id (the node's network public key); its hardware (CPU model, memory, number of
+  cores, Linux kernel and distribution, and whether it runs in a virtual machine); the node's hardware
+  benchmark scores; its peer count and best and finalized block; and a rough location derived from your
+  server's IP address, which the telemetry server sees. It never sends secret keys.
+- To keep your node off telemetry, add `--no-telemetry` to its command. Cere then cannot see your node's
+  version or state during the upgrade, so we may need to ask you for them.
 - If the check reports `FAIL` because the node is still catching up, wait a few minutes and run the
   check command the helper printed again. If it still fails, see the full guide, section **"After the
   restart"**.

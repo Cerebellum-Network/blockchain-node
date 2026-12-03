@@ -86,7 +86,7 @@ validator keeps producing blocks and voting on finality with its other four keys
 changed. This step replaces the placeholder with a real key that your node holds.
 
 Before you start, check that the chain runs the new runtime: `specVersion` in Polkadot.js Apps (top
-left) must be **81000** <!-- P1 -->. Before that, this procedure does not work.
+left) must be **81000 or higher** <!-- P1 -->. Before that, this procedure does not work.
 
 ## The rules
 
@@ -109,7 +109,7 @@ left) must be **81000** <!-- P1 -->. Before that, this procedure does not work.
 <!-- Rows map to maintainer notes: P1, P2, P3. -->
 | Item              | Value                                         |
 |-------------------|-----------------------------------------------|
-| Runtime version   | `81000`                            |
+| Runtime version   | `81000` or higher                  |
 | Docker image      | `cerebellumnetwork/pos-node:8.7.0` (digest `sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`, an optional extra check) |
 | Polkadot.js Apps  | `https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws`                                  |
 | Signing account   | your **stash**, or a proxy of it of type `Any` or `NonTransfer` |

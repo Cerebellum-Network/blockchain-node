@@ -122,6 +122,14 @@ volume_var() {
 	printf '%s' "$last" | sed -n 's|^\${\([A-Za-z_][A-Za-z0-9_]*\)}$|\1|p'
 }
 
+container_path_on_host() {
+	# a path inside the container -> the host path behind it, through the mount with the longest matching
+	# destination (any mount, not only /data); empty if no mount covers it
+	printf '%s\n' "$(docker inspect --format '{{range .Mounts}}{{.Destination}}|{{.Source}}{{"\n"}}{{end}}' "$CONTAINER" 2>/dev/null)" |
+		awk -F'|' -v p="$1" 'NF == 2 && (p == $1 || index(p, $1 "/") == 1) && length($1) > best { best = length($1); host = $2 substr(p, length($1) + 1) }
+			END { if (best) print host }'
+}
+
 mount_source() { docker inspect --format "{{range .Mounts}}{{if eq .Destination \"$1\"}}{{.Source}}{{end}}{{end}}" "$CONTAINER"; }
 
 compose_clean() {
@@ -518,7 +526,7 @@ node_holds_keys() {
 	done
 	[ -n "$all" ] && { printf '%s' "$all"; return; }
 	# the RPC can refuse author_* (safe methods only): look for the key files instead
-	if [ -n "$KEYSTORE_ARG" ]; then keystore="$DATA_HOST${KEYSTORE_ARG#"$DATA_DIR_IN_CONTAINER"}"; else keystore="$CHAIN_DIR/keystore"; fi
+	if [ -n "$KEYSTORE_ARG" ]; then keystore=$(container_path_on_host "$KEYSTORE_ARG"); else keystore="$CHAIN_DIR/keystore"; fi
 	[ -d "$keystore" ] || return 0
 	i=0
 	for t in 6772616e 62616265 696d6f6e 61756469; do
@@ -603,7 +611,8 @@ insert_key() {
 	rm -f "$SECRET_FILE"
 
 	if [ -n "$KEYSTORE_ARG" ]; then
-		keystore_host=$(docker inspect --format "{{range .Mounts}}{{if eq .Destination \"$DATA_DIR_IN_CONTAINER\"}}{{.Source}}{{end}}{{end}}" "$CONTAINER")${KEYSTORE_ARG#"$DATA_DIR_IN_CONTAINER"}
+		keystore_host=$(container_path_on_host "$KEYSTORE_ARG")
+		[ -n "$keystore_host" ] || die "the keystore $KEYSTORE_ARG is on no volume of $CONTAINER, so the helper cannot check the key file: check it with the full guide"
 	else
 		keystore_host="$CHAIN_DIR/keystore"
 	fi
