@@ -14,7 +14,7 @@ set -euo pipefail
 readonly IMAGE_REPO="cerebellumnetwork/pos-node"
 readonly RELEASE_TAG="${RELEASE_TAG:-8.7.0@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724}"
 readonly EXPECT_VERSION="${EXPECT_VERSION:-8.7.0-72052060ed2}"
-readonly CHECK_SCRIPT_URL="${CHECK_SCRIPT_URL:-https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/868b7c644064ecaddd2395f332dc1609309083a4/scripts/mainnet/upgrade-check.sh}"
+readonly CHECK_SCRIPT_URL="${CHECK_SCRIPT_URL:-https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/a7d65b9c3b327e884c77e1fb3b703efd9ddd0fc4/scripts/mainnet/upgrade-check.sh}"
 readonly EARLIER_GUIDE_ENV_FILE="configs/.env.mainnet"
 readonly DEFAULT_ENV_FILE=".env"
 readonly DATA_DIR_IN_CONTAINER="/data"
@@ -33,9 +33,14 @@ readonly STATUS_LOG_TEXT="peers), best: #"
 readonly DDC_KEY_TYPE="cer!"
 readonly DDC_KEY_TYPE_HEX="63657221"
 readonly NODE_UID=1000
-readonly REMOVED_FLAGS_PATTERN=' --ws-port[ =][0-9]+| --unsafe-ws-external| --ws-external'
+# flags only clients up to 4.x accept: such a node is not one the helper upgrades
+readonly OLD_CLIENT_FLAGS_PATTERN=' --ws-port[ =]| --unsafe-ws-external| --ws-external'
+# the one pre-flight FAIL expected before the upgrade: the running command has no --database yet
+readonly EXPECTED_PRE_FAIL="no --database flag today"
 
 say()  { printf '%s\n' "$*"; }
+# never print a node key: --node-key and its value can sit in CUSTOM_PARAMETERS
+redact() { sed -E 's/(--node-key[= ])[^ ]+/\1<redacted>/g; s/(--password[= ])[^ ]+/\1<redacted>/g'; }
 step() { printf '\n==> %s\n' "$*"; }
 die()  { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 
@@ -90,7 +95,10 @@ service_block() {
 
 volume_var() {
 	# TARGET -> the variable a "- ${VAR}:TARGET" volume line of the service uses, if any
-	printf '%s\n' "$BLOCK" | sed -n "s|^[[:space:]]*-[[:space:]]*['\"]*\\\${\([A-Za-z_][A-Za-z0-9_]*\)}:$1\(:[a-z]*\)\{0,1\}['\"]*[[:space:]]*\$|\1|p" | head -1
+	# the last file that mounts something there wins; a literal path there means no variable
+	local last
+	last=$(printf '%s\n' "$BLOCK" | sed -n "s|^[[:space:]]*-[[:space:]]*['\"]*\([^'\"]*\):$1\(:[a-z]*\)\{0,1\}['\"]*[[:space:]]*\$|\1|p" | tail -1)
+	printf '%s' "$last" | sed -n 's|^\${\([A-Za-z_][A-Za-z0-9_]*\)}$|\1|p'
 }
 
 mount_source() { docker inspect --format "{{range .Mounts}}{{if eq .Destination \"$1\"}}{{.Source}}{{end}}{{end}}" "$CONTAINER"; }
@@ -120,17 +128,26 @@ detect() {
 
 	SERVICE=$(label "$CONTAINER" "$LABEL_SERVICE")
 	PROJECT=$(label "$CONTAINER" "$LABEL_PROJECT")
-	COMPOSE_FILE_PATH=$(label "$CONTAINER" "$LABEL_CONFIG_FILES" | cut -d, -f1)
-	case "$COMPOSE_FILE_PATH" in
-		/*|"") ;;
-		*) COMPOSE_FILE_PATH="$(label "$CONTAINER" "$LABEL_WORKDIR")/$COMPOSE_FILE_PATH" ;;
-	esac
-	[ -n "$SERVICE" ] && [ -f "$COMPOSE_FILE_PATH" ] || die "$CONTAINER was not started with Docker Compose from a file the helper can read: follow the full guide"
+	# every compose file the container was created from (an override too), in order
+	COMPOSE_FILES=() COMPOSE_ARGS=()
+	local f wd
+	wd=$(label "$CONTAINER" "$LABEL_WORKDIR")
+	while IFS= read -r f; do
+		[ -n "$f" ] || continue
+		case "$f" in /*) ;; *) f="$wd/$f" ;; esac
+		[ -f "$f" ] || die "$CONTAINER was created from $f, which is not on this host: follow the full guide"
+		COMPOSE_FILES+=("$f"); COMPOSE_ARGS+=(-f "$f")
+	done <<EOF
+$(label "$CONTAINER" "$LABEL_CONFIG_FILES" | tr ',' '\n')
+EOF
+	[ -n "$SERVICE" ] && [ "${#COMPOSE_FILES[@]}" -gt 0 ] || die "$CONTAINER was not started with Docker Compose from a file the helper can read: follow the full guide"
+	COMPOSE_FILE_PATH="${COMPOSE_FILES[0]}"
 
 	# The env file is the one that sets every variable the service uses, apart from the volume
 	# sources the helper reads from the running container. Decided by content, not by file name.
-	BLOCK=$(service_block "$COMPOSE_FILE_PATH" "$SERVICE")
-	[ -n "$BLOCK" ] || die "service $SERVICE not found in $COMPOSE_FILE_PATH: follow the full guide"
+	BLOCK=""
+	for f in "${COMPOSE_FILES[@]}"; do BLOCK="$BLOCK$(service_block "$f" "$SERVICE")"$'\n'; done
+	[ -n "$(printf '%s' "$BLOCK" | tr -d '[:space:]')" ] || die "service $SERVICE not found in its compose files: follow the full guide"
 	SERVICE_VARS=$(printf '%s\n' "$BLOCK" | grep -o '\${[A-Za-z_][A-Za-z0-9_]*}' | tr -d '${}' | sort -u)
 	DATA_VAR=$(volume_var "$DATA_DIR_IN_CONTAINER")
 	SPEC_VAR=$(volume_var "$SPEC_DIR_IN_CONTAINER")
@@ -154,7 +171,8 @@ detect() {
 	else LAYOUT="env"; fi
 	ENV_ARGS=(--env-file "$ENV_FILE")
 	grep -q '^VERSION=' "$ENV_FILE" || die "$ENV_FILE has no VERSION= line: follow the full guide"
-	grep -q '\${VERSION}' "$COMPOSE_FILE_PATH" || die "$COMPOSE_FILE_PATH does not take the image from \${VERSION}: follow the full guide"
+	printf '%s' "$BLOCK" | grep -q '\${VERSION}' || die "the compose files do not take the image from \${VERSION}: follow the full guide"
+	printf '%s' "$BLOCK" | grep -Eq -- "$OLD_CLIENT_FLAGS_PATTERN" && die "the node's compose command has --ws-* flags, so it runs client 4.x or older. Moving such a database straight to 8.7.0 has not been tested: contact us before upgrading"
 
 	COMMAND=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER")
 	DATA_HOST=$(mount_source "$DATA_DIR_IN_CONTAINER")
@@ -181,7 +199,7 @@ detect() {
 	KEYSTORE_ARG=$(flag_value --keystore-path "$COMMAND")
 	VERSION_NOW=$(env_value VERSION "$ENV_FILE")
 	CUSTOM_IN_COMPOSE=""
-	grep -q '\${CUSTOM_PARAMETERS}' "$COMPOSE_FILE_PATH" && CUSTOM_IN_COMPOSE=1
+	printf '%s' "$BLOCK" | grep -q '\${CUSTOM_PARAMETERS}' && CUSTOM_IN_COMPOSE=1
 	VALIDATOR=""
 	printf '%s' "$COMMAND" | tr ' ' '\n' | grep -qx -- '--validator' && VALIDATOR=1
 }
@@ -189,7 +207,7 @@ detect() {
 show() {
 	say "layout:        $LAYOUT"
 	say "container:     $CONTAINER (service $SERVICE)"
-	say "compose file:  $COMPOSE_FILE_PATH"
+	say "compose files: ${COMPOSE_FILES[*]}"
 	say "env file:      $ENV_FILE (VERSION=$VERSION_NOW)"
 	say "data:          $DATA_HOST -> $DATA_DIR_IN_CONTAINER"
 	say "database:      $DATABASE${DATABASE_FLAG:+ (flag --database $DATABASE_FLAG)}"
@@ -249,12 +267,14 @@ Run '$0 rollback --dir $DIR' to go back"
 upgrade() {
 	detect
 	show
-	local check pre_out min_block peer_id custom="" new_custom="" removes=""
+	local check pre_out min_block peer_id custom="" new_custom="" other_fails
 	check=$(check_script)
 
 	step "Checking the node before the upgrade"
-	pre_out=$(bash "$check" pre --docker "$CONTAINER" --image "$IMAGE_REPO@${RELEASE_TAG#*@}" 2>&1 || true)
-	printf '%s\n' "$pre_out" | grep -v 'no --database flag today' || true
+	pre_out=$(bash "$check" pre --docker "$CONTAINER" 2>&1 || true)
+	printf '%s\n' "$pre_out" | grep -v "$EXPECTED_PRE_FAIL" || true
+	other_fails=$(printf '%s\n' "$pre_out" | grep '^FAIL' | grep -vc "$EXPECTED_PRE_FAIL" || true)
+	[ "${other_fails:-0}" -eq 0 ] || die "the check above found $other_fails problem(s) marked FAIL. Fix them first (see the full guide); nothing was changed"
 	min_block=$(printf '%s\n' "$pre_out" | sed -n 's/.*--min-block \([0-9]*\).*/\1/p' | tail -1)
 	peer_id=$(printf '%s\n' "$pre_out" | sed -n 's/.*--peer-id \(12D3[^ ]*\).*/\1/p' | tail -1)
 	[ -n "$min_block" ] || die "could not read the node's best block before the upgrade"
@@ -266,7 +286,6 @@ upgrade() {
 	elif [ "$(printf '%s' "$DATABASE_FLAG" | tr 'A-Z' 'a-z')" != "$DATABASE" ] && [ "$DATABASE_FLAG" != "auto" ]; then
 		die "the node's --database $DATABASE_FLAG does not match the $DATABASE database on disk: follow the full guide"
 	fi
-	grep -Eq -- "$REMOVED_FLAGS_PATTERN" "$COMPOSE_FILE_PATH" && removes=1
 
 	# volume sources the compose file takes from variables: from the running container, never the shell
 	local fills=() var v host target now
@@ -281,45 +300,38 @@ upgrade() {
 
 	step "Planned changes"
 	say "  $ENV_FILE: VERSION=$VERSION_NOW  ->  VERSION=$RELEASE_TAG"
-	[ -n "$new_custom" ] && say "  $ENV_FILE: CUSTOM_PARAMETERS=$custom  ->  CUSTOM_PARAMETERS=$new_custom"
-	[ -n "$removes" ] && say "  $COMPOSE_FILE_PATH: remove --ws-port/--ws-external/--unsafe-ws-external (the new client does not accept them)"
+	[ -n "$new_custom" ] && say "  $ENV_FILE: CUSTOM_PARAMETERS=$custom  ->  CUSTOM_PARAMETERS=$new_custom" | redact
 	local f
 	for f in "${fills[@]+"${fills[@]}"}"; do say "  $ENV_FILE: add $f (the folder the running node uses)"; done
 	say "  then: recreate $SERVICE with the release image (the node restarts once)"
-	say "  backups: $ENV_FILE$BACKUP_SUFFIX and $COMPOSE_FILE_PATH$BACKUP_SUFFIX"
+	if [ -f "$ENV_FILE$BACKUP_SUFFIX" ]; then say "  backup: keeping the one from your first upgrade run, $ENV_FILE$BACKUP_SUFFIX"
+	else say "  backup: $ENV_FILE$BACKUP_SUFFIX"; fi
 	confirm "Go ahead?"
 
 	step "Pulling the release image (nothing is changed before it is on this host)"
 	docker pull "$IMAGE_REPO:$RELEASE_TAG" || die "could not pull $IMAGE_REPO:$RELEASE_TAG: nothing was changed"
 
 	step "Backing up"
-	cp -p "$ENV_FILE" "$ENV_FILE$BACKUP_SUFFIX"
-	cp -p "$COMPOSE_FILE_PATH" "$COMPOSE_FILE_PATH$BACKUP_SUFFIX"
+	# a second run keeps the first backup: that one holds the settings from before any upgrade
+	[ -f "$ENV_FILE$BACKUP_SUFFIX" ] || cp -p "$ENV_FILE" "$ENV_FILE$BACKUP_SUFFIX"
+	cp -p "$ENV_FILE" "$WORK/env.before-this-run"
 
 	step "Changing the settings"
 	set_env_line VERSION "$RELEASE_TAG" "$ENV_FILE"
 	[ -n "$new_custom" ] && set_env_line CUSTOM_PARAMETERS "$new_custom" "$ENV_FILE"
 	for f in "${fills[@]+"${fills[@]}"}"; do set_env_line "${f%%=*}" "${f#*=}" "$ENV_FILE"; done
-	if [ -n "$removes" ]; then
-		local tmp
-		tmp=$(mktemp "$COMPOSE_FILE_PATH.XXXXXX")
-		sed -E "s/$REMOVED_FLAGS_PATTERN//g" "$COMPOSE_FILE_PATH" > "$tmp"
-		chmod "$(stat -c %a "$COMPOSE_FILE_PATH" 2>/dev/null || stat -f %Lp "$COMPOSE_FILE_PATH")" "$tmp"
-		mv "$tmp" "$COMPOSE_FILE_PATH"
-	fi
 
 	step "Checking what a recreate would do"
-	local recheck
-	recheck=$(bash "$check" pre --docker "$CONTAINER" --compose-dir "$DIR" --env-file "$ENV_FILE" 2>&1 || true)
-	printf '%s\n' "$recheck" | grep -E 'recreate|does not set|every variable|Docker Compose|not found in' || true
-	if printf '%s\n' "$recheck" | grep -E '^FAIL' | grep -Eq 'recreate|does not set|Docker Compose|not found in'; then
-		cp -p "$ENV_FILE$BACKUP_SUFFIX" "$ENV_FILE"
-		cp -p "$COMPOSE_FILE_PATH$BACKUP_SUFFIX" "$COMPOSE_FILE_PATH"
-		die "a recreate would not keep this node's data, keys or settings (see the FAIL lines above). Your files are restored and the node was not touched"
+	local recheck rc=0
+	recheck=$(bash "$check" pre --docker "$CONTAINER" --compose-dir "$DIR" --env-file "$ENV_FILE" 2>&1) || rc=$?
+	printf '%s\n' "$recheck" | grep -E '^(FAIL|WARN)|recreate|does not set|every variable|compose files' || true
+	if [ "$rc" -ne 0 ]; then
+		cp -p "$WORK/env.before-this-run" "$ENV_FILE"
+		die "the check found a problem (FAIL above): a recreate would not keep this node's data, keys or settings. $ENV_FILE is restored and the node was not touched"
 	fi
 
 	step "Recreating the node"
-	compose_clean -p "$PROJECT" -f "$COMPOSE_FILE_PATH" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE" ||
+	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE" ||
 		die "recreating the node failed. Run '$0 rollback --dir $DIR' to go back"
 	wait_for_node
 
@@ -340,18 +352,26 @@ upgrade() {
 
 rollback() {
 	detect
-	[ -f "$ENV_FILE$BACKUP_SUFFIX" ] && [ -f "$COMPOSE_FILE_PATH$BACKUP_SUFFIX" ] || die "no backup from an upgrade found next to $ENV_FILE and $COMPOSE_FILE_PATH"
-	say "restore $ENV_FILE and $COMPOSE_FILE_PATH from their $BACKUP_SUFFIX copies and recreate $SERVICE"
+	[ -f "$ENV_FILE$BACKUP_SUFFIX" ] || die "no backup from an upgrade found next to $ENV_FILE"
+	say "restore $ENV_FILE from $ENV_FILE$BACKUP_SUFFIX and recreate $SERVICE"
 	confirm "Go back?"
+	local check rc=0 recheck
+	check=$(check_script)
+	cp -p "$ENV_FILE" "$WORK/env.before-rollback"
 	cp -p "$ENV_FILE$BACKUP_SUFFIX" "$ENV_FILE"
-	cp -p "$COMPOSE_FILE_PATH$BACKUP_SUFFIX" "$COMPOSE_FILE_PATH"
 	# keep the volume sources the upgrade wrote: the same folders the running node mounts
 	local v host
 	for v in "$DATA_VAR:$DATA_HOST" "$SPEC_VAR:$SPEC_HOST"; do
 		host="${v#*:}"; v="${v%%:*}"
 		[ -n "$v" ] && [ -n "$host" ] && [ -z "$(env_value "$v" "$ENV_FILE")" ] && set_env_line "$v" "$host" "$ENV_FILE"
 	done
-	compose_clean -p "$PROJECT" -f "$COMPOSE_FILE_PATH" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE"
+	recheck=$(bash "$check" pre --docker "$CONTAINER" --compose-dir "$DIR" --env-file "$ENV_FILE" 2>&1) || rc=$?
+	printf '%s\n' "$recheck" | grep -E '^(FAIL|WARN)|recreate|does not set|every variable|compose files' || true
+	if [ "$rc" -ne 0 ]; then
+		cp -p "$WORK/env.before-rollback" "$ENV_FILE"
+		die "the check found a problem (FAIL above): going back now would not keep this node's data, keys or settings. Nothing was changed"
+	fi
+	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE"
 	wait_for_node
 	step "Back on VERSION=$(env_value VERSION "$ENV_FILE")"
 }
