@@ -5,7 +5,7 @@ This page is a TEMPLATE for guide #2, sent to validators after the Mainnet runti
 <PLACEHOLDER> below must be replaced before it is published. For each one: what goes there, who or
 what produces it, why the guide needs it, and what must exist first.
 
-P1 <E_SPEC_VERSION>
+P1 <E_SPEC_VERSION> — FILLED: 81000 (owner ruling M2: the Mainnet release runtime's spec block).
    What:    the runtime spec_version of the upgrade that adds the fifth session key, as
             `state_getRuntimeVersion` reports it after the upgrade.
    Who:     the runtime version bump of the release runtime (BN-10).
@@ -13,13 +13,15 @@ P1 <E_SPEC_VERSION>
             takes four keys and a five-key call is refused. Operators check the number first.
    Needs:   the runtime upgrade enacted on Mainnet and the post-upgrade checks passed.
 
-P2 <R_IMAGE_DIGEST>
-   What:    the same multi-arch image index digest as guide #1 (its P2), sha256:<64 hex>.
+P2 <R_IMAGE_DIGEST> — FILLED as guide #1 does it (ruling K5b): the tag cerebellumnetwork/pos-node:8.7.0, with
+   the digest sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724 in parentheses as an optional check. If an arm64 image is published under the
+   same tag, the tag's digest becomes the multi-arch index digest: update it here and in guide #1.
+   What:    the same image as guide #1 (its P2).
    Who:     the release that guide #1 announced.
    Why:     operators generate the new key with the release image, so no other tool is needed.
    Needs:   guide #1's P2.
 
-P3 <APPS_URL>
+P3 <APPS_URL> — FILLED: https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws (the public Mainnet RPC).
    What:    a Polkadot.js Apps link opened on a Mainnet RPC, e.g.
             https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws
    Who:     whoever owns the public Mainnet RPC.
@@ -46,8 +48,8 @@ Facts the text relies on (runtime at the polkadot-sdk =2512.3.2 pin, code-read):
   (runtime/cere/src/lib.rs, `pub struct SessionKeys`).
 - The upgrade gives every validator the placeholder ddc_verification key "cer!" (0x63657221) followed
   by bytes 4..32 of its stash account (`transform_session_keys`). Nobody holds its secret. The
-  exception is Cere's own stashes, which the upgrade gives real keys from a map in the runtime; the
-  guide is for everyone else.
+  runtime's key map ships empty (owner ruling L4), so this includes Cere's own validators: they follow
+  this guide too, first.
 - The key type is "cer!" (ddc-primitives DAC_VERIFICATION_KEY_TYPE), sr25519.
 - set_keys is signed by the STASH: ValidatorIdOf = ConvertInto. A call signed by any other account
   fails with DuplicatedKey, because the four copied keys are registered (KeyOwner) to the stash
@@ -64,8 +66,8 @@ Facts the text relies on (runtime at the polkadot-sdk =2512.3.2 pin, code-read):
 
 PREREQUISITES FOR PUBLISHING THIS GUIDE, IN ORDER
  1. The runtime upgrade enacted on Mainnet and its post-upgrade checks passed -> P1.
- 2. Cere's own validators' mapped keys are checked live after the upgrade: each one's nextKeys holds
-    its real key, and author_hasKey answers true on its signing node.
+ 2. Cere's own validators have set their real keys with this guide (they go first, ruling L4): each
+    one's nextKeys holds its real key, and author_hasKey answers true on its signing node.
  3. A dry run on a test network by someone following only this text sets a real key.
  4. All placeholders filled, the page re-checked, then handed to Marketing -> P5.
 -->
@@ -84,7 +86,7 @@ validator keeps producing blocks and voting on finality with its other four keys
 changed. This step replaces the placeholder with a real key that your node holds.
 
 Before you start, check that the chain runs the new runtime: `specVersion` in Polkadot.js Apps (top
-left) must be **<E_SPEC_VERSION>** <!-- P1 -->. Before that, this procedure does not work.
+left) must be **81000** <!-- P1 -->. Before that, this procedure does not work.
 
 ## The rules
 
@@ -107,9 +109,9 @@ left) must be **<E_SPEC_VERSION>** <!-- P1 -->. Before that, this procedure does
 <!-- Rows map to maintainer notes: P1, P2, P3. -->
 | Item              | Value                                         |
 |-------------------|-----------------------------------------------|
-| Runtime version   | `<E_SPEC_VERSION>`                            |
-| Docker image      | `cerebellumnetwork/pos-node@<R_IMAGE_DIGEST>` |
-| Polkadot.js Apps  | `<APPS_URL>`                                  |
+| Runtime version   | `81000`                            |
+| Docker image      | `cerebellumnetwork/pos-node:8.7.0` (digest `sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`, an optional extra check) |
+| Polkadot.js Apps  | `https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws`                                  |
 | Signing account   | your **stash**, or a proxy of it of type `Any` or `NonTransfer` |
 | Balance           | enough for one transaction fee (there is no key deposit) |
 
@@ -118,7 +120,7 @@ left) must be **<E_SPEC_VERSION>** <!-- P1 -->. Before that, this procedure does
 Generate the key on the validator host itself, in a terminal session that is not recorded or logged:
 
 ```sh
-docker run --rm cerebellumnetwork/pos-node@<R_IMAGE_DIGEST> \
+docker run --rm cerebellumnetwork/pos-node:8.7.0 \
   /usr/local/bin/cere key generate --scheme sr25519
 ```
 
@@ -189,7 +191,7 @@ you start it as a validator, and check it the same way.
 
 ## Step 3: submit `session.setKeys` as the stash
 
-1. In Polkadot.js Apps (`<APPS_URL>`), open **Developer → Chain state**, choose `session` →
+1. In Polkadot.js Apps (`https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws`), open **Developer → Chain state**, choose `session` →
    `nextKeys(AccountId32)`, select your **stash** account, and press `+`. It shows your five keys:
    `grandpa`, `babe`, `imOnline`, `authorityDiscovery` and the placeholder in the fifth field.
 2. Open **Developer → Extrinsics**.
@@ -230,6 +232,6 @@ Keep the node running with the key in its keystore.
     blocks yours. Generate and insert a fresh key (Steps 1 and 2) and submit again as the stash.
 - **`author_hasKey` returns `false`.** The key is not in the keystore the signing node uses. Repeat
   Step 2 with that node's base path or `--keystore-path`.
-- **`specVersion` is lower than <E_SPEC_VERSION>.** The runtime upgrade has not happened yet. Wait for
+- **`specVersion` is lower than 81000.** The runtime upgrade has not happened yet. Wait for
   it.
 - **Anything else.** Contact us at `<SUPPORT_CHANNEL>` <!-- P4 --> before you change any other key.
