@@ -24,6 +24,24 @@ Your other four keys stay exactly as they are.
   **81000** or higher. Before that, these steps do not work.
 - You can sign with your **stash** account (or with a proxy of it of type `Any` or `NonTransfer`).
 
+## Is this safe to run?
+
+The helper is open source, in Cere's public `blockchain-node` repository:
+[the helper at commit `6de07b2d`](https://github.com/Cerebellum-Network/blockchain-node/blob/6de07b2daf1ada72e84f51d5cf0bc0bdd101b0a8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh). To confirm your copy is exactly that one,
+`sha256sum cere-upgrade-helper.sh` must print `38d0a5b866aad0ddcd8e06ed0c0338e1b48b8883b1944fd2e31401b2947ce9be`.
+
+When it creates your new key, the helper generates the key and puts it into your node's keystore inside a short-lived
+container that has **no network and no log driver**. It uses your node's own image and binary, and the container sees
+your node's volumes and nothing more. The secret phrase is never shown, never logged, and never written to a file on
+your server. Your node keeps it in its keystore, as it does for every session key. Only the public key comes out. To
+show you the values to paste, the helper reads your stash's public keys from your node's own RPC on the local loopback
+address. It never sends a key, a seed or a secret phrase off the server.
+
+**Limits:** the phrase lives only in memory, which can be written to swap and which root on your server can read while
+the container runs. The checksum above is published in the same repository as the helper, so it shows that your copy is
+the published one. It cannot protect you if the repository itself were compromised. The helper runs with `sudo` and
+controls Docker, which is as powerful as root on your server.
+
 ## Step 1: create the key on your node
 
 On the server, in the folder you start your node from:

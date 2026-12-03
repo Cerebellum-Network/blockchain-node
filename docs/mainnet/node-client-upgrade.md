@@ -185,6 +185,17 @@ that the image you run is the release.
 
 ## Before you start
 
+### Is this safe to run?
+
+The check script is open source, in Cere's public `blockchain-node` repository:
+[the check script at commit `fb83170f`](https://github.com/Cerebellum-Network/blockchain-node/blob/fb83170f1a4fd33a9e196058fe9f6bbce5cfffd6/scripts/mainnet/upgrade-check.sh). You can read every line before you run it. To confirm your
+download is exactly that file, `sha256sum upgrade-check.sh` must print `3ab4d6447ba743f8055b774d77ef74af7a2a7d44fbe54102e8a66c72ca06c51c`. That checksum is published in the same
+repository as the script: it shows that your copy is the published one, but it cannot protect you if the repository
+itself were compromised.
+
+If you use the upgrade helper from the [short guide](node-client-upgrade-simple.md) instead, its "Is this safe to run?"
+section says what the helper reads, writes and sends.
+
 Run the pre-flight check on the host, against your running node. It only reads. It does not stop,
 restart or change anything.
 
