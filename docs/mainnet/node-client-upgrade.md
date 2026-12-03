@@ -191,6 +191,7 @@ restart or change anything.
 ```sh
 curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/fb83170f1a4fd33a9e196058fe9f6bbce5cfffd6/scripts/mainnet/upgrade-check.sh   # P10
 chmod +x upgrade-check.sh
+sha256sum upgrade-check.sh    # optional: must print 3ab4d6447ba743f8055b774d77ef74af7a2a7d44fbe54102e8a66c72ca06c51c
 
 # Docker
 ./upgrade-check.sh pre --docker <container-name> --image cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
