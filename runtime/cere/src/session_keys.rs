@@ -401,7 +401,7 @@ mod tests {
 	}
 
 	#[test]
-	fn the_guard_refuses_five_key_storage() {
+	fn the_upgrade_leaves_five_key_storage_unchanged() {
 		let mut ext = TestExternalities::new_empty();
 		ext.execute_with(|| {
 			let five = transform_session_keys(&[], stash(1), old_keys(1));
