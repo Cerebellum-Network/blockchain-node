@@ -12,11 +12,17 @@
 set -euo pipefail
 
 readonly IMAGE_REPO="cerebellumnetwork/pos-node"
-readonly RELEASE_TAG="${RELEASE_TAG:-8.7.0}"
+# S7: the release values below are built in. Environment overrides (RELEASE_TAG, RELEASE_DIGEST, EXPECT_VERSION,
+# CHECK_SCRIPT_URL, CHECK_SCRIPT_SHA256, RELEASE_SPEC_VERSION) apply only with --dev, so a leftover or hostile
+# environment under `sudo -E` or a root shell cannot redirect the check script or weaken the image check.
+ENV_OVERRIDES="RELEASE_TAG=${RELEASE_TAG:-} RELEASE_DIGEST=${RELEASE_DIGEST:-} EXPECT_VERSION=${EXPECT_VERSION:-} CHECK_SCRIPT_URL=${CHECK_SCRIPT_URL:-} CHECK_SCRIPT_SHA256=${CHECK_SCRIPT_SHA256:-} RELEASE_SPEC_VERSION=${RELEASE_SPEC_VERSION:-}"
+RELEASE_TAG="8.7.0"
 # the digest the release tag must resolve to: the helper stops if the pulled image is anything else
-readonly RELEASE_DIGEST="${RELEASE_DIGEST:-sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724}"
-readonly EXPECT_VERSION="${EXPECT_VERSION:-8.7.0-72052060ed2}"
-readonly CHECK_SCRIPT_URL="${CHECK_SCRIPT_URL:-https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98350633d419dc23945223645480200f74a3fa35/scripts/mainnet/upgrade-check.sh}"
+RELEASE_DIGEST="sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724"
+EXPECT_VERSION="8.7.0-72052060ed2"
+CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98350633d419dc23945223645480200f74a3fa35/scripts/mainnet/upgrade-check.sh"
+# S2: the only check script the helper runs is the one with this SHA-256 (upgrade-check.sh at the commit above)
+CHECK_SCRIPT_SHA256="17d65c09ee1e805d4ff8f3460cc1bb85c5755fdb8ba968849d269e64c34d3687"
 readonly EARLIER_GUIDE_ENV_FILE="configs/.env.mainnet"
 readonly DEFAULT_ENV_FILE=".env"
 readonly DATA_DIR_IN_CONTAINER="/data"
@@ -28,13 +34,14 @@ readonly LABEL_PROJECT_DIR="com.docker.compose.project.working_dir"
 readonly LABEL_CONFIG_FILES="com.docker.compose.project.config_files"
 readonly LABEL_SERVICE="com.docker.compose.service"
 readonly LABEL_PROJECT="com.docker.compose.project"
-readonly BACKUP_SUFFIX=".bak-upgrade-helper"
+# S5: the one backup of the env file (it holds NODE_KEY), kept 0600; the old name is still read by rollback
+readonly BACKUP_SUFFIX=".backup-before-upgrade"
+readonly OLD_BACKUP_SUFFIX=".bak-upgrade-helper"
 readonly START_WAIT_SECS="${START_WAIT_SECS:-1800}"
 readonly POLL_SECS=10
 readonly STATUS_LOG_TEXT="peers), best: #"
 readonly DDC_KEY_TYPE="cer!"
 readonly DDC_KEY_TYPE_HEX="63657221"
-readonly NODE_UID=1000
 # flags only clients up to 4.x accept: such a node is not one the helper upgrades
 readonly OLD_CLIENT_FLAGS_PATTERN=' --ws-port[ =]| --unsafe-ws-external| --ws-external'
 # the one pre-flight FAIL expected before the upgrade: the running command has no --database yet
@@ -43,7 +50,7 @@ readonly EXPECTED_PRE_FAIL="no --database flag today"
 readonly WATCH_SECS="${WATCH_SECS:-600}"
 readonly WATCH_POLL_SECS=30
 # guide #2's key is usable only from the Mainnet release runtime on (ruling M2)
-readonly RELEASE_SPEC_VERSION="${RELEASE_SPEC_VERSION:-81000}"
+RELEASE_SPEC_VERSION="81000"
 readonly NODE_RPC_PORT_IN_CONTAINER="9944/tcp"
 # K5a: every upgraded node reports to the public telemetry under a node name
 readonly TELEMETRY_ARG="--telemetry-url 'wss://telemetry.polkadot.io/submit/ 0'"
@@ -78,6 +85,8 @@ Usage: cere-upgrade-helper.sh COMMAND [--dir DIR] [--container NAME] [--yes] [--
   --stash ADDR       validators: your stash address. upgrade reads its current session keys from chain to check
                      the keystore; insert-key shows exactly what to paste into session.setKeys (public keys only)
   --yes              do not ask for confirmation
+  --dev              testing only: honour RELEASE_TAG, RELEASE_DIGEST, EXPECT_VERSION, CHECK_SCRIPT_URL,
+                     CHECK_SCRIPT_SHA256 and RELEASE_SPEC_VERSION from the environment
 EOF
 }
 
@@ -246,16 +255,29 @@ show() {
 
 # ---------- upgrade / rollback ----------
 
+sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
+
 check_script() {
-	local here
+	# S2: only a check script with the expected SHA-256 runs. A copy next to the helper (or one directory up) is used
+	# only if it matches; otherwise the pinned one is downloaded and verified.
+	local here f kept
 	here=$(cd "$(dirname "$0")" && pwd)
-	local bundled
-	for bundled in "$here/upgrade-check.sh" "$here/../upgrade-check.sh"; do
-		if [ -f "$bundled" ]; then printf '%s' "$bundled"; return; fi
+	# a verified copy is kept next to the helper under a name with its checksum, so the commands the helper prints
+	# keep working after it exits
+	kept="$here/upgrade-check-${CHECK_SCRIPT_SHA256:0:12}.sh"
+	for f in "$kept" "$here/upgrade-check.sh" "$here/../upgrade-check.sh"; do
+		[ -f "$f" ] || continue
+		if [ "$(sha256_of "$f")" = "$CHECK_SCRIPT_SHA256" ]; then printf '%s' "$f"; return; fi
+		say "note: ignoring $f: it is not the check script this helper was built with (it uses its own)" >&2
 	done
 	if [ ! -f "$WORK/upgrade-check.sh" ]; then
-		curl -fsSL -o "$WORK/upgrade-check.sh" "$CHECK_SCRIPT_URL" || die "cannot download the check script from $CHECK_SCRIPT_URL"
+		curl -fsSL -o "$WORK/upgrade-check.sh" "$CHECK_SCRIPT_URL" || die "cannot download the check script from $CHECK_SCRIPT_URL: nothing was changed"
 	fi
+	if [ "$(sha256_of "$WORK/upgrade-check.sh")" != "$CHECK_SCRIPT_SHA256" ]; then
+		[ -n "$DEV" ] && [ -z "$CHECK_SCRIPT_SHA256_SET" ] && { say "WARNING (--dev): running an unverified check script from $CHECK_SCRIPT_URL" >&2; printf '%s' "$WORK/upgrade-check.sh"; return; }
+		die "the check script from $CHECK_SCRIPT_URL does not have the SHA-256 this helper expects ($CHECK_SCRIPT_SHA256): it will not run it. Nothing was changed; contact us"
+	fi
+	cp "$WORK/upgrade-check.sh" "$kept" 2>/dev/null && chmod 644 "$kept" && { printf '%s' "$kept"; return; }
 	printf '%s' "$WORK/upgrade-check.sh"
 }
 
@@ -263,6 +285,7 @@ set_env_line() {
 	# set KEY=VALUE in the env file, keeping every other line as it is
 	local key="$1" value="$2" file="$3" tmp
 	tmp=$(mktemp "$file.XXXXXX")
+	ENV_TMP="$tmp"
 	if grep -q "^$key=" "$file"; then
 		awk -v k="$key" -v v="$value" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$file" > "$tmp"
 	else
@@ -271,6 +294,7 @@ set_env_line() {
 	fi
 	chmod --reference="$file" "$tmp" 2>/dev/null || chmod "$(stat -f %Lp "$file" 2>/dev/null || echo 600)" "$tmp"
 	mv "$tmp" "$file"
+	ENV_TMP=""
 }
 
 wait_for_node() {
@@ -400,7 +424,10 @@ upgrade() {
 
 	step "Backing up"
 	# a second run keeps the first backup: that one holds the settings from before any upgrade
-	[ -f "$ENV_FILE$BACKUP_SUFFIX" ] || cp -p "$ENV_FILE" "$ENV_FILE$BACKUP_SUFFIX"
+	if [ ! -f "$ENV_FILE$BACKUP_SUFFIX" ]; then
+		cp -p "$ENV_FILE" "$ENV_FILE$BACKUP_SUFFIX"
+		chmod 600 "$ENV_FILE$BACKUP_SUFFIX"
+	fi
 	cp -p "$ENV_FILE" "$WORK/env.before-this-run"
 
 	step "Changing the settings"
@@ -440,7 +467,8 @@ upgrade() {
 
 rollback() {
 	detect
-	[ -f "$ENV_FILE$BACKUP_SUFFIX" ] || die "no backup from an upgrade found next to $ENV_FILE"
+	[ -f "$ENV_FILE$BACKUP_SUFFIX" ] || { [ -f "$ENV_FILE$OLD_BACKUP_SUFFIX" ] && mv "$ENV_FILE$OLD_BACKUP_SUFFIX" "$ENV_FILE$BACKUP_SUFFIX" && chmod 600 "$ENV_FILE$BACKUP_SUFFIX"; } ||
+		die "no backup from an upgrade found next to $ENV_FILE"
 	say "restore $ENV_FILE from $ENV_FILE$BACKUP_SUFFIX and recreate $SERVICE"
 	confirm "Go back?"
 	local check rc=0 recheck
@@ -588,27 +616,42 @@ insert_key() {
 	[ -n "$VALIDATOR" ] || die "$CONTAINER is not a validator (no --validator flag): only validators need this key"
 	[ -n "$CHAIN_ARG" ] || die "cannot find the node's --chain value in its command"
 	check_release_runtime
-	local image key_json phrase public keystore_host secret_in
+	local public keystore_host
+
+	step "Creating a new sr25519 key and putting it into the node's keystore"
+	# S1/S3/S4: the secret phrase never reaches a log, a host file or this shell. A throw-away container of the node's
+	# image, with the node's volumes, no network and NO log driver, generates the key and inserts it with the node's own
+	# binary. Inside it the phrase lives in a bash variable and a 0600 file in that container's own /dev/shm (memory),
+	# which is overwritten and disappears with the container. The image has only bash and cere, so this uses bash
+	# builtins only. Only the public key comes back.
+	local image
 	image=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")
-
-	step "Creating a new sr25519 key"
-	key_json=$(docker run --rm "$image" /usr/local/bin/cere key generate --scheme sr25519 --output-type json)
-	phrase=$(printf '%s' "$key_json" | sed -n 's/.*"secretPhrase": *"\([^"]*\)".*/\1/p')
-	public=$(printf '%s' "$key_json" | sed -n 's/.*"publicKey": *"\(0x[0-9a-f]*\)".*/\1/p')
-	[ -n "$phrase" ] && [ -n "$public" ] || die "could not create a key"
-	unset key_json
-
-	step "Putting it into the node's keystore"
-	SECRET_FILE=$(mktemp "$DATA_HOST/.cer-key.XXXXXX")
-	chmod 600 "$SECRET_FILE"
-	printf '%s' "$phrase" > "$SECRET_FILE"
-	unset phrase
-	chown "$NODE_UID:$NODE_UID" "$SECRET_FILE" 2>/dev/null || chmod 644 "$SECRET_FILE"
-	secret_in="$DATA_DIR_IN_CONTAINER/$(basename "$SECRET_FILE")"
-	local insert=(/usr/local/bin/cere key insert --base-path "$BASE_IN_CONTAINER" --chain "$CHAIN_ARG" --key-type "$DDC_KEY_TYPE" --scheme sr25519 --suri "$secret_in")
-	[ -n "$KEYSTORE_ARG" ] && insert+=(--keystore-path "$KEYSTORE_ARG")
-	docker exec "$CONTAINER" "${insert[@]}"
-	rm -f "$SECRET_FILE"
+	public=$(docker run --rm -i --log-driver none --network none --volumes-from "$CONTAINER" --entrypoint bash "$image" \
+		-s -- "$BASE_IN_CONTAINER" "$CHAIN_ARG" "$KEYSTORE_ARG" "$DDC_KEY_TYPE" <<'IN_CONTAINER'
+set +x
+set -eu
+umask 077
+[ -d /dev/shm ] || { echo "no /dev/shm in the container" >&2; exit 1; }
+f=/dev/shm/cer-key.$$.$RANDOM
+json=$(/usr/local/bin/cere key generate --scheme sr25519 --output-type json)
+re_phrase='"secretPhrase": *"([^"]*)"'
+re_public='"publicKey": *"(0x[0-9a-f]{64})"'
+[[ $json =~ $re_phrase ]] || { echo "could not create a key" >&2; exit 1; }
+phrase=${BASH_REMATCH[1]}
+[[ $json =~ $re_public ]] || { echo "could not create a key" >&2; exit 1; }
+pub=${BASH_REMATCH[1]}
+json=""
+set -C
+printf '%s' "$phrase" > "$f"
+set +C
+trap 'printf "%*s" "${#phrase}" "" > "$f"; phrase=""' EXIT
+args=(/usr/local/bin/cere key insert --base-path "$1" --chain "$2" --key-type "$4" --scheme sr25519 --suri "$f")
+[ -n "$3" ] && args+=(--keystore-path "$3")
+"${args[@]}" > /dev/null
+printf '%s\n' "$pub"
+IN_CONTAINER
+) || die "could not create or insert the key: nothing to submit"
+	printf '%s' "$public" | grep -qE '^0x[0-9a-f]{64}$' || die "unexpected answer from the key step inside $CONTAINER: nothing to submit"
 
 	if [ -n "$KEYSTORE_ARG" ]; then
 		keystore_host=$(container_path_on_host "$KEYSTORE_ARG")
@@ -631,14 +674,15 @@ insert_key() {
 		say "existing keys unchanged and proof 0x (docs/mainnet/session-keys-simple.md, step 3)."
 		say "Run with --stash <your stash address> and the helper shows all five values to paste."
 	fi
-	say "The secret phrase was not shown and is not stored: you do not need it again."
+	say "The secret phrase was never shown, logged or written outside the short-lived key container (no network, no log)."
+	say "The node keeps it in its keystore, as it does for every session key; you do not need it."
 }
 
 # ---------- main ----------
 
 CMD="${1:-}"
 [ $# -gt 0 ] && shift
-DIR="." CONTAINER="" YES="" SESSION_KEYS="" SECRET_FILE="" RUNTIME_CHECKED="" STASH=""
+DIR="." CONTAINER="" YES="" SESSION_KEYS="" RUNTIME_CHECKED="" STASH="" DEV="" ENV_TMP="" CHECK_SCRIPT_SHA256_SET=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--dir) DIR="$2"; shift 2 ;;
@@ -647,12 +691,23 @@ while [ $# -gt 0 ]; do
 		--yes) YES=1; shift ;;
 		--runtime-checked) RUNTIME_CHECKED=1; shift ;;
 		--stash) STASH="$2"; shift 2 ;;
+		--dev) DEV=1; shift ;;
 		-h|--help) usage; exit 0 ;;
 		*) usage; die "unknown option: $1" ;;
 	esac
 done
+if [ -n "$DEV" ]; then
+	for kv in $ENV_OVERRIDES; do
+		k=${kv%%=*} v=${kv#*=}
+		[ -n "$v" ] || continue
+		printf -v "$k" '%s' "$v"
+		[ "$k" = CHECK_SCRIPT_SHA256 ] && CHECK_SCRIPT_SHA256_SET=1
+		say "WARNING (--dev): $k overridden from the environment: $v" >&2
+	done
+fi
+readonly RELEASE_TAG RELEASE_DIGEST EXPECT_VERSION CHECK_SCRIPT_URL CHECK_SCRIPT_SHA256 RELEASE_SPEC_VERSION
 WORK=$(mktemp -d)
-trap 'rm -f "${SECRET_FILE:-}"; rm -rf "$WORK"' EXIT
+trap 'rm -f "${ENV_TMP:-}"; rm -rf "$WORK"' EXIT
 
 case "$CMD" in
 	detect) detect; show ;;
