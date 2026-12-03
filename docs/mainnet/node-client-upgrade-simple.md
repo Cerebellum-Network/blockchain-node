@@ -27,7 +27,7 @@ point. Upgrading now changes nothing on chain and keeps your keys and data.
 ## What you need
 
 - A login to the server that runs your node, with `sudo`.
-- An x86_64 (amd64) server. Validators need at least 16 GB of RAM.
+- An x86_64 (amd64) server. Validators need at least 16 GB of RAM and 4 CPU cores.
 - About 15 minutes. Your node restarts once.
 
 ## Step 1: get the helper
