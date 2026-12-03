@@ -1,0 +1,352 @@
+#!/usr/bin/env bash
+# Guided steps for Cere Mainnet node operators who run the node with Docker Compose and take the
+# image version from an env file (VERSION=...), as Cere's earlier validator guide
+# (nodes-installation-scripts) set it up.
+#
+#   detect      show what the helper found: container, compose file, env file, data, database
+#   upgrade     guide #1: back up, set the release image and --database, recreate, check
+#   rollback    put back the files saved by the last upgrade and recreate the node
+#   insert-key  guide #2: create the node's ddc_verification ("cer!") key in its keystore
+#
+# docs/mainnet/node-client-upgrade-simple.md and docs/mainnet/session-keys-simple.md explain them.
+set -euo pipefail
+
+readonly IMAGE_REPO="cerebellumnetwork/pos-node"
+readonly RELEASE_TAG="${RELEASE_TAG:-8.7.0@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724}"
+readonly EXPECT_VERSION="${EXPECT_VERSION:-8.7.0-72052060ed2}"
+readonly CHECK_SCRIPT_URL="${CHECK_SCRIPT_URL:-https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/7b6dbac37aa3d32666b90a4479ba43df0ff476bd/scripts/mainnet/upgrade-check.sh}"
+readonly EARLIER_GUIDE_ENV_FILE="configs/.env.mainnet"
+readonly DEFAULT_ENV_FILE=".env"
+readonly DATA_DIR_IN_CONTAINER="/data"
+readonly LABEL_PROJECT_DIR="com.docker.compose.project.working_dir"
+readonly LABEL_CONFIG_FILES="com.docker.compose.project.config_files"
+readonly LABEL_SERVICE="com.docker.compose.service"
+readonly LABEL_PROJECT="com.docker.compose.project"
+readonly BACKUP_SUFFIX=".bak-upgrade-helper"
+readonly START_WAIT_SECS="${START_WAIT_SECS:-1800}"
+readonly POLL_SECS=10
+readonly STATUS_LOG_TEXT="peers), best: #"
+readonly DDC_KEY_TYPE="cer!"
+readonly DDC_KEY_TYPE_HEX="63657221"
+readonly NODE_UID=1000
+readonly REMOVED_FLAGS_PATTERN=' --ws-port[ =][0-9]+| --unsafe-ws-external| --ws-external'
+
+say()  { printf '%s\n' "$*"; }
+step() { printf '\n==> %s\n' "$*"; }
+die()  { printf 'STOP: %s\n' "$*" >&2; exit 1; }
+
+usage() {
+	cat <<'EOF'
+Usage: cere-upgrade-helper.sh COMMAND [--dir DIR] [--container NAME] [--yes] [--session-keys HEX]
+
+  detect       show what the helper found
+  upgrade      upgrade the node to the release (asks before changing anything unless --yes)
+  rollback     restore the files the last upgrade saved and recreate the node
+  insert-key   create the node's ddc_verification ("cer!") key in its keystore
+
+  --dir DIR          directory with your compose file (default: the current directory)
+  --container NAME   the node's container, if more than one runs from that directory
+  --session-keys HEX validators: the session keys you submitted, for the check after the upgrade
+  --yes              do not ask for confirmation
+EOF
+}
+
+compose() {
+	if docker compose version >/dev/null 2>&1; then docker compose "$@"
+	elif command -v docker-compose >/dev/null 2>&1; then docker-compose "$@"
+	else die "neither 'docker compose' nor 'docker-compose' is installed"; fi
+}
+
+label() { docker inspect --format "{{index .Config.Labels \"$2\"}}" "$1" 2>/dev/null; }
+
+confirm() {
+	[ -n "$YES" ] && return 0
+	local answer
+	read -r -p "$1 [y/N] " answer
+	case "$answer" in y|Y|yes|YES) return 0 ;; *) die "nothing changed" ;; esac
+}
+
+flag_value() {
+	# value of a flag in a space-separated command line
+	printf '%s\n' "$2" | tr ' ' '\n' | awk -v f="$1" '
+		found { print; exit }
+		$0 == f { found = 1; next }
+		index($0, f "=") == 1 { print substr($0, length(f) + 2); exit }'
+}
+
+env_value() { sed -n "s/^$1=//p" "$2" | tail -1 | sed 's/^"\(.*\)"$/\1/'; }
+
+# ---------- detect ----------
+
+detect() {
+	command -v docker >/dev/null 2>&1 || die "docker is not installed or not on PATH"
+	DIR=$(cd "$DIR" && pwd)
+	if [ -z "$CONTAINER" ]; then
+		local found
+		found=$(docker ps -a --filter "label=$LABEL_PROJECT_DIR=$DIR" --format '{{.Names}} {{.Image}}' | awk -v r="$IMAGE_REPO" 'index($2, r) == 1 {print $1}')
+		case "$(printf '%s\n' "$found" | grep -c .)" in
+			0) die "no Cere node container was started from $DIR with Docker Compose. Run the helper in the directory you start the node from (for the earlier guide: the nodes-installation-scripts directory)" ;;
+			1) CONTAINER="$found" ;;
+			*) die "more than one Cere node runs from $DIR ($(printf '%s' "$found" | tr '\n' ' ')): pass --container NAME" ;;
+		esac
+	fi
+	docker inspect "$CONTAINER" >/dev/null 2>&1 || die "container $CONTAINER not found"
+
+	SERVICE=$(label "$CONTAINER" "$LABEL_SERVICE")
+	PROJECT=$(label "$CONTAINER" "$LABEL_PROJECT")
+	COMPOSE_FILE_PATH=$(label "$CONTAINER" "$LABEL_CONFIG_FILES" | cut -d, -f1)
+	[ -n "$SERVICE" ] && [ -f "$COMPOSE_FILE_PATH" ] || die "$CONTAINER was not started with Docker Compose from a file the helper can read: follow the full guide"
+
+	if [ -f "$DIR/$EARLIER_GUIDE_ENV_FILE" ]; then
+		LAYOUT="earlier-guide"
+		ENV_FILE="$DIR/$EARLIER_GUIDE_ENV_FILE"
+	elif [ -f "$DIR/$DEFAULT_ENV_FILE" ]; then
+		LAYOUT="env"
+		ENV_FILE="$DIR/$DEFAULT_ENV_FILE"
+	else
+		die "no $EARLIER_GUIDE_ENV_FILE or $DEFAULT_ENV_FILE in $DIR: the helper only handles setups that take the image version from an env file. Follow the full guide"
+	fi
+	ENV_ARGS=(--env-file "$ENV_FILE")
+	grep -q '^VERSION=' "$ENV_FILE" || die "$ENV_FILE has no VERSION= line: follow the full guide"
+	grep -q '\${VERSION}' "$COMPOSE_FILE_PATH" || die "$COMPOSE_FILE_PATH does not take the image from \${VERSION}: follow the full guide"
+
+	COMMAND=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER")
+	DATA_HOST=$(docker inspect --format "{{range .Mounts}}{{if eq .Destination \"$DATA_DIR_IN_CONTAINER\"}}{{.Source}}{{end}}{{end}}" "$CONTAINER")
+	[ -n "$DATA_HOST" ] || die "$CONTAINER has no volume at $DATA_DIR_IN_CONTAINER: follow the full guide"
+	BASE_IN_CONTAINER=$(flag_value --base-path "$COMMAND")
+	[ -z "$BASE_IN_CONTAINER" ] && BASE_IN_CONTAINER=$(flag_value -d "$COMMAND")
+	[ -z "$BASE_IN_CONTAINER" ] && BASE_IN_CONTAINER="$DATA_DIR_IN_CONTAINER"
+	[ "$BASE_IN_CONTAINER" = "$DATA_DIR_IN_CONTAINER" ] || die "the node's base path is $BASE_IN_CONTAINER, not $DATA_DIR_IN_CONTAINER: follow the full guide"
+
+	local chains
+	chains=$(ls "$DATA_HOST/chains" 2>/dev/null || true)
+	[ "$(printf '%s\n' "$chains" | grep -c .)" -eq 1 ] || die "expected one chain directory in $DATA_HOST/chains, found: ${chains:-none} (run the helper with sudo if it is not readable)"
+	CHAIN_DIR="$DATA_HOST/chains/$chains"
+	if [ -d "$CHAIN_DIR/db/full" ] && [ -d "$CHAIN_DIR/paritydb/full" ]; then
+		die "both a RocksDB and a ParityDB database exist in $CHAIN_DIR: follow the full guide"
+	elif [ -d "$CHAIN_DIR/db/full" ]; then DATABASE=rocksdb
+	elif [ -d "$CHAIN_DIR/paritydb/full" ]; then DATABASE=paritydb
+	else die "no database found in $CHAIN_DIR"; fi
+
+	DATABASE_FLAG=$(flag_value --database "$COMMAND")
+	[ -z "$DATABASE_FLAG" ] && DATABASE_FLAG=$(flag_value --db "$COMMAND")
+	CHAIN_ARG=$(flag_value --chain "$COMMAND")
+	KEYSTORE_ARG=$(flag_value --keystore-path "$COMMAND")
+	VERSION_NOW=$(env_value VERSION "$ENV_FILE")
+	CUSTOM_IN_COMPOSE=""
+	grep -q '\${CUSTOM_PARAMETERS}' "$COMPOSE_FILE_PATH" && CUSTOM_IN_COMPOSE=1
+	VALIDATOR=""
+	printf '%s' "$COMMAND" | tr ' ' '\n' | grep -qx -- '--validator' && VALIDATOR=1
+}
+
+show() {
+	say "layout:        $LAYOUT"
+	say "container:     $CONTAINER (service $SERVICE)"
+	say "compose file:  $COMPOSE_FILE_PATH"
+	say "env file:      $ENV_FILE (VERSION=$VERSION_NOW)"
+	say "data:          $DATA_HOST -> $DATA_DIR_IN_CONTAINER"
+	say "database:      $DATABASE${DATABASE_FLAG:+ (flag --database $DATABASE_FLAG)}"
+	if [ -n "$VALIDATOR" ]; then say "role:          validator"; else say "role:          not a validator"; fi
+	say "image:         $(docker inspect --format '{{.Config.Image}}' "$CONTAINER")"
+}
+
+# ---------- upgrade / rollback ----------
+
+check_script() {
+	local here
+	here=$(cd "$(dirname "$0")" && pwd)
+	local bundled
+	for bundled in "$here/upgrade-check.sh" "$here/../upgrade-check.sh"; do
+		if [ -f "$bundled" ]; then printf '%s' "$bundled"; return; fi
+	done
+	if [ ! -f "$WORK/upgrade-check.sh" ]; then
+		curl -fsSL -o "$WORK/upgrade-check.sh" "$CHECK_SCRIPT_URL" || die "cannot download the check script from $CHECK_SCRIPT_URL"
+	fi
+	printf '%s' "$WORK/upgrade-check.sh"
+}
+
+set_env_line() {
+	# set KEY=VALUE in the env file, keeping every other line as it is
+	local key="$1" value="$2" file="$3" tmp
+	tmp=$(mktemp "$file.XXXXXX")
+	if grep -q "^$key=" "$file"; then
+		awk -v k="$key" -v v="$value" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$file" > "$tmp"
+	else
+		cat "$file" > "$tmp"
+		printf '%s=%s\n' "$key" "$value" >> "$tmp"
+	fi
+	chmod --reference="$file" "$tmp" 2>/dev/null || chmod "$(stat -f %Lp "$file" 2>/dev/null || echo 600)" "$tmp"
+	mv "$tmp" "$file"
+}
+
+wait_for_node() {
+	# wait until the recreated node logs its identity and a status line
+	local waited=0 started
+	started=$(docker inspect --format '{{.State.StartedAt}}' "$CONTAINER")
+	say "waiting for the node to open its database and start (this can take several minutes; do not stop it)"
+	while [ "$waited" -lt "$START_WAIT_SECS" ]; do
+		[ "$(docker inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = "true" ] ||
+			die "the node stopped. Its last log lines:
+$(docker logs --tail 20 "$CONTAINER" 2>&1)
+Run '$0 rollback --dir $DIR' to go back"
+		if docker logs --since "$started" "$CONTAINER" 2>&1 | grep -qF "$STATUS_LOG_TEXT"; then
+			say "node is up after ${waited}s"
+			return 0
+		fi
+		sleep "$POLL_SECS"
+		waited=$((waited + POLL_SECS))
+	done
+	die "the node did not report its status within ${START_WAIT_SECS}s. Check 'docker logs $CONTAINER'"
+}
+
+upgrade() {
+	detect
+	show
+	local check pre_out min_block peer_id custom="" new_custom="" removes=""
+	check=$(check_script)
+
+	step "Checking the node before the upgrade"
+	pre_out=$(bash "$check" pre --docker "$CONTAINER" --image "$IMAGE_REPO@${RELEASE_TAG#*@}" 2>&1 || true)
+	printf '%s\n' "$pre_out" | grep -v 'no --database flag today' || true
+	min_block=$(printf '%s\n' "$pre_out" | sed -n 's/.*--min-block \([0-9]*\).*/\1/p' | tail -1)
+	peer_id=$(printf '%s\n' "$pre_out" | sed -n 's/.*--peer-id \(12D3[^ ]*\).*/\1/p' | tail -1)
+	[ -n "$min_block" ] || die "could not read the node's best block before the upgrade"
+
+	if [ -z "$DATABASE_FLAG" ]; then
+		[ -n "$CUSTOM_IN_COMPOSE" ] || die "the node's command has no --database flag and the compose file does not pass CUSTOM_PARAMETERS: add '--database $DATABASE' to the command yourself (see the full guide)"
+		custom=$(env_value CUSTOM_PARAMETERS "$ENV_FILE")
+		new_custom=$(printf '%s --database %s' "$custom" "$DATABASE" | sed 's/^ *//')
+	elif [ "$(printf '%s' "$DATABASE_FLAG" | tr 'A-Z' 'a-z')" != "$DATABASE" ] && [ "$DATABASE_FLAG" != "auto" ]; then
+		die "the node's --database $DATABASE_FLAG does not match the $DATABASE database on disk: follow the full guide"
+	fi
+	grep -Eq -- "$REMOVED_FLAGS_PATTERN" "$COMPOSE_FILE_PATH" && removes=1
+
+	step "Planned changes"
+	say "  $ENV_FILE: VERSION=$VERSION_NOW  ->  VERSION=$RELEASE_TAG"
+	[ -n "$new_custom" ] && say "  $ENV_FILE: CUSTOM_PARAMETERS=$custom  ->  CUSTOM_PARAMETERS=$new_custom"
+	[ -n "$removes" ] && say "  $COMPOSE_FILE_PATH: remove --ws-port/--ws-external/--unsafe-ws-external (the new client does not accept them)"
+	say "  then: recreate $SERVICE with the release image (the node restarts once)"
+	say "  backups: $ENV_FILE$BACKUP_SUFFIX and $COMPOSE_FILE_PATH$BACKUP_SUFFIX"
+	confirm "Go ahead?"
+
+	step "Pulling the release image (nothing is changed before it is on this host)"
+	docker pull "$IMAGE_REPO:$RELEASE_TAG" || die "could not pull $IMAGE_REPO:$RELEASE_TAG: nothing was changed"
+
+	step "Backing up"
+	cp -p "$ENV_FILE" "$ENV_FILE$BACKUP_SUFFIX"
+	cp -p "$COMPOSE_FILE_PATH" "$COMPOSE_FILE_PATH$BACKUP_SUFFIX"
+
+	step "Changing the settings"
+	set_env_line VERSION "$RELEASE_TAG" "$ENV_FILE"
+	[ -n "$new_custom" ] && set_env_line CUSTOM_PARAMETERS "$new_custom" "$ENV_FILE"
+	if [ -n "$removes" ]; then
+		local tmp
+		tmp=$(mktemp "$COMPOSE_FILE_PATH.XXXXXX")
+		sed -E "s/$REMOVED_FLAGS_PATTERN//g" "$COMPOSE_FILE_PATH" > "$tmp"
+		chmod "$(stat -c %a "$COMPOSE_FILE_PATH" 2>/dev/null || stat -f %Lp "$COMPOSE_FILE_PATH")" "$tmp"
+		mv "$tmp" "$COMPOSE_FILE_PATH"
+	fi
+
+	step "Recreating the node"
+	compose -p "$PROJECT" -f "$COMPOSE_FILE_PATH" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE" ||
+		die "recreating the node failed. Run '$0 rollback --dir $DIR' to go back"
+	wait_for_node
+
+	step "Checking the node after the upgrade"
+	local post_args=(post --docker "$CONTAINER" --expect-version "$EXPECT_VERSION" --min-block "$min_block" --image "$IMAGE_REPO@${RELEASE_TAG#*@}")
+	[ -n "$peer_id" ] && post_args+=(--peer-id "$peer_id")
+	[ -n "$SESSION_KEYS" ] && post_args+=(--session-keys "$SESSION_KEYS")
+	if bash "$check" "${post_args[@]}"; then
+		step "Done: the node runs the release"
+	else
+		say ""
+		say "The check above reported a FAIL. If the node is still catching up, run the same check again in a few minutes:"
+		say "  bash $check ${post_args[*]}"
+		say "To go back to your previous version: $0 rollback --dir $DIR"
+		exit 1
+	fi
+}
+
+rollback() {
+	detect
+	[ -f "$ENV_FILE$BACKUP_SUFFIX" ] && [ -f "$COMPOSE_FILE_PATH$BACKUP_SUFFIX" ] || die "no backup from an upgrade found next to $ENV_FILE and $COMPOSE_FILE_PATH"
+	say "restore $ENV_FILE and $COMPOSE_FILE_PATH from their $BACKUP_SUFFIX copies and recreate $SERVICE"
+	confirm "Go back?"
+	cp -p "$ENV_FILE$BACKUP_SUFFIX" "$ENV_FILE"
+	cp -p "$COMPOSE_FILE_PATH$BACKUP_SUFFIX" "$COMPOSE_FILE_PATH"
+	compose -p "$PROJECT" -f "$COMPOSE_FILE_PATH" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE"
+	wait_for_node
+	step "Back on VERSION=$(env_value VERSION "$ENV_FILE")"
+}
+
+# ---------- insert-key ----------
+
+insert_key() {
+	detect
+	show
+	[ -n "$VALIDATOR" ] || die "$CONTAINER is not a validator (no --validator flag): only validators need this key"
+	[ -n "$CHAIN_ARG" ] || die "cannot find the node's --chain value in its command"
+	local image key_json phrase public keystore_host secret_in
+	image=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")
+
+	step "Creating a new sr25519 key"
+	key_json=$(docker run --rm "$image" /usr/local/bin/cere key generate --scheme sr25519 --output-type json)
+	phrase=$(printf '%s' "$key_json" | sed -n 's/.*"secretPhrase": *"\([^"]*\)".*/\1/p')
+	public=$(printf '%s' "$key_json" | sed -n 's/.*"publicKey": *"\(0x[0-9a-f]*\)".*/\1/p')
+	[ -n "$phrase" ] && [ -n "$public" ] || die "could not create a key"
+	unset key_json
+
+	step "Putting it into the node's keystore"
+	SECRET_FILE=$(mktemp "$DATA_HOST/.cer-key.XXXXXX")
+	chmod 600 "$SECRET_FILE"
+	printf '%s' "$phrase" > "$SECRET_FILE"
+	unset phrase
+	chown "$NODE_UID:$NODE_UID" "$SECRET_FILE" 2>/dev/null || chmod 644 "$SECRET_FILE"
+	secret_in="$DATA_DIR_IN_CONTAINER/$(basename "$SECRET_FILE")"
+	local insert=(/usr/local/bin/cere key insert --base-path "$BASE_IN_CONTAINER" --chain "$CHAIN_ARG" --key-type "$DDC_KEY_TYPE" --scheme sr25519 --suri "$secret_in")
+	[ -n "$KEYSTORE_ARG" ] && insert+=(--keystore-path "$KEYSTORE_ARG")
+	docker exec "$CONTAINER" "${insert[@]}"
+	rm -f "$SECRET_FILE"
+
+	if [ -n "$KEYSTORE_ARG" ]; then
+		keystore_host=$(docker inspect --format "{{range .Mounts}}{{if eq .Destination \"$DATA_DIR_IN_CONTAINER\"}}{{.Source}}{{end}}{{end}}" "$CONTAINER")${KEYSTORE_ARG#"$DATA_DIR_IN_CONTAINER"}
+	else
+		keystore_host="$CHAIN_DIR/keystore"
+	fi
+	[ -s "$keystore_host/$DDC_KEY_TYPE_HEX${public#0x}" ] || die "the key file is not in $keystore_host: the key did not reach the node's keystore"
+
+	step "Done"
+	say "The node's keystore now holds the new key:"
+	say ""
+	say "    $public"
+	say ""
+	say "Submit it with session.setKeys from your STASH account, as the fifth key, with your four"
+	say "existing keys unchanged and proof 0x (docs/mainnet/session-keys-simple.md, step 3)."
+	say "The secret phrase was not shown and is not stored: you do not need it again."
+}
+
+# ---------- main ----------
+
+CMD="${1:-}"
+[ $# -gt 0 ] && shift
+DIR="." CONTAINER="" YES="" SESSION_KEYS="" SECRET_FILE=""
+while [ $# -gt 0 ]; do
+	case "$1" in
+		--dir) DIR="$2"; shift 2 ;;
+		--container) CONTAINER="$2"; shift 2 ;;
+		--session-keys) SESSION_KEYS="$2"; shift 2 ;;
+		--yes) YES=1; shift ;;
+		-h|--help) usage; exit 0 ;;
+		*) usage; die "unknown option: $1" ;;
+	esac
+done
+WORK=$(mktemp -d)
+trap 'rm -f "${SECRET_FILE:-}"; rm -rf "$WORK"' EXIT
+
+case "$CMD" in
+	detect) detect; show ;;
+	upgrade) upgrade ;;
+	rollback) rollback ;;
+	insert-key) insert_key ;;
+	*) usage; exit 2 ;;
+esac
