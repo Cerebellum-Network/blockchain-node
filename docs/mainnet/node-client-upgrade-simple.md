@@ -63,8 +63,9 @@ not from settings in your shell, and writes them into the settings file, so they
 
 ## Step 3: upgrade
 
-Validators, give the helper your **stash address** (the `6…` address you validate with). It reads your
-node's current session keys from the chain itself and checks that your node holds them:
+Validators, give the helper your **stash address** (the `6…` address you validate with, not a controller).
+It reads that stash's session keys from the chain and checks that your node holds them. If your node does
+not hold them, the helper says the address is probably not this node's stash and skips the key check:
 
 ```sh
 sudo bash cere-upgrade-helper.sh upgrade --stash <your stash address>
@@ -100,9 +101,13 @@ changes. The new client needs more memory than the old one, so add memory first 
 
 ## Step 4: read the result
 
-- `Done: the node runs the release` means you are finished. Your node now also shows on
-  [telemetry](https://telemetry.polkadot.io/): choose the chain **Cere Mainnet Beta** at the top and look
-  for your node's name. It shows the client version (`8.7.0`) and whether the node is in sync.
+- `Done: the node runs the release` means you are finished. Unless your node runs with `--no-telemetry`
+  (the helper tells you if it does), it now also shows on [telemetry](https://telemetry.polkadot.io/):
+  choose the chain **Cere Mainnet Beta** at the top and look for your node's name. It shows the client
+  version (`8.7.0`) and whether the node is in sync.
+- What telemetry makes public: your node's name, client version, peer count, best and finalized block,
+  and a rough location derived from your server's IP address, which the telemetry server sees. It never
+  shows keys.
 - If the check reports `FAIL` because the node is still catching up, wait a few minutes and run the
   check command the helper printed again. If it still fails, see the full guide, section **"After the
   restart"**.

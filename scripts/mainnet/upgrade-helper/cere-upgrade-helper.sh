@@ -315,8 +315,15 @@ upgrade() {
 	if [ -n "$VALIDATOR" ] && [ -z "$SESSION_KEYS" ] && [ -n "$STASH" ]; then
 		local derived
 		derived=$(stash_session_keys "$STASH")
-		if [ -n "$derived" ]; then SESSION_KEYS="0x$derived"; say "session keys of $STASH read from chain (public keys): $SESSION_KEYS"
-		else say "NOTE: could not read the session keys of $STASH through this node: the check after the upgrade skips the key check"; fi
+		if [ -z "$derived" ]; then
+			say "NOTE: could not read the session keys of $STASH through this node: the check after the upgrade skips the key check"
+		elif [ "$(node_holds_keys "$derived")" = "no" ]; then
+			say "NOTE: $STASH has session keys on chain, but this node does not hold them. Check that this is the stash this"
+			say "      node validates for (not a controller or another validator). The check after the upgrade skips the key check."
+		else
+			SESSION_KEYS="0x$derived"
+			say "session keys of $STASH read from chain, and this node holds them (public keys): $SESSION_KEYS"
+		fi
 	elif [ -n "$VALIDATOR" ] && [ -z "$SESSION_KEYS" ]; then
 		say "NOTE: no --stash given, so the check after the upgrade cannot confirm this validator's keys."
 		say "      Run with --stash <your stash address> to include it."
@@ -339,7 +346,9 @@ upgrade() {
 		die "the node's --database $DATABASE_FLAG does not match the $DATABASE database on disk: follow the full guide, section 'Before you start'"
 	fi
 	# K5a: telemetry, and a node name if the node has none (its current name, so it is not renamed)
-	if ! printf '%s' "$COMMAND" | grep -qF -- "--telemetry-url"; then
+	if printf '%s' "$COMMAND" | tr ' ' '\n' | grep -qx -- "--no-telemetry"; then
+		telemetry_note="the node runs with --no-telemetry, so it does not report to telemetry; the helper leaves that as it is (remove --no-telemetry from the command to show the node there)"
+	elif ! printf '%s' "$COMMAND" | grep -qF -- "--telemetry-url"; then
 		if [ -n "$CUSTOM_IN_COMPOSE" ]; then extra="$extra $TELEMETRY_ARG"
 		else telemetry_note="the compose file does not pass CUSTOM_PARAMETERS: add $TELEMETRY_ARG to the node's command yourself to show it on telemetry"; fi
 	fi
@@ -496,6 +505,29 @@ print(body[plen:].hex())
 PY
 }
 
+node_holds_keys() {
+	# HEX (four keys, no 0x) -> "yes" if this node's keystore holds all four, "no" if not, "" if it cannot tell
+	local hex="$1" answer keystore i t k all="yes"
+	# author_hasKey per key and key type: works whatever the runtime's SessionKeys layout (4 or 5 keys)
+	i=0
+	for t in gran babe imon audi; do
+		k="0x${hex:$((i * SESSION_KEY_HEX_LEN)):$SESSION_KEY_HEX_LEN}"
+		answer=$(node_rpc author_hasKey "[\"$k\",\"$t\"]" | sed -nE 's/.*"result":(true|false).*/\1/p')
+		case "$answer" in true) ;; false) all="no" ;; *) all="" ; break ;; esac
+		i=$((i + 1))
+	done
+	[ -n "$all" ] && { printf '%s' "$all"; return; }
+	# the RPC can refuse author_* (safe methods only): look for the key files instead
+	if [ -n "$KEYSTORE_ARG" ]; then keystore="$DATA_HOST${KEYSTORE_ARG#"$DATA_DIR_IN_CONTAINER"}"; else keystore="$CHAIN_DIR/keystore"; fi
+	[ -d "$keystore" ] || return 0
+	i=0
+	for t in 6772616e 62616265 696d6f6e 61756469; do
+		[ -s "$keystore/$t${hex:$((i * SESSION_KEY_HEX_LEN)):$SESSION_KEY_HEX_LEN}" ] || { printf no; return; }
+		i=$((i + 1))
+	done
+	printf yes
+}
+
 stash_session_keys() {
 	# STASH -> its four current session public keys from chain, concatenated as hex (no 0x); empty if not found
 	local pub keys key="" start="" value
@@ -521,6 +553,12 @@ show_set_keys_values() {
 	if [ -z "$value" ]; then
 		say "Could not read the current keys of $stash through this node (python3 missing, an invalid address, or no keys for it)."
 		say "Check the address, or copy the four keys from Polkadot.js (docs/mainnet/session-keys-simple.md, step 2)."
+		return 0
+	fi
+	if [ "$(node_holds_keys "$value")" = "no" ]; then
+		say "$stash has session keys on chain, but THIS node does not hold them: it is not the stash this node"
+		say "validates for (a controller, or another validator's stash). Not showing them as yours. Run again with"
+		say "your stash address, or copy the four keys from Polkadot.js (docs/mainnet/session-keys-simple.md, step 2)."
 		return 0
 	fi
 	say "Paste these into session.setKeys (Developer, Extrinsics), signed by your stash $stash:"

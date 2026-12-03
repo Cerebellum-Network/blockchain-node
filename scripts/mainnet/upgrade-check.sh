@@ -663,7 +663,11 @@ EOF
 			have_words=$(command_words "$have_cmd")
 			if [ "$want_words" = "$have_words" ]; then
 				ok "a recreate renders the same command as the running node (apart from --database, telemetry and a node name)"
-				case "$rendered" in *"$TELEMETRY_ARG"*) ok "a recreate sends telemetry to telemetry.polkadot.io" ;; esac
+				if printf '%s' "$rendered" | tr ' ' '\n' | grep -qx -- "--no-telemetry"; then
+					info "the command has --no-telemetry: the node does not report to telemetry, whatever --telemetry-url says"
+				else
+					case "$rendered" in *"$TELEMETRY_ARG"*) ok "a recreate sends telemetry to telemetry.polkadot.io" ;; esac
+				fi
 			else
 				fail "a recreate would change the node's command beyond --database: STOP. $(command_drift "$have_words" "$want_words")"
 			fi
@@ -728,10 +732,10 @@ check_host_size() {
 	cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)
 	if [ -z "$mem_kb" ]; then info "host RAM not read ($MEMINFO missing): validators need at least 16 GB of RAM and 4 cores"
 	elif [ $((mem_kb * BYTES_PER_KB)) -lt "$MIN_VALIDATOR_RAM_BYTES" ]; then
-		warn "this host has $((mem_kb / BYTES_PER_KB)) MiB of RAM, below the 16 GB validators need: the new client uses more memory and can be killed for lack of it. Add memory before upgrading"
+		warn "this host has $((mem_kb / BYTES_PER_KB)) MiB of RAM, below the 16 GB validators need. The new client uses more memory than 5.x and grows after the start: the system can kill it for lack of memory (OOM), which stops your validator. You can go ahead, but add memory first if you can"
 	else ok "host RAM $((mem_kb / BYTES_PER_KB)) MiB (validators need at least 16 GB)"; fi
 	if [ -z "$cores" ]; then :
-	elif [ "$cores" -lt "$MIN_VALIDATOR_CORES" ]; then warn "this host has $cores CPU cores, below the $MIN_VALIDATOR_CORES validators need"
+	elif [ "$cores" -lt "$MIN_VALIDATOR_CORES" ]; then warn "this host has $cores CPU cores, below the $MIN_VALIDATOR_CORES validators need: the node can fall behind and miss its blocks. You can go ahead, but more cores are advised"
 	else ok "host CPU cores: $cores"; fi
 }
 

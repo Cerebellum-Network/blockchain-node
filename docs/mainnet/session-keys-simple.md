@@ -35,8 +35,10 @@ sudo bash cere-upgrade-helper.sh insert-key --stash <your stash address>   # ref
 ```
 
 The helper creates a new key, puts it into your node's keystore and checks that it is there. It then reads
-your four current keys from the chain and prints **all five values to paste in Step 3**, plus the same
-keys as one value in case a form asks for that. These are public keys only. The secret part is never
+your stash's four current keys from the chain, checks that this node holds them, and prints **all five
+values to paste in Step 3**, plus the same keys as one value in case a form asks for that. If this node
+does not hold them, the address is not this node's stash (for example a controller): the helper says so
+and prints nothing to paste. These are public keys only. The secret part is never
 shown and is not stored anywhere else; you do not need it.
 
 If it prints `STOP:` because the runtime upgrade has not happened yet, wait for it. Any other `STOP:`:
