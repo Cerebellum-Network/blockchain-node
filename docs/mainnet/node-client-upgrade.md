@@ -53,8 +53,8 @@ P5 <R_RELEASE_URL> — FILLED: https://github.com/Cerebellum-Network/blockchain-
 P6 <R_BINARY_OS_REQUIREMENT> — RETIRED. Docker-only: the image carries its own userland
    (phusion/baseimage:jammy-1.0.1), so the host's glibc does not matter. The host needs Docker on Linux,
    amd64 only for this release (the "Platform" row; G3).
-P7 <R_HARDWARE_REQUIREMENT> — FILLED by owner ruling F3: validators need at least 16 GB of RAM. CPU and
-   disk are not specified. Ruling F3 states nothing for RPC and archive nodes.
+P7 <R_HARDWARE_REQUIREMENT> — FILLED by owner rulings F3 and L13: validators need at least 16 GB of RAM
+   and 4 CPU cores. Disk is not specified. Neither ruling states anything for RPC and archive nodes.
 
 P8 <R_DEADLINE>
    What:    date and time (UTC) by which nodes must run <R_VERSION>.
@@ -121,7 +121,7 @@ stuck there.
 Client 8.7.0 also runs today's Mainnet runtime, so you can upgrade before the runtime upgrade.
 Upgrading the client changes nothing on chain.
 
-**Validators need at least 16 GB of RAM.** The new client uses more memory than 5.x. In our simulation
+**Validators need at least 16 GB of RAM and 4 CPU cores.** The new client uses more memory than 5.x. In our simulation
 (a local test network under CPU emulation, not Mainnet, observed for about 2 h 40 min), nodes on the new
 client line used between about 1.3 and 3.4 GiB, against about 0.4 GiB for 5.1.0 nodes before the
 upgrade. One new-client node grew steadily to about 3.4 GiB and was killed twice; the first kill was for
@@ -140,7 +140,7 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 | Docker image      | `cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724` |
 | Release notes     | `https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v8.7.0`                             |
 | Platform          | Docker on Linux, amd64 (x86_64)               |
-| Hardware          | Validators: at least 16 GB of RAM             |
+| Hardware          | Validators: at least 16 GB of RAM, 4 CPU cores |
 | Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/a7d65b9c3b327e884c77e1fb3b703efd9ddd0fc4/scripts/mainnet/upgrade-check.sh`                         |
 
 **The release is a Docker image only.** If you run the `cere` binary today (for example under
@@ -301,7 +301,17 @@ docker inspect --format '{{index .Config.Labels "com.docker.compose.project.work
 - **Setup B, the earlier public guide.** There is no `.env` with `NODE_KEY=`. The settings are in
   `configs/.env.mainnet`, and the compose command has `--chain /cereio/spec-data/${SPEC_PATH}/customSpecRaw.json`.
 
-If neither matches, use the general steps above.
+- **Your own compose file.** The `image:` line names a fixed tag, for example
+  `image: cerebellumnetwork/pos-node:v7.3.15`, instead of `${VERSION}`. See "Your own compose file"
+  below.
+
+If none of these matches, use the general steps above.
+
+**If the compose directory belongs to root**, for example `/root/cere-network`, do every step below as
+root, in a root login shell (`sudo -i`). This includes reading the files, the pre-flight check and the
+recreate. A `~/cere-data` in the compose file then means `/root/cere-data`, the directory the running
+node uses. If your login can run `docker` with `sudo` but cannot open a root shell, you cannot read the
+compose file: ask someone with root access to do the upgrade.
 
 ### Setup A: Cere's 2024 validator instructions (`~/cere-network`)
 
@@ -417,13 +427,62 @@ commands below from the clone's directory.
    docker-compose --env-file ./configs/.env.mainnet up -d --no-deps <service>
    ```
 
-   `<service>` is `add_validation_node_custom` with `docker-compose.yaml`. If the check in step 4 listed
+   `<service>` is `add_validation_node_custom` with `docker-compose.yaml`. A node started from
+   `docker-compose.nodes.yaml` needs `-f docker-compose.nodes.yaml` and that file's service name:
+   `validator_node` (container `cere_validator_node`), `full_node` (`cere_full_node`) or `archive_node`
+   (`cere_archive_node`). The check prints it. If the check in step 4 listed
    other compose files than `docker-compose.yaml` (and its `docker-compose.override.yml`, which compose
    loads by itself), pass every listed file with `-f`, in the listed order, and use the service name the
    check printed. `docker compose` works with the same arguments.
 6. Run the post-flight check with `--docker <container-name>`. This setup publishes the node's RPC on
    port 9944 with `--rpc-methods=Unsafe`, so the check reads the RPC. Leave those settings as they are
-   for this upgrade.
+   for this upgrade. A node that is not a validator, such as an RPC node, needs no `--session-keys`.
+
+### Your own compose file
+
+This covers a compose file that names the image with a fixed tag and lists its own flags, for example an
+archive node's with `--pruning archive`. The variables in the compose file come from the `.env` in the
+compose directory, or from the file you pass with `--env-file`. An `env_file:` entry in the compose file
+only sets the container's environment.
+
+1. Run the pre-flight check against your container and write down the best block and peer id.
+2. Make a copy of the compose file, then change only two things in it: the `image:` line, and the
+   `--database` flag if the check asked for one.
+
+   ```sh
+   cp -p docker-compose.yml docker-compose.yml.before-8.7.0
+   ```
+
+   ```yaml
+   image: cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   ```
+
+   Add `--database <value from the pre-flight check>` to the command, inside the quotes if the command
+   is `bash -c "…"`. Keep every other flag as it is, in particular `--pruning archive` on an archive
+   node.
+3. **Check before you recreate:**
+
+   ```sh
+   ./upgrade-check.sh pre --docker <container-name> --compose-dir <the compose directory> \
+     --image cerebellumnetwork/pos-node@sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724
+   ```
+
+   Add `--env-file <file>` if you start the node with `--env-file`. Any FAIL about the compose setup:
+   do not recreate. If the check says the command is not of the form `bash -c "…"` and was not
+   compared, compare it yourself: apart from `--database`, the `command:` in the compose file must give
+   the same flags as the running node. Read them with `docker inspect --format '{{json .Args}}'
+   <container-name>`, and do not share that output: on a validator it holds `--node-key`.
+4. Recreate the service from the compose directory, with every compose file the check listed:
+
+   ```sh
+   docker compose -f <each listed file> pull <service>
+   docker compose -f <each listed file> up -d --no-deps <service>
+   ```
+
+5. Run the post-flight check with `--docker <container-name>`. An archive node's first start can take
+   longer than a validator's (see "After the restart").
+
+To switch back, put the copy from step 2 back and run step 4 again.
 
 ## Switching from the binary to Docker
 
