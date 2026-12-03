@@ -1465,3 +1465,130 @@ pub mod v5_mbm {
 		}
 	}
 }
+
+/// From on-chain version 1 straight to 5 by writing the version only. The legacy `Ledger` entries stay
+/// in storage as raw bytes (the customer move reads them later) and `Buckets` keep their layout, which
+/// is the same at versions 1 and 5. No balance moves and no multi-block migration runs.
+pub mod v1_v5 {
+	use polkadot_sdk::frame_support::{pallet_prelude::*, traits::Get, weights::Weight};
+	use polkadot_sdk::sp_std::marker::PhantomData;
+
+	use super::*;
+
+	pub fn bump_v1_to_v5<T: Config>() -> Weight {
+		let on_chain_version = Pallet::<T>::on_chain_storage_version();
+		let current_version = Pallet::<T>::in_code_storage_version();
+		info!(
+			target: LOG_TARGET,
+			"Running v1 -> v5 version bump with current storage version {:?} / onchain {:?}",
+			current_version,
+			on_chain_version
+		);
+		if on_chain_version != 1 || current_version != 5 {
+			info!(target: LOG_TARGET, " >>> Unused v1 -> v5 version bump!");
+			return T::DbWeight::get().reads(1);
+		}
+		StorageVersion::new(5).put::<Pallet<T>>();
+		info!(target: LOG_TARGET, "Storage version set to 5; Ledger and Buckets left as stored");
+		T::DbWeight::get().reads_writes(1, 1)
+	}
+
+	pub struct BumpV1ToV5<T>(PhantomData<T>);
+	impl<T: Config> OnRuntimeUpgrade for BumpV1ToV5<T> {
+		fn on_runtime_upgrade() -> Weight {
+			bump_v1_to_v5::<T>()
+		}
+	}
+
+	#[cfg(test)]
+	mod test {
+		use polkadot_sdk::frame_support::storage::unhashed;
+
+		use super::*;
+		use crate::mock::{AccountId, ExtBuilder, Test};
+
+		// The legacy `Ledger` map (the alias name is the storage prefix). Only the key derivation is used:
+		// the values are written and read as raw bytes.
+		#[storage_alias]
+		type Ledger<T: Config> = StorageMap<crate::Pallet<T>, Blake2_128Concat, AccountId, u8>;
+
+		const LEDGER_COUNT: u8 = 5;
+
+		fn ledger_key(i: u8) -> Vec<u8> {
+			Ledger::<Test>::hashed_key_for(AccountId::from(1000 + i as u128))
+		}
+
+		fn legacy_value(i: u8) -> Vec<u8> {
+			vec![i; 40 + i as usize]
+		}
+
+		fn store_v1() {
+			StorageVersion::new(1).put::<Pallet<Test>>();
+			for i in 0..LEDGER_COUNT {
+				unhashed::put_raw(&ledger_key(i), &legacy_value(i));
+			}
+		}
+
+		fn root() -> Vec<u8> {
+			polkadot_sdk::sp_io::storage::root(Default::default())
+		}
+
+		fn buckets_raw() -> Vec<(BucketId, Vec<u8>)> {
+			Buckets::<Test>::iter_keys()
+				.map(|id| (id, unhashed::get_raw(&Buckets::<Test>::hashed_key_for(id)).unwrap()))
+				.collect()
+		}
+
+		#[test]
+		fn the_version_becomes_five_and_nothing_else_changes() {
+			ExtBuilder.build_and_execute(|| {
+				store_v1();
+				let buckets = buckets_raw();
+				bump_v1_to_v5::<Test>();
+
+				assert_eq!(StorageVersion::get::<Pallet<Test>>(), 5);
+				for i in 0..LEDGER_COUNT {
+					assert_eq!(unhashed::get_raw(&ledger_key(i)), Some(legacy_value(i)));
+				}
+				assert_eq!(buckets_raw(), buckets);
+			});
+		}
+
+		#[test]
+		fn only_the_version_key_is_written() {
+			ExtBuilder.build_and_execute(|| {
+				store_v1();
+				bump_v1_to_v5::<Test>();
+				let after = root();
+				StorageVersion::new(1).put::<Pallet<Test>>();
+				store_v1();
+				StorageVersion::new(5).put::<Pallet<Test>>();
+				assert_eq!(root(), after);
+			});
+		}
+
+		#[test]
+		fn a_second_run_changes_nothing() {
+			ExtBuilder.build_and_execute(|| {
+				store_v1();
+				bump_v1_to_v5::<Test>();
+				let after_first = root();
+				bump_v1_to_v5::<Test>();
+				assert_eq!(root(), after_first);
+			});
+		}
+
+		#[test]
+		fn it_does_nothing_from_other_on_chain_versions() {
+			for version in [0u16, 2, 3, 4, 5] {
+				ExtBuilder.build_and_execute(|| {
+					store_v1();
+					StorageVersion::new(version).put::<Pallet<Test>>();
+					let before = root();
+					bump_v1_to_v5::<Test>();
+					assert_eq!(root(), before, "version {version}");
+				});
+			}
+		}
+	}
+}

@@ -1264,3 +1264,492 @@ pub mod v7 {
 		}
 	}
 }
+
+/// From on-chain version 2 straight to 7, for chains (Mainnet) that never ran v3..v6:
+/// - Clusters gain `last_paid_era = 0`; their erasure-coding and replication params are kept as stored;
+/// - ClustersGovParams keep their shares, bond and delays; all seven `cost_per_*` are `UNSET_COST`, because
+///   v2's `unit_per_*` are CERE planck and v7's costs are atto-USD (Root sets real prices later); and
+///   `customer_deposit_contract` is the zero account (set later by Root);
+/// - ClustersNodes already have the v7 layout; they are checked, not rewritten.
+/// Nothing is written unless every entry of all three maps decodes with all of its bytes consumed.
+pub mod v2_v7 {
+	use ddc_primitives::{ClusterNodeState, ClusterProtocolParams};
+	use polkadot_sdk::frame_support::{
+		pallet_prelude::*, storage::unhashed, traits::Get, weights::Weight,
+	};
+	use polkadot_sdk::sp_runtime::traits::TrailingZeroInput;
+	use polkadot_sdk::sp_std::marker::PhantomData;
+	use polkadot_sdk::sp_std::vec::Vec;
+
+	use super::*;
+	use crate::cluster::{Cluster, ClusterProps};
+
+	/// Every `cost_per_*` after the migration: unset. A carried `unit_per_*` would be read in a different unit.
+	pub const UNSET_COST: u128 = 0;
+
+	type OldParams<T> = v3::ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>;
+	type NewParams<T> = ClusterProtocolParams<
+		BalanceOf<T>,
+		BlockNumberFor<T>,
+		<T as polkadot_sdk::frame_system::Config>::AccountId,
+	>;
+
+	/// The decoded v2 state, or `None` if any value does not decode with all of its bytes consumed.
+	pub struct V2State<T: Config> {
+		pub clusters: Vec<(ClusterId, v2::Cluster<T::AccountId>)>,
+		pub params: Vec<(ClusterId, OldParams<T>)>,
+		pub nodes: u64,
+	}
+
+	fn decode_exact<V: Decode>(raw: &[u8]) -> Option<V> {
+		let mut input = raw;
+		let value = V::decode(&mut input).ok()?;
+		input.is_empty().then_some(value)
+	}
+
+	pub fn read_v2<T: Config>() -> Option<V2State<T>> {
+		let mut clusters = Vec::new();
+		for id in Clusters::<T>::iter_keys() {
+			let raw = unhashed::get_raw(&Clusters::<T>::hashed_key_for(id))?;
+			clusters.push((id, decode_exact::<v2::Cluster<T::AccountId>>(&raw)?));
+		}
+		let mut params = Vec::new();
+		for id in ClustersGovParams::<T>::iter_keys() {
+			let raw = unhashed::get_raw(&ClustersGovParams::<T>::hashed_key_for(id))?;
+			params.push((id, decode_exact::<OldParams<T>>(&raw)?));
+		}
+		let mut nodes = 0u64;
+		for (cluster_id, node) in ClustersNodes::<T>::iter_keys() {
+			let raw = unhashed::get_raw(&ClustersNodes::<T>::hashed_key_for(cluster_id, node))?;
+			decode_exact::<ClusterNodeState<BlockNumberFor<T>>>(&raw)?;
+			nodes.saturating_inc();
+		}
+		Some(V2State { clusters, params, nodes })
+	}
+
+	fn zero_account<T: Config>() -> Option<T::AccountId> {
+		T::AccountId::decode(&mut TrailingZeroInput::zeroes()).ok()
+	}
+
+	pub fn migrate_v2_to_v7<T: Config>() -> Weight {
+		let on_chain_version = Pallet::<T>::on_chain_storage_version();
+		let current_version = Pallet::<T>::in_code_storage_version();
+		info!(
+			target: LOG_TARGET,
+			"Running v2 -> v7 migration with current storage version {:?} / onchain {:?}",
+			current_version,
+			on_chain_version
+		);
+		if on_chain_version != 2 || current_version != 7 {
+			info!(target: LOG_TARGET, " >>> Unused v2 -> v7 migration!");
+			return T::DbWeight::get().reads(1);
+		}
+
+		let (Some(state), Some(zero)) = (read_v2::<T>(), zero_account::<T>()) else {
+			log::error!(
+				target: LOG_TARGET,
+				"a cluster, its protocol params or a cluster node does not decode in the v2 layout; \
+				 v2 -> v7 migration left storage unchanged"
+			);
+			return T::DbWeight::get().reads(1);
+		};
+		let reads = (state.clusters.len() + state.params.len()) as u64 + state.nodes;
+
+		for (id, old) in &state.clusters {
+			Clusters::<T>::insert(
+				id,
+				Cluster {
+					cluster_id: old.cluster_id,
+					manager_id: old.manager_id.clone(),
+					reserve_id: old.reserve_id.clone(),
+					props: ClusterProps {
+						node_provider_auth_contract: old.props.node_provider_auth_contract.clone(),
+						erasure_coding_required: old.props.erasure_coding_required,
+						erasure_coding_total: old.props.erasure_coding_total,
+						replication_total: old.props.replication_total,
+					},
+					status: old.status.clone(),
+					last_paid_era: 0,
+				},
+			);
+		}
+		for (id, old) in &state.params {
+			ClustersGovParams::<T>::insert(
+				id,
+				NewParams::<T> {
+					treasury_share: old.treasury_share,
+					validators_share: old.validators_share,
+					cluster_reserve_share: old.cluster_reserve_share,
+					storage_bond_size: old.storage_bond_size,
+					storage_chill_delay: old.storage_chill_delay,
+					storage_unbonding_delay: old.storage_unbonding_delay,
+					cost_per_mb_stored: UNSET_COST,
+					cost_per_mb_streamed: UNSET_COST,
+					cost_per_put_request: UNSET_COST,
+					cost_per_get_request: UNSET_COST,
+					cost_per_gpu_unit: UNSET_COST,
+					cost_per_cpu_unit: UNSET_COST,
+					cost_per_ram_unit: UNSET_COST,
+					customer_deposit_contract: zero.clone(),
+				},
+			);
+		}
+		StorageVersion::new(7).put::<Pallet<T>>();
+		let writes = (state.clusters.len() + state.params.len()) as u64 + 1;
+		info!(
+			target: LOG_TARGET,
+			"Upgraded {} clusters, {} protocol params, checked {} cluster nodes, storage to version 7",
+			state.clusters.len(),
+			state.params.len(),
+			state.nodes
+		);
+		T::DbWeight::get().reads_writes(reads.saturating_mul(2).saturating_add(1), writes)
+	}
+
+	pub struct MigrateV2ToV7<T>(PhantomData<T>);
+	impl<T: Config> OnRuntimeUpgrade for MigrateV2ToV7<T> {
+		fn on_runtime_upgrade() -> Weight {
+			migrate_v2_to_v7::<T>()
+		}
+
+		#[cfg(feature = "try-runtime")]
+		fn pre_upgrade() -> Result<Vec<u8>, polkadot_sdk::sp_runtime::DispatchError> {
+			if Pallet::<T>::on_chain_storage_version() != 2 {
+				return Ok(None::<(
+					Vec<(ClusterId, v2::Cluster<T::AccountId>)>,
+					Vec<(ClusterId, OldParams<T>)>,
+					u64,
+				)>
+					.encode());
+			}
+			let state = read_v2::<T>()
+				.ok_or("a value does not decode in the v2 layout with all bytes consumed")?;
+			Ok(Some((state.clusters, state.params, state.nodes)).encode())
+		}
+
+		#[cfg(feature = "try-runtime")]
+		fn post_upgrade(state: Vec<u8>) -> Result<(), polkadot_sdk::sp_runtime::DispatchError> {
+			let before: Option<(
+				Vec<(ClusterId, v2::Cluster<T::AccountId>)>,
+				Vec<(ClusterId, OldParams<T>)>,
+				u64,
+			)> = Decode::decode(&mut &state[..]).map_err(|_| "pre_upgrade state does not decode")?;
+			let Some((clusters, params, nodes)) = before else {
+				return Ok(());
+			};
+			ensure!(Pallet::<T>::on_chain_storage_version() == 7, "storage version is not 7");
+			ensure!(Clusters::<T>::iter_keys().count() == clusters.len(), "cluster count changed");
+			ensure!(
+				ClustersGovParams::<T>::iter_keys().count() == params.len(),
+				"protocol params count changed"
+			);
+			ensure!(
+				ClustersNodes::<T>::iter_keys().count() as u64 == nodes,
+				"cluster node count changed"
+			);
+			let zero = zero_account::<T>().ok_or("no zero account")?;
+			for (id, old) in clusters {
+				let raw = unhashed::get_raw(&Clusters::<T>::hashed_key_for(id))
+					.ok_or("a cluster is missing")?;
+				let new = decode_exact::<Cluster<T::AccountId>>(&raw)
+					.ok_or("a cluster does not decode as v7")?;
+				ensure!(new.cluster_id == old.cluster_id, "cluster_id changed");
+				ensure!(new.manager_id == old.manager_id, "manager_id changed");
+				ensure!(new.reserve_id == old.reserve_id, "reserve_id changed");
+				ensure!(
+					new.props.node_provider_auth_contract == old.props.node_provider_auth_contract,
+					"node_provider_auth_contract changed"
+				);
+				ensure!(
+					new.props.erasure_coding_required == old.props.erasure_coding_required,
+					"erasure_coding_required changed"
+				);
+				ensure!(
+					new.props.erasure_coding_total == old.props.erasure_coding_total,
+					"erasure_coding_total changed"
+				);
+				ensure!(
+					new.props.replication_total == old.props.replication_total,
+					"replication_total changed"
+				);
+				ensure!(new.status == old.status, "status changed");
+				ensure!(new.last_paid_era == 0, "last_paid_era is not 0");
+			}
+			for (id, old) in params {
+				let raw = unhashed::get_raw(&ClustersGovParams::<T>::hashed_key_for(id))
+					.ok_or("protocol params are missing")?;
+				let new = decode_exact::<NewParams<T>>(&raw)
+					.ok_or("protocol params do not decode as v7")?;
+				ensure!(new.treasury_share == old.treasury_share, "treasury_share changed");
+				ensure!(new.validators_share == old.validators_share, "validators_share changed");
+				ensure!(
+					new.cluster_reserve_share == old.cluster_reserve_share,
+					"cluster_reserve_share changed"
+				);
+				ensure!(
+					new.storage_bond_size == old.storage_bond_size,
+					"storage_bond_size changed"
+				);
+				ensure!(
+					new.storage_chill_delay == old.storage_chill_delay,
+					"storage_chill_delay changed"
+				);
+				ensure!(
+					new.storage_unbonding_delay == old.storage_unbonding_delay,
+					"storage_unbonding_delay changed"
+				);
+				ensure!(
+					[
+						new.cost_per_mb_stored,
+						new.cost_per_mb_streamed,
+						new.cost_per_put_request,
+						new.cost_per_get_request,
+						new.cost_per_gpu_unit,
+						new.cost_per_cpu_unit,
+						new.cost_per_ram_unit,
+					] == [UNSET_COST; 7],
+					"a cost_per_* field is not unset"
+				);
+				ensure!(
+					new.customer_deposit_contract == zero,
+					"customer_deposit_contract is not the zero account"
+				);
+			}
+			Ok(())
+		}
+	}
+
+	#[cfg(test)]
+	mod test {
+		use ddc_primitives::{ClusterNodeKind, ClusterNodeStatus, ClusterStatus, NodePubKey};
+		use polkadot_sdk::frame_support::traits::OnRuntimeUpgrade;
+		use polkadot_sdk::sp_runtime::{AccountId32, Perquintill};
+
+		use super::*;
+		use crate::mock::{ExtBuilder, Test};
+
+		// Mainnet's cluster as decoded at block #28,200,401 (spec 73158), re-encoded in the v2 layout.
+		fn mainnet_cluster_id() -> ClusterId {
+			ClusterId::from(hex_literal::hex!("0059f5ada35eee46802d80750d5ca4a490640511"))
+		}
+
+		fn mainnet_cluster() -> v2::Cluster<AccountId32> {
+			v2::Cluster {
+				cluster_id: mainnet_cluster_id(),
+				manager_id: AccountId32::from([1; 32]),
+				reserve_id: AccountId32::from([2; 32]),
+				props: v2::ClusterProps {
+					node_provider_auth_contract: None,
+					erasure_coding_required: 4,
+					erasure_coding_total: 12,
+					replication_total: 20,
+				},
+				status: ClusterStatus::Activated,
+			}
+		}
+
+		fn mainnet_params() -> v3::ClusterProtocolParams<u128, u64> {
+			v3::ClusterProtocolParams {
+				treasury_share: Perquintill::from_percent(10),
+				validators_share: Perquintill::from_percent(20),
+				cluster_reserve_share: Perquintill::from_percent(20),
+				storage_bond_size: 10_000_000_000_000,
+				storage_chill_delay: 14_400,
+				storage_unbonding_delay: 14_400,
+				unit_per_mb_stored: 9_765_625,
+				unit_per_mb_streamed: 4_882_813,
+				unit_per_put_request: 2_500_000,
+				unit_per_get_request: 200_000,
+			}
+		}
+
+		const NODE_COUNT: u8 = 3;
+
+		fn node_key(i: u8) -> NodePubKey {
+			NodePubKey::StoragePubKey(AccountId32::from([100 + i; 32]))
+		}
+
+		fn node_state() -> ClusterNodeState<u64> {
+			ClusterNodeState {
+				kind: ClusterNodeKind::External,
+				status: ClusterNodeStatus::ValidationSucceeded,
+				added_at: 100,
+			}
+		}
+
+		fn store_v2() {
+			let _ = Clusters::<Test>::clear(u32::MAX, None);
+			let _ = ClustersGovParams::<Test>::clear(u32::MAX, None);
+			let _ = ClustersNodes::<Test>::clear(u32::MAX, None);
+			let id = mainnet_cluster_id();
+			unhashed::put_raw(&Clusters::<Test>::hashed_key_for(id), &mainnet_cluster().encode());
+			unhashed::put_raw(
+				&ClustersGovParams::<Test>::hashed_key_for(id),
+				&mainnet_params().encode(),
+			);
+			for i in 0..NODE_COUNT {
+				ClustersNodes::<Test>::insert(id, node_key(i), node_state());
+			}
+			StorageVersion::new(2).put::<Pallet<Test>>();
+		}
+
+		fn root() -> Vec<u8> {
+			polkadot_sdk::sp_io::storage::root(Default::default())
+		}
+
+		#[test]
+		fn the_cluster_keeps_its_fields_and_erasure_params_and_gains_last_paid_era_zero() {
+			ExtBuilder.build_and_execute(|| {
+				store_v2();
+				migrate_v2_to_v7::<Test>();
+
+				assert_eq!(StorageVersion::get::<Pallet<Test>>(), 7);
+				let old = mainnet_cluster();
+				let raw =
+					unhashed::get_raw(&Clusters::<Test>::hashed_key_for(mainnet_cluster_id()))
+						.unwrap();
+				let new = decode_exact::<Cluster<AccountId32>>(&raw)
+					.expect("v7 layout, all bytes consumed");
+				assert_eq!(new.cluster_id, old.cluster_id);
+				assert_eq!(new.manager_id, old.manager_id);
+				assert_eq!(new.reserve_id, old.reserve_id);
+				assert_eq!(new.props.node_provider_auth_contract, None);
+				assert_eq!(
+					(
+						new.props.erasure_coding_required,
+						new.props.erasure_coding_total,
+						new.props.replication_total
+					),
+					(4, 12, 20)
+				);
+				assert_eq!(new.status, ClusterStatus::Activated);
+				assert_eq!(new.last_paid_era, 0);
+			});
+		}
+
+		#[test]
+		fn protocol_params_keep_shares_bond_and_delays_and_all_seven_costs_are_zero() {
+			ExtBuilder.build_and_execute(|| {
+				store_v2();
+				migrate_v2_to_v7::<Test>();
+
+				let old = mainnet_params();
+				let raw = unhashed::get_raw(&ClustersGovParams::<Test>::hashed_key_for(
+					mainnet_cluster_id(),
+				))
+				.unwrap();
+				let new = decode_exact::<ClusterProtocolParams<u128, u64, AccountId32>>(&raw)
+					.expect("v7 layout, all bytes consumed");
+				assert_eq!(new.treasury_share, old.treasury_share);
+				assert_eq!(new.validators_share, old.validators_share);
+				assert_eq!(new.cluster_reserve_share, old.cluster_reserve_share);
+				assert_eq!(new.storage_bond_size, old.storage_bond_size);
+				assert_eq!(new.storage_chill_delay, old.storage_chill_delay);
+				assert_eq!(new.storage_unbonding_delay, old.storage_unbonding_delay);
+				assert_eq!(new.customer_deposit_contract, AccountId32::from([0; 32]));
+				assert_eq!(
+					[
+						new.cost_per_mb_stored,
+						new.cost_per_mb_streamed,
+						new.cost_per_put_request,
+						new.cost_per_get_request,
+						new.cost_per_gpu_unit,
+						new.cost_per_cpu_unit,
+						new.cost_per_ram_unit,
+					],
+					[0; 7]
+				);
+			});
+		}
+
+		#[test]
+		fn cluster_nodes_are_left_byte_for_byte() {
+			ExtBuilder.build_and_execute(|| {
+				store_v2();
+				let id = mainnet_cluster_id();
+				let before: Vec<_> = (0..NODE_COUNT)
+					.map(|i| {
+						unhashed::get_raw(&ClustersNodes::<Test>::hashed_key_for(id, node_key(i)))
+							.unwrap()
+					})
+					.collect();
+				migrate_v2_to_v7::<Test>();
+				for (i, raw) in before.iter().enumerate() {
+					let after = unhashed::get_raw(&ClustersNodes::<Test>::hashed_key_for(
+						id,
+						node_key(i as u8),
+					))
+					.unwrap();
+					assert_eq!(&after, raw);
+				}
+				assert_eq!(ClustersNodes::<Test>::iter_keys().count(), NODE_COUNT as usize);
+			});
+		}
+
+		#[test]
+		fn v2_bytes_do_not_read_as_a_cluster_before_the_migration_and_do_after() {
+			ExtBuilder.build_and_execute(|| {
+				store_v2();
+				assert!(Clusters::<Test>::get(mainnet_cluster_id()).is_none());
+				assert!(ClustersGovParams::<Test>::get(mainnet_cluster_id()).is_none());
+				migrate_v2_to_v7::<Test>();
+				assert!(Clusters::<Test>::get(mainnet_cluster_id()).is_some());
+				assert!(ClustersGovParams::<Test>::get(mainnet_cluster_id()).is_some());
+			});
+		}
+
+		#[test]
+		fn a_second_run_changes_nothing() {
+			ExtBuilder.build_and_execute(|| {
+				store_v2();
+				migrate_v2_to_v7::<Test>();
+				let after_first = root();
+				migrate_v2_to_v7::<Test>();
+				assert_eq!(root(), after_first);
+			});
+		}
+
+		#[test]
+		fn it_does_nothing_from_other_on_chain_versions() {
+			for version in [0u16, 1, 3, 6, 7] {
+				ExtBuilder.build_and_execute(|| {
+					store_v2();
+					StorageVersion::new(version).put::<Pallet<Test>>();
+					let before = root();
+					migrate_v2_to_v7::<Test>();
+					assert_eq!(root(), before, "version {version}");
+				});
+			}
+		}
+
+		#[test]
+		fn a_value_with_trailing_bytes_leaves_everything_untouched() {
+			ExtBuilder.build_and_execute(|| {
+				store_v2();
+				let mut params = mainnet_params().encode();
+				params.push(0);
+				unhashed::put_raw(
+					&ClustersGovParams::<Test>::hashed_key_for(mainnet_cluster_id()),
+					&params,
+				);
+				let before = root();
+				migrate_v2_to_v7::<Test>();
+				assert_eq!(root(), before);
+				assert_eq!(StorageVersion::get::<Pallet<Test>>(), 2);
+			});
+		}
+
+		#[cfg(feature = "try-runtime")]
+		#[test]
+		fn the_try_runtime_checks_pass_on_the_first_and_second_run() {
+			ExtBuilder.build_and_execute(|| {
+				store_v2();
+				for _ in 0..2 {
+					let state = MigrateV2ToV7::<Test>::pre_upgrade().unwrap();
+					MigrateV2ToV7::<Test>::on_runtime_upgrade();
+					MigrateV2ToV7::<Test>::post_upgrade(state).unwrap();
+				}
+			});
+		}
+	}
+}

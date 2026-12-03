@@ -118,8 +118,13 @@ use polkadot_sdk::sp_std::prelude::*;
 use polkadot_sdk::sp_version::NativeVersion;
 use polkadot_sdk::sp_version::RuntimeVersion;
 use static_assertions::const_assert;
+pub mod hold_reindex;
 /// Implementations of some helper traits passed into runtime modules as associated types.
 pub mod impls;
+pub mod legacy_billing;
+pub mod mainnet_switch;
+pub mod scheduler_cleanup;
+pub mod session_keys;
 /// Constant values used within the runtime.
 use cere_runtime_common::{
 	constants::{currency::*, time::*},
