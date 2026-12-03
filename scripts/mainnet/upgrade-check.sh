@@ -529,6 +529,38 @@ command_words() {
 		NF { print }'
 }
 
+secret_words() {
+	# the values of --node-key/--password in word lists (one word per line), one per line
+	printf '%s\n' "$@" | awk '
+		take { print; take = 0; next }
+		$0 == "--node-key" || $0 == "--password" { take = 1; next }
+		/^--(node-key|password)=/ { sub(/^[^=]*=/, ""); print }'
+}
+
+mask_words() {
+	# one word per line in, with every value listed in $SECRETS (one per line) replaced by <redacted>
+	SECRETS="$1" awk '
+		BEGIN { n = split(ENVIRON["SECRETS"], s, "\n"); for (i = 1; i <= n; i++) if (s[i] != "") m[s[i]] = 1 }
+		{ w = $0; v = w; sub(/^--(node-key|password)=/, "", v)
+		  if (w in m) print "<redacted>"
+		  else if (v != w && (v in m)) print substr(w, 1, length(w) - length(v)) "<redacted>"
+		  else print w }'
+}
+
+command_drift() {
+	# two word lists (running, rendered) -> what differs, with secret values masked. Sorting separates
+	# a secret from its flag, so the values themselves are masked, not the word after a flag
+	local secrets only_new only_old
+	secrets=$(secret_words "$1" "$2")
+	only_new=$(comm -13 <(printf '%s\n' "$1" | sort) <(printf '%s\n' "$2" | sort) | mask_words "$secrets" | tr '\n' ' ')
+	only_old=$(comm -23 <(printf '%s\n' "$1" | sort) <(printf '%s\n' "$2" | sort) | mask_words "$secrets" | tr '\n' ' ')
+	if [ -z "$only_new$only_old" ]; then
+		printf 'The same words in a different order'
+	else
+		printf 'Only in the new command: %s; only in the running one: %s' "${only_new:-none}" "${only_old:-none}"
+	fi
+}
+
 pre_compose() {
 	# a recreate must mount the same data and spec directories, set every variable the service uses
 	# and render the same command as the running container (apart from --database)
@@ -602,10 +634,7 @@ EOF
 			if [ "$want_words" = "$have_words" ]; then
 				ok "a recreate renders the same command as the running node (apart from --database)"
 			else
-				local only_new only_old
-				only_new=$(comm -13 <(printf '%s\n' "$have_words" | sort) <(printf '%s\n' "$want_words" | sort) | tr '\n' ' ' | redact_args)
-				only_old=$(comm -23 <(printf '%s\n' "$have_words" | sort) <(printf '%s\n' "$want_words" | sort) | tr '\n' ' ' | redact_args)
-				fail "a recreate would change the node's command beyond --database: STOP. Only in the new command: ${only_new:-none (order changed)}; only in the running one: ${only_old:-none}"
+				fail "a recreate would change the node's command beyond --database: STOP. $(command_drift "$have_words" "$want_words")"
 			fi
 		fi
 	elif [ -n "$cmd" ]; then
