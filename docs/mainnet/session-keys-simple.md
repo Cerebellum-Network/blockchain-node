@@ -1,7 +1,7 @@
 <!--
 MAINTAINER NOTES. Short version of session-key-update.md (guide #2) for operators who set up their node
 with Cere's earlier validator guide. The full guide stays the reference. Placeholders, as in the full
-guide: <E_SPEC_VERSION> (P1), <APPS_URL> (P3), <SUPPORT_CHANNEL> (P4). The helper URL is pinned to commit 8ba7fc89,
+guide: <E_SPEC_VERSION> (P1), <APPS_URL> (P3), <SUPPORT_CHANNEL> (P4). The helper URL is pinned to commit ff56a09f,
 which added the helper; merge with a merge commit so it stays in dev history. The link to session-key-update.md works once PR #844 (the full guide #2) is merged.
 -->
 
@@ -30,7 +30,7 @@ On the server, in the folder you start your node from:
 
 ```sh
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8ba7fc89895b6ff89aaec1a5f90e9a31a79c2e51/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/ff56a09f28cf8f1df87f27fe3c4c58ee6549d40e/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
 sudo bash cere-upgrade-helper.sh insert-key
 ```
 
@@ -58,7 +58,9 @@ your **stash** account and press `+`. Note the four values `grandpa`, `babe`, `i
 Submit and sign with the stash.
 
 If your stash is kept offline behind a proxy, use `proxy` → `proxy` from the proxy account instead, with
-`real` = your stash and `call` = the `session.setKeys` above.
+`real` = your stash and `call` = the `session.setKeys` above. Afterwards, check that the events include
+`proxy.ProxyExecuted` with `Ok`: the outer transaction can succeed while the inner call failed. A proxy
+with a delay cannot use `proxy.proxy` directly; it has to announce the call first (see the full guide).
 
 ## Step 4: check
 
@@ -67,7 +69,11 @@ the other four unchanged. The new key is used from the session after next (withi
 
 ## If something goes wrong
 
-- **`DuplicatedKey`**: check that you signed with the stash (or through `proxy.proxy` with `real` = your
-  stash). A call from any other account always fails this way; submit it again from the stash with the
-  same key. If it was the stash, run `insert-key` again for a fresh key and submit that.
+- **`DuplicatedKey`**: check two things, in this order.
+  1. You signed with the stash (or through `proxy.proxy` with `real` = your stash). A call from any
+     other account always fails this way. Submit it again from the stash, with the same key.
+  2. The four keys you copied in Step 2 are your **stash's** `nextKeys`, not another account's. Copy them
+     again from the stash and submit again, with the same new key.
+  Only if both are right and the call still fails, someone may have copied your new key from an earlier
+  pending transaction: run `insert-key` once more for a fresh key and submit that.
 - Anything else: contact us at `<SUPPORT_CHANNEL>` before you change any other key.

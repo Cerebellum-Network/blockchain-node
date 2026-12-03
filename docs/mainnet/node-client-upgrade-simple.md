@@ -2,7 +2,7 @@
 MAINTAINER NOTES. Short version of node-client-upgrade.md for operators who set up their node with Cere's
 earlier validator guide (nodes-installation-scripts). The full guide stays the reference; every case the
 helper refuses sends the reader there. Placeholders, as in the full guide: <R_DEADLINE> (P8),
-<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 8ba7fc89, which added the helper; merge with a merge commit so it stays in dev history.
+<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit ff56a09f, which added the helper; merge with a merge commit so it stays in dev history.
 -->
 
 # Upgrade your Cere Mainnet node to 8.7.0 (short version)
@@ -11,7 +11,7 @@ For: Cere Mainnet validators and node operators who run their node with Docker C
 instructions set it up:
 
 - Cere's 2024 validator instructions: a folder `~/cere-network` with a `.env` file and a container
-  `cere_validator_node`. Most validators have this.
+  `cere_validator_node`. This is probably the most common setup.
 - Cere's earlier public guide: a folder `nodes-installation-scripts` with `configs/.env.mainnet`.
 
 The helper recognises which one you have from the files themselves. If you set up your node another
@@ -36,7 +36,7 @@ On the server, go to the folder you start your node from and download the helper
 
 ```sh
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8ba7fc89895b6ff89aaec1a5f90e9a31a79c2e51/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/ff56a09f28cf8f1df87f27fe3c4c58ee6549d40e/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
 
 ## Step 2: let it look at your setup
@@ -48,8 +48,9 @@ sudo bash cere-upgrade-helper.sh detect
 It shows what it found: your node's container, which settings file it uses (`.env` or
 `configs/.env.mainnet`), where your data is, and which database you use. It changes nothing.
 
-If it prints `STOP:`, the helper does not recognise your setup. Use the
-[full guide](node-client-upgrade.md) instead.
+If it prints `STOP:`, the helper does not recognise your setup, or found something it will not upgrade
+(for example a node on client 4.x or older). Use the [full guide](node-client-upgrade.md) instead, or
+contact us.
 
 Running it with `sudo` is fine. The helper reads your node's folders from the running container itself,
 not from settings in your shell, and writes them into the settings file, so they cannot get lost.
@@ -77,8 +78,9 @@ The helper:
 4. saves copies of your settings files;
 5. sets the new version and the database setting the new client needs, and records your node's data
    and chain-spec folders in the settings file if they are not there yet;
-6. checks that restarting would keep the same data folder, the same keys and every setting. **If not, it
-   puts your files back and stops without touching the node**;
+6. checks that restarting would keep the same data folder, the same keys, every setting and the same
+   command line (only the database setting may be added), using every compose file your node was
+   started with. **If not, it puts your settings file back and stops without touching the node**;
 7. restarts your node on 8.7.0;
 8. waits for it to start and checks it.
 
@@ -109,4 +111,5 @@ Then contact us at `<SUPPORT_CHANNEL>`. Please do not delete or move any data.
 - **Never run your old and new node at the same time.** Two nodes signing with the same keys is an
   offence that can be slashed. The helper replaces the old container; do not start another copy.
 - **Never post the output of `docker inspect` or your node's full command line anywhere public.** It can
-  contain your node's private network key. If we ask for details, send the helper's output only.
+  contain your node's private network key. If we ask for details, send the helper's output only: it hides
+  node keys.
