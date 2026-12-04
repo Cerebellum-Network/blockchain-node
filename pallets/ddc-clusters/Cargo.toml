@@ -24,6 +24,7 @@ ddc-primitives.workspace = true
 pallet-ddc-nodes.workspace = true
 
 [dev-dependencies]
+polkadot-sdk = { workspace = true, default-features = true, features = ["frame-benchmarking", "pallet-balances", "pallet-contracts", "pallet-insecure-randomness-collective-flip", "pallet-timestamp", "pallet-transaction-payment", "sp-core", "sp-io"] }
 hex-literal = { workspace = true, default-features = true }
 pallet-balances = { workspace = true, default-features = true }
 pallet-insecure-randomness-collective-flip = { workspace = true, default-features = true }
