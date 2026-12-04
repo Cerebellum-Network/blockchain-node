@@ -1,7 +1,7 @@
 <!--
 MAINTAINER NOTES. Short version of session-key-update.md (guide #2) for operators who set up their node
 with Cere's earlier validator guide. The full guide stays the reference. Placeholders, as in the full
-guide: <SUPPORT_CHANNEL> (P4); P1 (81000) and P3 (the Apps link) are filled. The helper URL is pinned to commit 6de07b2d,
+guide: <SUPPORT_CHANNEL> (P4); P1 (81000) and P3 (the Apps link) are filled. The helper URL is pinned to commit 98ced8d6,
 which added the helper; merge with a merge commit so it stays in dev history. The link to session-key-update.md resolves (#844 is merged).
 -->
 
@@ -27,8 +27,8 @@ Your other four keys stay exactly as they are.
 ## Is this safe to run?
 
 The helper is open source, in Cere's public `blockchain-node` repository:
-[the helper at commit `6de07b2d`](https://github.com/Cerebellum-Network/blockchain-node/blob/6de07b2daf1ada72e84f51d5cf0bc0bdd101b0a8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh). To confirm your copy is exactly that one,
-`sha256sum cere-upgrade-helper.sh` must print `38d0a5b866aad0ddcd8e06ed0c0338e1b48b8883b1944fd2e31401b2947ce9be`.
+[the helper at commit `98ced8d6`](https://github.com/Cerebellum-Network/blockchain-node/blob/98ced8d67b3b2417c814c30dfe363200c873d84b/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh). To confirm your copy is exactly that one,
+`sha256sum cere-upgrade-helper.sh` must print `689d98e3ad654a237dc613bcd66bddbcfc85dd533cc4d6e1831a18a7b11e80d3`.
 
 When it creates your new key, the helper generates the key and puts it into your node's keystore inside a short-lived
 container that has **no network and no log driver**. It uses your node's own image and binary, and the container sees
@@ -48,20 +48,24 @@ On the server, in the folder you start your node from:
 
 ```sh
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/6de07b2daf1ada72e84f51d5cf0bc0bdd101b0a8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98ced8d67b3b2417c814c30dfe363200c873d84b/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
 sudo bash cere-upgrade-helper.sh insert-key --stash <your stash address>   # refuses before the runtime upgrade
 ```
 
-If you download it again, `sha256sum cere-upgrade-helper.sh` must print `38d0a5b866aad0ddcd8e06ed0c0338e1b48b8883b1944fd2e31401b2947ce9be`.
+If you download it again, `sha256sum cere-upgrade-helper.sh` must print `689d98e3ad654a237dc613bcd66bddbcfc85dd533cc4d6e1831a18a7b11e80d3`.
 
-The helper creates a new key, puts it into your node's keystore and checks that it is there. It then reads
-your stash's four current keys from the chain, checks that this node holds them, and prints **all five
-values to paste in Step 3**, plus the same keys as one value in case a form asks for that. If this node
+The helper creates a new key, puts it into your node's keystore and checks that the key file is there.
+It then reads your stash's four current keys from the chain through your node's own RPC (on this
+server's local address, `127.0.0.1`), checks that this node holds them (it asks the node, or, if the
+node's RPC allows only safe methods, looks for the key files), and prints **all five values to paste
+in Step 3**, plus the same keys as one value in case a form asks for that. If this node
 does not hold them, the address is not this node's stash (for example a controller): the helper says so
 and prints nothing to paste. These are public keys only. The secret part is never
 shown, logged or stored anywhere except your node's keystore; you do not need it.
 
-If it prints `STOP:` because the runtime upgrade has not happened yet, wait for it. Any other `STOP:`:
+If it prints `STOP:` because the runtime upgrade has not happened yet, wait for it. If it prints `STOP:`
+because nothing answers on your node's RPC, check that the node is running and has finished starting
+(`docker ps`, `docker logs --tail 20 <container>`), then run the same command again. Any other `STOP:`:
 see the full guide, or contact us at `<SUPPORT_CHANNEL>`.
 
 **Do not use "rotate keys" (`author_rotateKeys`)**: it replaces all five keys and can stop your
@@ -93,7 +97,8 @@ with a delay cannot use `proxy.proxy` directly; it has to announce the call firs
 ## Step 4: check
 
 Look at `session` → `nextKeys` for your stash again. The fifth value must now be your new public key and
-the other four unchanged. The new key is used from the session after next (within about 8 hours).
+the other four unchanged. Sessions last 4 hours. The new key is queued at the next session change and
+used from the one after it, so it is in use within about 8 hours of your transaction (at least 4).
 
 This key lets your validator take part in DDC verification. It does so only once Cere has added your
 validator to the list of validators allowed to do it. Cere does this after you set the key; you do

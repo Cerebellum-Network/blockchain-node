@@ -257,28 +257,39 @@ show() {
 
 sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
 
+kept_check_path() { printf '%s/upgrade-check-%s.sh' "$(cd "$(dirname "$0")" && pwd)" "${CHECK_SCRIPT_SHA256:0:12}"; }
+
 check_script() {
 	# S2: only a check script with the expected SHA-256 runs. A copy next to the helper (or one directory up) is used
 	# only if it matches; otherwise the pinned one is downloaded and verified.
-	local here f kept
+	# R1: the helper never runs that file in place. It copies it into its own work directory (mktemp -d: mode 0700,
+	# owned by the user running the helper, root under sudo), checks the copy's SHA-256 again and runs only that copy,
+	# so changing the file in your directory while the helper runs has no effect.
+	local here f src="" kept private="$WORK/upgrade-check.verified.sh"
 	here=$(cd "$(dirname "$0")" && pwd)
-	# a verified copy is kept next to the helper under a name with its checksum, so the commands the helper prints
-	# keep working after it exits
-	kept="$here/upgrade-check-${CHECK_SCRIPT_SHA256:0:12}.sh"
+	# a verified copy is also kept next to the helper, so the commands the helper prints for you keep working
+	kept=$(kept_check_path)
 	for f in "$kept" "$here/upgrade-check.sh" "$here/../upgrade-check.sh"; do
 		[ -f "$f" ] || continue
-		if [ "$(sha256_of "$f")" = "$CHECK_SCRIPT_SHA256" ]; then printf '%s' "$f"; return; fi
+		if [ "$(sha256_of "$f")" = "$CHECK_SCRIPT_SHA256" ]; then src="$f"; break; fi
 		say "note: ignoring $f: it is not the check script this helper was built with (it uses its own)" >&2
 	done
-	if [ ! -f "$WORK/upgrade-check.sh" ]; then
-		curl -fsSL -o "$WORK/upgrade-check.sh" "$CHECK_SCRIPT_URL" || die "cannot download the check script from $CHECK_SCRIPT_URL: nothing was changed"
+	if [ -z "$src" ]; then
+		curl -fsSL -o "$WORK/upgrade-check.download" "$CHECK_SCRIPT_URL" || die "cannot download the check script from $CHECK_SCRIPT_URL: nothing was changed"
+		src="$WORK/upgrade-check.download"
+		if [ "$(sha256_of "$src")" = "$CHECK_SCRIPT_SHA256" ]; then
+			cp "$src" "$kept" 2>/dev/null && chmod 644 "$kept"
+		elif [ -z "$DEV" ] || [ -n "$CHECK_SCRIPT_SHA256_SET" ]; then
+			die "the check script from $CHECK_SCRIPT_URL does not have the SHA-256 this helper expects ($CHECK_SCRIPT_SHA256): it will not run it. Nothing was changed; contact us"
+		fi
 	fi
-	if [ "$(sha256_of "$WORK/upgrade-check.sh")" != "$CHECK_SCRIPT_SHA256" ]; then
-		[ -n "$DEV" ] && [ -z "$CHECK_SCRIPT_SHA256_SET" ] && { say "WARNING (--dev): running an unverified check script from $CHECK_SCRIPT_URL" >&2; printf '%s' "$WORK/upgrade-check.sh"; return; }
-		die "the check script from $CHECK_SCRIPT_URL does not have the SHA-256 this helper expects ($CHECK_SCRIPT_SHA256): it will not run it. Nothing was changed; contact us"
+	cp "$src" "$private" || die "cannot copy the check script into $WORK: nothing was changed"
+	chmod 500 "$private"
+	if [ "$(sha256_of "$private")" != "$CHECK_SCRIPT_SHA256" ]; then
+		[ -n "$DEV" ] && [ -z "$CHECK_SCRIPT_SHA256_SET" ] || die "the check script changed while the helper copied it: nothing was changed; run the helper again"
+		say "WARNING (--dev): running an unverified check script from $CHECK_SCRIPT_URL" >&2
 	fi
-	cp "$WORK/upgrade-check.sh" "$kept" 2>/dev/null && chmod 644 "$kept" && { printf '%s' "$kept"; return; }
-	printf '%s' "$WORK/upgrade-check.sh"
+	printf '%s' "$private"
 }
 
 set_env_line() {
@@ -459,7 +470,8 @@ upgrade() {
 	else
 		say ""
 		say "The check above reported a FAIL. If the node is still catching up, run the same check again in a few minutes:"
-		say "  bash $check ${post_args[*]}"
+		say "  bash $(kept_check_path) ${post_args[*]}"
+		say "  (that copy is in your directory: first check that sha256sum $(kept_check_path) prints $CHECK_SCRIPT_SHA256)"
 		say "To go back to your previous version: $0 rollback --dir $DIR"
 		exit 1
 	fi
@@ -496,13 +508,19 @@ rollback() {
 
 # ---------- insert-key ----------
 
+node_rpc_port() {
+	# the host port the node's RPC is published on, or nothing
+	{ docker port "$CONTAINER" "$NODE_RPC_PORT_IN_CONTAINER" 2>/dev/null || true; } | sed -n 's/^.*:\([0-9][0-9]*\)$/\1/p' | head -1
+}
+
 check_release_runtime() {
 	# the fifth key exists only from the release runtime on; before it, session.setKeys has no place for it
-	local port spec=""
-	port=$(docker port "$CONTAINER" "$NODE_RPC_PORT_IN_CONTAINER" 2>/dev/null | sed -n 's/^.*:\([0-9][0-9]*\)$/\1/p' | head -1)
+	local port spec="" out rc=0
+	port=$(node_rpc_port)
 	if [ -n "$port" ] && command -v curl >/dev/null 2>&1; then
-		spec=$(curl -s -m 10 -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' "http://127.0.0.1:$port" |
-			sed -n 's/.*"specVersion":\([0-9][0-9]*\).*/\1/p')
+		out=$(curl -s -m 10 -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' "http://127.0.0.1:$port") || rc=$?
+		[ "$rc" -eq 0 ] || die "your node publishes its RPC on 127.0.0.1:$port, but nothing answers there (curl exit code $rc). The helper needs it to read the runtime version and your stash's keys. Check that the node is running and has finished starting (docker ps; docker logs --tail 20 $CONTAINER) and that nothing on this server blocks 127.0.0.1:$port, then run this again. Nothing was changed"
+		spec=$(printf '%s' "$out" | sed -n 's/.*"specVersion":\([0-9][0-9]*\).*/\1/p')
 	fi
 	if [ -n "$spec" ]; then
 		[ "$spec" -ge "$RELEASE_SPEC_VERSION" ] || die "Mainnet runs runtime spec $spec. This key is used only from spec $RELEASE_SPEC_VERSION on, after the runtime upgrade: run insert-key then"
@@ -517,9 +535,9 @@ check_release_runtime() {
 node_rpc() {
 	# METHOD PARAMS_JSON -> the JSON response of the node's own RPC (its published 9944), or nothing
 	local port
-	port=$(docker port "$CONTAINER" "$NODE_RPC_PORT_IN_CONTAINER" 2>/dev/null | sed -n 's/^.*:\([0-9][0-9]*\)$/\1/p' | head -1)
+	port=$(node_rpc_port)
 	[ -n "$port" ] && command -v curl >/dev/null 2>&1 || return 0
-	curl -s -m 20 -H 'Content-Type: application/json' -d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2}" "http://127.0.0.1:$port"
+	curl -s -m 20 -H 'Content-Type: application/json' -d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2}" "http://127.0.0.1:$port" || true
 }
 
 stash_public_hex() {
@@ -587,7 +605,7 @@ show_set_keys_values() {
 	local stash="$1" new_public="$2" value i v
 	value=$(stash_session_keys "$stash")
 	if [ -z "$value" ]; then
-		say "Could not read the current keys of $stash through this node (python3 missing, an invalid address, or no keys for it)."
+		say "Could not read the current keys of $stash through this node (its RPC not published on this server, python3 missing, an invalid address, or no keys for it)."
 		say "Check the address, or copy the four keys from Polkadot.js (docs/mainnet/session-keys-simple.md, step 2)."
 		return 0
 	fi
@@ -624,9 +642,11 @@ insert_key() {
 	# binary. Inside it the phrase lives in a bash variable and a 0600 file in that container's own /dev/shm (memory),
 	# which is overwritten and disappears with the container. The image has only bash and cere, so this uses bash
 	# builtins only. Only the public key comes back.
-	local image
+	local image platform
 	image=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")
-	public=$(docker run --rm -i --log-driver none --network none --volumes-from "$CONTAINER" --entrypoint bash "$image" \
+	# the image's own platform: without it Docker warns on a host of another architecture (e.g. amd64 under emulation)
+	platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null || true)
+	public=$(docker run --rm -i --log-driver none --network none ${platform:+--platform "$platform"} --volumes-from "$CONTAINER" --entrypoint bash "$image" \
 		-s -- "$BASE_IN_CONTAINER" "$CHAIN_ARG" "$KEYSTORE_ARG" "$DDC_KEY_TYPE" <<'IN_CONTAINER'
 set +x
 set -eu
