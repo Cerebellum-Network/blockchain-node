@@ -294,8 +294,10 @@ check_script() {
 
 set_env_line() {
 	# set KEY=VALUE in the env file, keeping every other line as it is
-	local key="$1" value="$2" file="$3" tmp
-	tmp=$(mktemp "$file.XXXXXX")
+	local key="$1" value="$2" file="$3" tmp mode
+	mode=$(stat -c %a "$file" 2>/dev/null || stat -f %Lp "$file" 2>/dev/null || echo 600)
+	# the rewrite holds NODE_KEY: owner-only from creation, whatever the settings file's own mode
+	tmp=$(umask 077 && mktemp "$file.XXXXXX")
 	ENV_TMP="$tmp"
 	if grep -q "^$key=" "$file"; then
 		awk -v k="$key" -v v="$value" 'index($0, k "=") == 1 { print k "=" v; next } { print }' "$file" > "$tmp"
@@ -303,9 +305,19 @@ set_env_line() {
 		cat "$file" > "$tmp"
 		printf '%s=%s\n' "$key" "$value" >> "$tmp"
 	fi
-	chmod --reference="$file" "$tmp" 2>/dev/null || chmod "$(stat -f %Lp "$file" 2>/dev/null || echo 600)" "$tmp"
 	mv "$tmp" "$file"
 	ENV_TMP=""
+	chmod "$mode" "$file"
+}
+
+node_log_tail() {
+	# the node's last log lines, masked like everything else the helper prints: a bash syntax error in the node's
+	# own command makes bash echo the whole line, --node-key value included
+	local out key
+	out=$(docker logs --tail 20 "$CONTAINER" 2>&1 | redact)
+	key=$(env_value NODE_KEY "$ENV_FILE" 2>/dev/null || true)
+	[ -n "$key" ] && out=${out//"$key"/<redacted>}
+	printf '%s' "$out"
 }
 
 wait_for_node() {
@@ -316,7 +328,7 @@ wait_for_node() {
 	while [ "$waited" -lt "$START_WAIT_SECS" ]; do
 		[ "$(docker inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = "true" ] ||
 			die "the node stopped. Its last log lines:
-$(docker logs --tail 20 "$CONTAINER" 2>&1)
+$(node_log_tail)
 Run '$0 rollback --dir $DIR' to go back"
 		if docker logs --since "$started" "$CONTAINER" 2>&1 | grep -qF "$STATUS_LOG_TEXT"; then
 			say "node is up after ${waited}s"
@@ -341,7 +353,7 @@ watch_node() {
 			"true false $restarts") ;;
 			*" true "*) die "the node was killed for lack of memory (OOM). Validators need at least 16 GB of RAM. Run '$0 rollback --dir $DIR' to go back, then add memory" ;;
 			*) die "the node stopped or restarted during the first $((WATCH_SECS / 60)) minutes. Its last log lines:
-$(docker logs --tail 20 "$CONTAINER" 2>&1)
+$(node_log_tail)
 Run '$0 rollback --dir $DIR' to go back" ;;
 		esac
 	done
@@ -424,6 +436,7 @@ upgrade() {
 	for f in "${fills[@]+"${fills[@]}"}"; do say "  $ENV_FILE: add $f (the folder the running node uses)"; done
 	say "  then: recreate $SERVICE with the release image (the node restarts once)"
 	if [ -f "$ENV_FILE$BACKUP_SUFFIX" ]; then say "  backup: keeping the one from your first upgrade run, $ENV_FILE$BACKUP_SUFFIX"
+	elif [ -f "$ENV_FILE$OLD_BACKUP_SUFFIX" ]; then say "  backup: keeping the one from your first upgrade run, renamed to $ENV_FILE$BACKUP_SUFFIX"
 	else say "  backup: $ENV_FILE$BACKUP_SUFFIX"; fi
 	confirm "Go ahead?"
 
@@ -435,11 +448,12 @@ upgrade() {
 
 	step "Backing up"
 	# a second run keeps the first backup: that one holds the settings from before any upgrade
+	adopt_old_backup
 	if [ ! -f "$ENV_FILE$BACKUP_SUFFIX" ]; then
-		cp -p "$ENV_FILE" "$ENV_FILE$BACKUP_SUFFIX"
+		(umask 077 && cp "$ENV_FILE" "$ENV_FILE$BACKUP_SUFFIX")
 		chmod 600 "$ENV_FILE$BACKUP_SUFFIX"
 	fi
-	cp -p "$ENV_FILE" "$WORK/env.before-this-run"
+	(umask 077 && cp "$ENV_FILE" "$WORK/env.before-this-run")
 
 	step "Changing the settings"
 	set_env_line VERSION "$RELEASE_TAG" "$ENV_FILE"
@@ -451,7 +465,7 @@ upgrade() {
 	recheck=$(bash "$check" pre --docker "$CONTAINER" --compose-dir "$DIR" --env-file "$ENV_FILE" --require-command-compare 2>&1) || rc=$?
 	printf '%s\n' "$recheck" | grep -E '^(FAIL|WARN)|recreate|does not set|every variable|compose files' || true
 	if [ "$rc" -ne 0 ]; then
-		cp -p "$WORK/env.before-this-run" "$ENV_FILE"
+		cat "$WORK/env.before-this-run" > "$ENV_FILE"
 		die "the check found a problem (FAIL above): a recreate would not keep this node's data, keys or settings. $ENV_FILE is restored and the node was not touched"
 	fi
 
@@ -477,16 +491,25 @@ upgrade() {
 	fi
 }
 
+adopt_old_backup() {
+	# an earlier helper's backup (the env file's own mode) becomes the one backup, owner-only
+	if [ ! -f "$ENV_FILE$BACKUP_SUFFIX" ] && [ -f "$ENV_FILE$OLD_BACKUP_SUFFIX" ]; then
+		mv "$ENV_FILE$OLD_BACKUP_SUFFIX" "$ENV_FILE$BACKUP_SUFFIX"
+	fi
+	[ -f "$ENV_FILE$BACKUP_SUFFIX" ] && chmod 600 "$ENV_FILE$BACKUP_SUFFIX"
+	return 0
+}
+
 rollback() {
 	detect
-	[ -f "$ENV_FILE$BACKUP_SUFFIX" ] || { [ -f "$ENV_FILE$OLD_BACKUP_SUFFIX" ] && mv "$ENV_FILE$OLD_BACKUP_SUFFIX" "$ENV_FILE$BACKUP_SUFFIX" && chmod 600 "$ENV_FILE$BACKUP_SUFFIX"; } ||
-		die "no backup from an upgrade found next to $ENV_FILE"
+	adopt_old_backup
+	[ -f "$ENV_FILE$BACKUP_SUFFIX" ] || die "no backup from an upgrade found next to $ENV_FILE"
 	say "restore $ENV_FILE from $ENV_FILE$BACKUP_SUFFIX and recreate $SERVICE"
 	confirm "Go back?"
 	local check rc=0 recheck
 	check=$(check_script)
-	cp -p "$ENV_FILE" "$WORK/env.before-rollback"
-	cp -p "$ENV_FILE$BACKUP_SUFFIX" "$ENV_FILE"
+	(umask 077 && cp "$ENV_FILE" "$WORK/env.before-rollback")
+	cat "$ENV_FILE$BACKUP_SUFFIX" > "$ENV_FILE"
 	# keep the volume sources the upgrade wrote: the same folders the running node mounts
 	local v host
 	for v in "$DATA_VAR:$DATA_HOST" "$SPEC_VAR:$SPEC_HOST"; do
@@ -498,7 +521,7 @@ rollback() {
 	recheck=$(bash "$check" pre --docker "$CONTAINER" --compose-dir "$DIR" --env-file "$ENV_FILE" --node-may-be-down 2>&1) || rc=$?
 	printf '%s\n' "$recheck" | grep -E '^(FAIL|WARN)|recreate|does not set|every variable|compose files' || true
 	if [ "$rc" -ne 0 ]; then
-		cp -p "$WORK/env.before-rollback" "$ENV_FILE"
+		cat "$WORK/env.before-rollback" > "$ENV_FILE"
 		die "the check found a problem (FAIL above): going back now would not keep this node's data, keys or settings. Nothing was changed"
 	fi
 	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE"
