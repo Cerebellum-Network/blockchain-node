@@ -1,7 +1,7 @@
 <!--
 MAINTAINER NOTES. Short version of session-key-update.md (guide #2) for operators who set up their node
 with Cere's earlier validator guide. The full guide stays the reference. Placeholders, as in the full
-guide: <SUPPORT_CHANNEL> (P4); P1 (81000) and P3 (the Apps link) are filled. The helper URL is pinned to commit 98ced8d6,
+guide: <SUPPORT_CHANNEL> (P4); P1 (81000) and P3 (the Apps link) are filled. The helper URL is pinned to commit bceccf6e,
 which added the helper; merge with a merge commit so it stays in dev history. The link to session-key-update.md resolves (#844 is merged).
 -->
 
@@ -26,9 +26,14 @@ Your other four keys stay exactly as they are.
 
 ## Is this safe to run?
 
+**The helper leaves no secret in any log, in its output or in a file of its own. The new key's secret phrase exists
+only in the memory of the key-generation container (no network, no Docker log) until your node's own binary writes it
+into your node's keystore, where every session key lives. `insert-key` does not change your settings file and makes no
+backup of it.**
+
 The helper is open source, in Cere's public `blockchain-node` repository:
-[the helper at commit `98ced8d6`](https://github.com/Cerebellum-Network/blockchain-node/blob/98ced8d67b3b2417c814c30dfe363200c873d84b/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh). To confirm your copy is exactly that one,
-`sha256sum cere-upgrade-helper.sh` must print `689d98e3ad654a237dc613bcd66bddbcfc85dd533cc4d6e1831a18a7b11e80d3`.
+[the helper at commit `bceccf6e`](https://github.com/Cerebellum-Network/blockchain-node/blob/bceccf6e44eb6cfff425905260a2994fad3a0ba8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh). To confirm your copy is exactly that one,
+`sha256sum cere-upgrade-helper.sh` must print `3e8bc63719d504fb97185303878f24cec8ce9a73053c76c67ce172bbd4e77116`.
 
 When it creates your new key, the helper generates the key and puts it into your node's keystore inside a short-lived
 container that has **no network and no log driver**. It uses your node's own image and binary, and the container sees
@@ -48,11 +53,11 @@ On the server, in the folder you start your node from:
 
 ```sh
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98ced8d67b3b2417c814c30dfe363200c873d84b/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/bceccf6e44eb6cfff425905260a2994fad3a0ba8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
 sudo bash cere-upgrade-helper.sh insert-key --stash <your stash address>   # refuses before the runtime upgrade
 ```
 
-If you download it again, `sha256sum cere-upgrade-helper.sh` must print `689d98e3ad654a237dc613bcd66bddbcfc85dd533cc4d6e1831a18a7b11e80d3`.
+If you download it again, `sha256sum cere-upgrade-helper.sh` must print `3e8bc63719d504fb97185303878f24cec8ce9a73053c76c67ce172bbd4e77116`.
 
 The helper creates a new key, puts it into your node's keystore and checks that the key file is there.
 It then reads your stash's four current keys from the chain through your node's own RPC (on this
