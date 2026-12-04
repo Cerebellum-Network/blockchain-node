@@ -35,6 +35,15 @@ point. Upgrading now changes nothing on chain and keeps your keys and data.
 
 ## Is this safe to run?
 
+**The helper leaves no secret in any log, in its output or in a temporary file. A new key's secret phrase exists only
+in the memory of the key-generation container (no network, no Docker log) until your node's own binary writes it into
+your node's keystore. `NODE_KEY` and any `--node-key` value are masked in everything the helper prints. Its temporary
+files, which hold a copy of your settings file while it runs, are readable only by their owner and are removed when it
+exits, also when you stop it with Ctrl-C (not if the server loses power or the helper is killed with `kill -9`).
+Afterwards your secrets are where they were before (your settings file, Docker's record of your node container, your
+node's keystore), plus one backup of your settings file, which contains `NODE_KEY` and is readable only by its
+owner.**
+
 The helper and the check it runs are open source, in Cere's public `blockchain-node` repository:
 [the helper at commit `98ced8d6`](https://github.com/Cerebellum-Network/blockchain-node/blob/98ced8d67b3b2417c814c30dfe363200c873d84b/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `98350633`](https://github.com/Cerebellum-Network/blockchain-node/blob/98350633d419dc23945223645480200f74a3fa35/scripts/mainnet/upgrade-check.sh).
 You can read every line before you run them.

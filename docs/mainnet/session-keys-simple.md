@@ -26,6 +26,11 @@ Your other four keys stay exactly as they are.
 
 ## Is this safe to run?
 
+**The helper leaves no secret in any log, in its output or in a file of its own. The new key's secret phrase exists
+only in the memory of the key-generation container (no network, no Docker log) until your node's own binary writes it
+into your node's keystore, where every session key lives. `insert-key` does not change your settings file and makes no
+backup of it.**
+
 The helper is open source, in Cere's public `blockchain-node` repository:
 [the helper at commit `98ced8d6`](https://github.com/Cerebellum-Network/blockchain-node/blob/98ced8d67b3b2417c814c30dfe363200c873d84b/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh). To confirm your copy is exactly that one,
 `sha256sum cere-upgrade-helper.sh` must print `689d98e3ad654a237dc613bcd66bddbcfc85dd533cc4d6e1831a18a7b11e80d3`.
