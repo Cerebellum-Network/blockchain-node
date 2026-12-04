@@ -508,13 +508,19 @@ rollback() {
 
 # ---------- insert-key ----------
 
+node_rpc_port() {
+	# the host port the node's RPC is published on, or nothing
+	{ docker port "$CONTAINER" "$NODE_RPC_PORT_IN_CONTAINER" 2>/dev/null || true; } | sed -n 's/^.*:\([0-9][0-9]*\)$/\1/p' | head -1
+}
+
 check_release_runtime() {
 	# the fifth key exists only from the release runtime on; before it, session.setKeys has no place for it
-	local port spec=""
-	port=$(docker port "$CONTAINER" "$NODE_RPC_PORT_IN_CONTAINER" 2>/dev/null | sed -n 's/^.*:\([0-9][0-9]*\)$/\1/p' | head -1)
+	local port spec="" out rc=0
+	port=$(node_rpc_port)
 	if [ -n "$port" ] && command -v curl >/dev/null 2>&1; then
-		spec=$(curl -s -m 10 -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' "http://127.0.0.1:$port" |
-			sed -n 's/.*"specVersion":\([0-9][0-9]*\).*/\1/p')
+		out=$(curl -s -m 10 -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"state_getRuntimeVersion","params":[]}' "http://127.0.0.1:$port") || rc=$?
+		[ "$rc" -eq 0 ] || die "your node publishes its RPC on 127.0.0.1:$port, but nothing answers there (curl exit code $rc). The helper needs it to read the runtime version and your stash's keys. Check that the node is running and has finished starting (docker ps; docker logs --tail 20 $CONTAINER) and that nothing on this server blocks 127.0.0.1:$port, then run this again. Nothing was changed"
+		spec=$(printf '%s' "$out" | sed -n 's/.*"specVersion":\([0-9][0-9]*\).*/\1/p')
 	fi
 	if [ -n "$spec" ]; then
 		[ "$spec" -ge "$RELEASE_SPEC_VERSION" ] || die "Mainnet runs runtime spec $spec. This key is used only from spec $RELEASE_SPEC_VERSION on, after the runtime upgrade: run insert-key then"
@@ -529,9 +535,9 @@ check_release_runtime() {
 node_rpc() {
 	# METHOD PARAMS_JSON -> the JSON response of the node's own RPC (its published 9944), or nothing
 	local port
-	port=$(docker port "$CONTAINER" "$NODE_RPC_PORT_IN_CONTAINER" 2>/dev/null | sed -n 's/^.*:\([0-9][0-9]*\)$/\1/p' | head -1)
+	port=$(node_rpc_port)
 	[ -n "$port" ] && command -v curl >/dev/null 2>&1 || return 0
-	curl -s -m 20 -H 'Content-Type: application/json' -d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2}" "http://127.0.0.1:$port"
+	curl -s -m 20 -H 'Content-Type: application/json' -d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2}" "http://127.0.0.1:$port" || true
 }
 
 stash_public_hex() {
@@ -599,7 +605,7 @@ show_set_keys_values() {
 	local stash="$1" new_public="$2" value i v
 	value=$(stash_session_keys "$stash")
 	if [ -z "$value" ]; then
-		say "Could not read the current keys of $stash through this node (python3 missing, an invalid address, or no keys for it)."
+		say "Could not read the current keys of $stash through this node (its RPC not published on this server, python3 missing, an invalid address, or no keys for it)."
 		say "Check the address, or copy the four keys from Polkadot.js (docs/mainnet/session-keys-simple.md, step 2)."
 		return 0
 	fi
@@ -636,9 +642,11 @@ insert_key() {
 	# binary. Inside it the phrase lives in a bash variable and a 0600 file in that container's own /dev/shm (memory),
 	# which is overwritten and disappears with the container. The image has only bash and cere, so this uses bash
 	# builtins only. Only the public key comes back.
-	local image
+	local image platform
 	image=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")
-	public=$(docker run --rm -i --log-driver none --network none --volumes-from "$CONTAINER" --entrypoint bash "$image" \
+	# the image's own platform: without it Docker warns on a host of another architecture (e.g. amd64 under emulation)
+	platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null || true)
+	public=$(docker run --rm -i --log-driver none --network none ${platform:+--platform "$platform"} --volumes-from "$CONTAINER" --entrypoint bash "$image" \
 		-s -- "$BASE_IN_CONTAINER" "$CHAIN_ARG" "$KEYSTORE_ARG" "$DDC_KEY_TYPE" <<'IN_CONTAINER'
 set +x
 set -eu
