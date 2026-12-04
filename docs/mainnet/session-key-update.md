@@ -93,8 +93,8 @@ left) must be **81000 or higher** <!-- P1 -->. Before that, this procedure does 
 This guide runs only a few commands on your server, all of them yours to read before you run them:
 
 - **Step 1** runs `cere key generate` from the official image `cerebellumnetwork/pos-node:8.7.0` (the same image
-  as the client upgrade; its digest is in the table below). It prints the new key's secret phrase and public key in
-  your terminal.
+  as the client upgrade; its digest is in the table below), in a throw-away container with no network and no log
+  driver, so Docker keeps no log of it. It prints the new key's secret phrase and public key in your terminal.
 - **Step 2** runs `cere key insert` inside your own node container (or as your node's user). It asks for the phrase
   at a prompt, so the phrase does not go into your shell history. The node keeps it in its keystore, as it does for
   every session key.
@@ -108,9 +108,8 @@ prompt in Step 2. Never paste it into Polkadot.js Apps, a website, a chat, an e-
 send it to a remote RPC (`author_insertKey`). Nobody from Cere will ask for it. You do not need it after Step 2.
 
 **Limits:**
-- Docker passes what a container prints through its log driver. With Docker's default (`json-file`), that log is
-  deleted together with the `--rm` container in Step 1. If your Docker daemon logs to `journald` or `syslog`, those
-  keep a copy: add `--log-driver none` after `docker run --rm` in Step 1.
+- Your terminal shows the phrase in Step 1: clear it afterwards, as Step 2 says, and do not run Step 1 in a session
+  that is recorded or logged.
 - Docker is as powerful as root on your server. Whoever has root there can read your node's keystore, as for your
   other session keys.
 
@@ -149,7 +148,7 @@ in [session-keys-simple.md](session-keys-simple.md) says what the helper sends, 
 Generate the key on the validator host itself, in a terminal session that is not recorded or logged:
 
 ```sh
-docker run --rm cerebellumnetwork/pos-node:8.7.0 \
+docker run --rm --log-driver none --network none cerebellumnetwork/pos-node:8.7.0 \
   /usr/local/bin/cere key generate --scheme sr25519
 ```
 
