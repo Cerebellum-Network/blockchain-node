@@ -1,0 +1,21 @@
+[package]
+name = "value-checks"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Captures the values the upgrade's acceptance tests name, and compares captures taken before and after"
+
+# Standalone: not a member of the node workspace, with its own Cargo.lock.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+blake2 = "0.10"
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+parity-scale-codec = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subxt = "=0.43.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+twox-hash = "1.6"
