@@ -2,7 +2,7 @@
 MAINTAINER NOTES. Short version of node-client-upgrade.md for operators who set up their node with Cere's
 earlier validator guide (nodes-installation-scripts). The full guide stays the reference; every case the
 helper refuses sends the reader there. Placeholders, as in the full guide: <R_DEADLINE> (P8),
-<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 85dead50, which added the helper; merge with a merge commit so it stays in dev history.
+<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 98ced8d6, which added the helper; merge with a merge commit so it stays in dev history.
 -->
 
 # Upgrade your Cere Mainnet node to 8.7.0 (short version)
@@ -36,13 +36,13 @@ point. Upgrading now changes nothing on chain and keeps your keys and data.
 ## Is this safe to run?
 
 The helper and the check it runs are open source, in Cere's public `blockchain-node` repository:
-[the helper at commit `85dead50`](https://github.com/Cerebellum-Network/blockchain-node/blob/85dead505bafb40eb9a9a66ef44a718505986d49/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `98350633`](https://github.com/Cerebellum-Network/blockchain-node/blob/98350633d419dc23945223645480200f74a3fa35/scripts/mainnet/upgrade-check.sh).
+[the helper at commit `98ced8d6`](https://github.com/Cerebellum-Network/blockchain-node/blob/98ced8d67b3b2417c814c30dfe363200c873d84b/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `98350633`](https://github.com/Cerebellum-Network/blockchain-node/blob/98350633d419dc23945223645480200f74a3fa35/scripts/mainnet/upgrade-check.sh).
 You can read every line before you run them.
 
 To confirm that your download is exactly that helper:
 
 ```sh
-sha256sum cere-upgrade-helper.sh   # must print abf326f20a5d8076cdbe847febd74f9a42f9a935eb2980de26a9575e51991514
+sha256sum cere-upgrade-helper.sh   # must print 689d98e3ad654a237dc613bcd66bddbcfc85dd533cc4d6e1831a18a7b11e80d3
 ```
 
 The helper only runs a check script with the SHA-256 `17d65c09ee1e805d4ff8f3460cc1bb85c5755fdb8ba968849d269e64c34d3687`. It verifies that before using it.
@@ -87,11 +87,11 @@ On the server, go to the folder you start your node from and download the helper
 
 ```sh
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/85dead505bafb40eb9a9a66ef44a718505986d49/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98ced8d67b3b2417c814c30dfe363200c873d84b/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum cere-upgrade-helper.sh` (on macOS
-`shasum -a 256 cere-upgrade-helper.sh`) must print `abf326f20a5d8076cdbe847febd74f9a42f9a935eb2980de26a9575e51991514`. The helper in turn only
+`shasum -a 256 cere-upgrade-helper.sh`) must print `689d98e3ad654a237dc613bcd66bddbcfc85dd533cc4d6e1831a18a7b11e80d3`. The helper in turn only
 runs a check script with the SHA-256 `17d65c09ee1e805d4ff8f3460cc1bb85c5755fdb8ba968849d269e64c34d3687`.
 
 If the download fails, check the server's internet access; if it still fails, contact us at
