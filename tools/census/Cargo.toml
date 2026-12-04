@@ -1,0 +1,24 @@
+[package]
+name = "census"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Read-only census of the client versions the chain's authorities run"
+
+# Standalone: not a member of the node workspace, with its own Cargo.lock.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+clap = { version = "4", features = ["derive"] }
+futures = "0.3"
+hex = "0.4"
+jsonrpsee = { version = "0.24", features = ["ws-client"] }
+libp2p = { version = "=0.54.1", features = ["dns", "ed25519", "identify", "kad", "macros", "noise", "tcp", "tokio", "yamux"] }
+prost = "0.13"
+schnorrkel = "0.11"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+tokio = { version = "1", features = ["macros", "net", "rt-multi-thread", "time"] }
+twox-hash = "1.6"

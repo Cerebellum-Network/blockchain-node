@@ -1,0 +1,24 @@
+[package]
+name = "pre-e-cleanup"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Verifies, encodes and reads back the pre-upgrade cleanup acts under the current index map"
+
+# Standalone: not a member of the node workspace, with its own Cargo.lock.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+blake2 = "0.10"
+bs58 = "0.5"
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+parity-scale-codec = "3"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subxt = "=0.43.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+subxt-signer = "0.43"

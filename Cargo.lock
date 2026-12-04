@@ -2523,7 +2523,7 @@ dependencies = [
 
 [[package]]
 name = "cere-cli"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "cere-client",
  "cere-service",
@@ -2537,7 +2537,7 @@ dependencies = [
 
 [[package]]
 name = "cere-client"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "cere-dev-runtime",
  "cere-runtime",
@@ -2551,7 +2551,7 @@ dependencies = [
 
 [[package]]
 name = "cere-dev-runtime"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "anyhow",
  "cere-runtime-common",
@@ -2587,7 +2587,7 @@ dependencies = [
 
 [[package]]
 name = "cere-rpc"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "ddc-primitives",
  "jsonrpsee",
@@ -2598,7 +2598,7 @@ dependencies = [
 
 [[package]]
 name = "cere-runtime"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "anyhow",
  "cere-runtime-common",
@@ -2634,7 +2634,7 @@ dependencies = [
 
 [[package]]
 name = "cere-runtime-common"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "ddc-primitives",
  "log",
@@ -2644,7 +2644,7 @@ dependencies = [
 
 [[package]]
 name = "cere-service"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "async-trait",
  "cere-client",
@@ -4562,7 +4562,7 @@ dependencies = [
 [[package]]
 name = "ddc-dac-host"
 version = "0.1.1"
-source = "git+https://github.com/Cerebellum-Network/ddc-dac-host.git?branch=staging#6511aa81a45d4c539411fd29db734a26ac29f67f"
+source = "git+https://github.com/Cerebellum-Network/ddc-dac-host.git?branch=staging#1be601677ff563341dbebf10e5d092136071c428"
 dependencies = [
  "ddc-api",
  "log",
@@ -9930,7 +9930,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-chainbridge"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "parity-scale-codec",
  "polkadot-sdk",
@@ -10160,7 +10160,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-clusters"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "ddc-primitives",
  "hex-literal",
@@ -10180,7 +10180,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-clusters-gov"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "ddc-primitives",
  "hex-literal",
@@ -10210,7 +10210,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-customers"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "ddc-primitives",
  "hex",
@@ -10232,7 +10232,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-nodes"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "ddc-primitives",
  "hex",
@@ -10252,7 +10252,7 @@ dependencies = [
 [[package]]
 name = "pallet-ddc-payouts"
 version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=staging#f11ced73e9ea28894b56d5b4f46c1c9dfce1e420"
+source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=staging#9cc6ba928f000c5b7c12dd339912077bafb6e9f9"
 dependencies = [
  "array-bytes 6.2.3",
  "byte-unit",
@@ -10274,7 +10274,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-staking"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "ddc-primitives",
  "hex-literal",
@@ -10298,7 +10298,7 @@ dependencies = [
 [[package]]
 name = "pallet-ddc-verification"
 version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=staging#0133918997c5055903fcf47c6fe0df1c36b3f720"
+source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=staging#7f6aa57bd53f4fb76d3865660a579cfd0ec9faf9"
 dependencies = [
  "array-bytes 6.2.3",
  "base64ct",
@@ -10492,7 +10492,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-erc20"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "pallet-chainbridge",
  "pallet-erc721",
@@ -10503,7 +10503,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-erc721"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "pallet-chainbridge",
  "parity-scale-codec",
@@ -10532,7 +10532,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-fee-handler"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "ddc-primitives",
  "parity-scale-codec",
@@ -11078,7 +11078,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-origins"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "cere-runtime-common",
  "parity-scale-codec",
@@ -11139,7 +11139,7 @@ dependencies = [
 
 [[package]]
 name = "pallet-pool-withdrawal-fix"
-version = "8.7.0"
+version = "8.8.0"
 dependencies = [
  "parity-scale-codec",
  "polkadot-sdk",
