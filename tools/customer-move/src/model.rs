@@ -40,21 +40,40 @@ pub struct Customer {
 	pub v: u128,
 	/// V_c below the contract's minimum: only the transfer is made.
 	pub dust: bool,
+	/// The part of c's lock that free balance must still cover beyond ED: (frozen − reserved − ED)⁺.
+	#[serde(default)]
+	pub lock_excess: u128,
+	/// Dust only because of that lock: T_c stays with c as locked free balance ("released (balance locked)").
+	#[serde(default)]
+	pub locked: bool,
 }
 
+/// The free balance c must keep after the deposit: `base` = k·ED, plus `lock_excess` = (frozen − reserved − ED)⁺.
+#[derive(Clone, Copy)]
+pub struct Keep {
+	pub base: u128,
+	pub lock_excess: u128,
+}
+
+/// pallet-contracts 45.0.1 `check_limit` lets c pay V + S only if, afterwards, free ≥ max(frozen − reserved, ED) + ED
+/// (`reducible_balance(Preserve, Polite)` less the min balance), so a lock above ED raises what c must keep.
 pub fn plan(
 	account: String,
 	t: u128,
 	f: u128,
 	prior_contract: Option<u128>,
 	new_entry_deposit: u128,
-	keep: u128,
+	keep: Keep,
 	contract_min: u128,
 ) -> Customer {
+	let Keep { base: keep, lock_excess } = keep;
 	let s = if prior_contract.is_some() { 0 } else { new_entry_deposit };
-	let m = keep.saturating_sub(f);
-	let v = t.saturating_sub(s).saturating_sub(m);
-	Customer { account, t, f, prior_contract, s, m, v, dust: v < contract_min }
+	let value = |keep: u128| t.saturating_sub(s).saturating_sub(keep.saturating_sub(f));
+	let m = (keep + lock_excess).saturating_sub(f);
+	let v = value(keep + lock_excess);
+	let dust = v < contract_min;
+	let locked = dust && value(keep) >= contract_min;
+	Customer { account, t, f, prior_contract, s, m, v, dust, lock_excess, locked }
 }
 
 #[derive(Serialize, Deserialize, Clone, Debug, PartialEq)]
@@ -148,23 +167,133 @@ mod tests {
 	#[test]
 	fn the_plan_follows_the_r22_arithmetic() {
 		// New customer with enough free balance: V = T - S.
-		let c = plan("a".into(), 10 * CERE, 2 * CERE, None, 42 * CERE / 10, CERE, CERE);
+		let c = plan(
+			"a".into(),
+			10 * CERE,
+			2 * CERE,
+			None,
+			42 * CERE / 10,
+			Keep { base: CERE, lock_excess: 0 },
+			CERE,
+		);
 		assert_eq!((c.s, c.m, c.v, c.dust), (42 * CERE / 10, 0, 58 * CERE / 10, false));
 		// Existing entry: no storage deposit.
-		let c = plan("b".into(), 3 * CERE, 2 * CERE, Some(5 * CERE), 42 * CERE / 10, CERE, CERE);
+		let c = plan(
+			"b".into(),
+			3 * CERE,
+			2 * CERE,
+			Some(5 * CERE),
+			42 * CERE / 10,
+			Keep { base: CERE, lock_excess: 0 },
+			CERE,
+		);
 		assert_eq!((c.s, c.v, c.dust), (0, 3 * CERE, false));
 		// Free below ED: M tops it up out of T.
-		let c = plan("c".into(), 10 * CERE, CERE / 4, None, 42 * CERE / 10, CERE, CERE);
+		let c = plan(
+			"c".into(),
+			10 * CERE,
+			CERE / 4,
+			None,
+			42 * CERE / 10,
+			Keep { base: CERE, lock_excess: 0 },
+			CERE,
+		);
 		assert_eq!((c.m, c.v), (3 * CERE / 4, 10 * CERE - 42 * CERE / 10 - 3 * CERE / 4));
 		// T below S + 1 CERE: dust.
-		let c = plan("d".into(), 5 * CERE, 2 * CERE, None, 42 * CERE / 10, CERE, CERE);
+		let c = plan(
+			"d".into(),
+			5 * CERE,
+			2 * CERE,
+			None,
+			42 * CERE / 10,
+			Keep { base: CERE, lock_excess: 0 },
+			CERE,
+		);
 		assert!(c.dust);
-		let c = plan("e".into(), CERE, 0, None, 42 * CERE / 10, CERE, CERE);
+		let c = plan(
+			"e".into(),
+			CERE,
+			0,
+			None,
+			42 * CERE / 10,
+			Keep { base: CERE, lock_excess: 0 },
+			CERE,
+		);
 		assert!(c.dust && c.v == 0);
 	}
 
+	#[test]
+	fn a_lock_above_free_balance_releases_the_customer_instead_of_a_deposit() {
+		// A staker: free 8,245 CERE, a lock beyond free + T. No V can be paid out of its free balance.
+		let excess = 8_400 * CERE;
+		let c = plan(
+			"l".into(),
+			10 * CERE,
+			8_245 * CERE,
+			None,
+			42 * CERE / 10,
+			Keep { base: 2 * CERE, lock_excess: excess },
+			CERE,
+		);
+		assert_eq!((c.v, c.dust, c.locked), (0, true, true));
+		assert_eq!(
+			classify(&c, &Seen { transfers: vec![c.t], ..Default::default() }, None),
+			State::Released
+		);
+		// A lock that free balance already covers leaves V exactly as without it.
+		let free = plan(
+			"f".into(),
+			10 * CERE,
+			8_245 * CERE,
+			None,
+			42 * CERE / 10,
+			Keep { base: 2 * CERE, lock_excess: 0 },
+			CERE,
+		);
+		let covered = plan(
+			"f".into(),
+			10 * CERE,
+			8_245 * CERE,
+			None,
+			42 * CERE / 10,
+			Keep { base: 2 * CERE, lock_excess: 8_000 * CERE },
+			CERE,
+		);
+		assert_eq!((covered.v, covered.dust, covered.locked), (free.v, false, false));
+		// A lock that eats part of T: a smaller deposit, still above the minimum.
+		let part = plan(
+			"p".into(),
+			10 * CERE,
+			3 * CERE,
+			None,
+			42 * CERE / 10,
+			Keep { base: 2 * CERE, lock_excess: 2 * CERE },
+			CERE,
+		);
+		assert_eq!((part.m, part.v, part.dust), (CERE, 10 * CERE - 42 * CERE / 10 - CERE, false));
+		// Plain dust is not "locked".
+		let d = plan(
+			"d".into(),
+			5 * CERE,
+			2 * CERE,
+			None,
+			42 * CERE / 10,
+			Keep { base: 2 * CERE, lock_excess: excess },
+			CERE,
+		);
+		assert!(d.dust && !d.locked);
+	}
+
 	fn non_dust() -> Customer {
-		plan("x".into(), 10 * CERE, 2 * CERE, None, 4 * CERE, CERE, CERE)
+		plan(
+			"x".into(),
+			10 * CERE,
+			2 * CERE,
+			None,
+			4 * CERE,
+			Keep { base: CERE, lock_excess: 0 },
+			CERE,
+		)
 	}
 
 	#[test]
@@ -194,7 +323,8 @@ mod tests {
 		assert!(matches!(classify(&c, &wrong_rise, Some(c.v - 1)), State::Anomaly(_)));
 		let failed_transfer = Seen { transfers: vec![], deposits: vec![], transfer_failures: 1 };
 		assert!(matches!(classify(&c, &failed_transfer, None), State::Anomaly(_)));
-		let d = plan("d".into(), CERE, 0, None, 4 * CERE, CERE, CERE);
+		let d =
+			plan("d".into(), CERE, 0, None, 4 * CERE, Keep { base: CERE, lock_excess: 0 }, CERE);
 		assert_eq!(
 			classify(&d, &Seen { transfers: vec![d.t], ..Default::default() }, None),
 			State::Released

@@ -66,7 +66,7 @@ enum Cmd {
 		new_entry_items: u128,
 		#[arg(long, default_value_t = 65)]
 		new_entry_bytes: u128,
-		/// Free balance c must keep after the deposit, in EDs: M_c = max(0, k·ED − f_c) (designer r55: 2).
+		/// Free balance c must keep after the deposit, in EDs: M_c = max(0, k·ED + L_c − f_c) (designer r55: 2).
 		/// pallet-contracts 45.0.1 check_limit (storage/meter.rs) requires free ≥ V + S + 2·ED for the deposit
 		/// call; a smaller k is refused.
 		#[arg(long, default_value_t = MIN_LEFTOVER_EDS)]
@@ -154,7 +154,7 @@ struct StatusFile {
 	pallet_drop: u128,
 	transferred_sum: u128,
 	ledger_keys_remaining: usize,
-	/// Deposited customers whose free balance is not max(f_c, k·ED): (now, expected).
+	/// Deposited customers whose free balance is not max(f_c, k·ED + L_c): (now, expected).
 	free_mismatches: BTreeMap<String, (u128, u128)>,
 }
 
@@ -225,16 +225,27 @@ async fn ledger_keys(rpc: &LegacyRpcMethods<PolkadotConfig>, at: H256) -> Result
 	Ok(out)
 }
 
-async fn free(api: &Client, at: H256, a: &[u8; 32]) -> Result<u128> {
+/// (free, reserved, frozen) of `System::Account`; zeros for an account that does not exist.
+async fn balances(api: &Client, at: H256, a: &[u8; 32]) -> Result<(u128, u128, u128)> {
 	let v = api
 		.storage()
 		.at(at)
 		.fetch(&dynamic::storage("System", "Account", vec![Value::from_bytes(a)]))
 		.await?;
-	let Some(v) = v else { return Ok(0) };
+	let Some(v) = v else { return Ok((0, 0, 0)) };
 	let v = v.to_value()?;
 	let data = named(&v, "data").ok_or_else(|| anyhow!("AccountInfo without data"))?;
-	named(data, "free").and_then(|f| f.as_u128()).ok_or_else(|| anyhow!("no free"))
+	let get = |n: &str| named(data, n).and_then(|f| f.as_u128()).ok_or_else(|| anyhow!("no {n}"));
+	Ok((get("free")?, get("reserved")?, get("frozen")?))
+}
+
+async fn free(api: &Client, at: H256, a: &[u8; 32]) -> Result<u128> {
+	Ok(balances(api, at, a).await?.0)
+}
+
+/// What c's free balance must keep beyond ED because of its lock (see `model::plan`).
+fn lock_excess(reserved: u128, frozen: u128, ed: u128) -> u128 {
+	frozen.saturating_sub(reserved).saturating_sub(ed)
 }
 
 fn named<'a>(
@@ -397,7 +408,7 @@ async fn snapshot(
 		if k[k.len() - 32..] != owner {
 			bail!("Ledger key {} holds another owner", hex0x(k));
 		}
-		let f = free(api, head, &owner).await?;
+		let (f, reserved, frozen) = balances(api, head, &owner).await?;
 		let prior = contract_total(api, head, &contract, &owner).await?;
 		customers.push(model::plan(
 			hex0x(&owner),
@@ -405,7 +416,7 @@ async fn snapshot(
 			f,
 			prior,
 			new_entry_deposit,
-			leftover_eds * ed,
+			model::Keep { base: leftover_eds * ed, lock_excess: lock_excess(reserved, frozen, ed) },
 			min,
 		));
 	}
@@ -633,7 +644,7 @@ async fn status(
 	for c in &s.customers {
 		if states[&c.account] == State::Deposited {
 			let now = free(api, head, &acct(&c.account)?).await?;
-			let expected = c.f.max(s.leftover_eds * s.ed);
+			let expected = c.f.max(s.leftover_eds * s.ed + c.lock_excess);
 			if now != expected {
 				free_mismatches.insert(c.account.clone(), (now, expected));
 			}
@@ -673,9 +684,17 @@ async fn retry(
 	if now != c.prior_contract {
 		bail!("refusing: the contract balance changed ({:?} -> {now:?})", c.prior_contract);
 	}
-	let f = free(api, head, &who).await?;
-	let need = c.v + c.s + s.leftover_eds * s.ed;
+	let (f, reserved, frozen) = balances(api, head, &who).await?;
+	let excess = lock_excess(reserved, frozen, s.ed);
+	let need = c.v + c.s + s.leftover_eds * s.ed + excess;
 	if f < need {
+		if excess > 0 {
+			bail!(
+				"refusing: {account} has a lock (frozen {frozen}, reserved {reserved}): free {f} does not cover \
+				 V + S + {}·ED + {excess} = {need}, so a retry would fail. It stays released (balance locked)",
+				s.leftover_eds
+			);
+		}
 		bail!("refusing: free {f} does not cover V + S + {}·ED = {need}", s.leftover_eds);
 	}
 	write_call(
@@ -722,12 +741,16 @@ async fn main() -> Result<()> {
 			)
 			.await?;
 			let dust = s.customers.iter().filter(|c| c.dust).count();
+			let locked: Vec<_> =
+				s.customers.iter().filter(|c| c.locked).map(|c| &c.account).collect();
 			eprintln!(
-				"{} ledgers at #{}: {} non-dust, {} dust; sum T {}; pallet free {}; new-entry deposit {}",
+				"{} ledgers at #{}: {} non-dust, {} dust ({} of them released (balance locked): {:?}); sum T {}; pallet free {}; new-entry deposit {}",
 				s.ledger_keys,
 				s.block_number,
 				s.customers.len() - dust,
 				dust,
+				locked.len(),
+				locked,
 				s.sum_t,
 				s.pallet_free,
 				s.new_entry_deposit
@@ -752,6 +775,9 @@ async fn main() -> Result<()> {
 				if matches!(state, State::Anomaly(_) | State::TransferredDepositFailed) {
 					eprintln!("  {a}: {state:?}");
 				}
+			}
+			for c in s.customers.iter().filter(|c| c.locked) {
+				eprintln!("  {}: {:?} (balance locked)", c.account, st.states[&c.account]);
 			}
 			std::fs::write(&out, serde_json::to_vec_pretty(&st)?)?;
 		},
