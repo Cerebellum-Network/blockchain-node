@@ -3,8 +3,8 @@
   "id": "cere_testnet",
   "chainType": "Development",
   "bootNodes": [
-    "/ip4/137.184.0.126/tcp/30333/p2p/12D3KooWSWk6wSCaBsv3wbuEj6PMYK92ktuKGyM1vUmpwyNo4wAL",
-    "/ip4/138.197.78.95/tcp/30333/p2p/12D3KooWDcop4Th5jxBGU8upUYeibKB4Szv63K8xkFhB1Y1S7Ncn"
+    "/ip4/37.27.84.18/tcp/30333/p2p/12D3KooWHCoQnZ9h2UhuuAfFwDWFeWhv5tABcGTqn9VXKUj4vfn4",
+    "/ip4/188.245.226.171/tcp/30333/p2p/12D3KooWJKb7i8RH5yZCydS5WUiWFp5yr9hzzb6R4aYhSbnTgLX5"
   ],
   "telemetryEndpoints": [
     [
