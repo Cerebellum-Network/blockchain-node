@@ -2,7 +2,7 @@
 MAINTAINER NOTES. Short version of node-client-upgrade.md for operators who set up their node with Cere's
 earlier validator guide (nodes-installation-scripts). The full guide stays the reference; every case the
 helper refuses sends the reader there. Placeholders, as in the full guide: <R_DEADLINE> (P8),
-<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 98ced8d6, which added the helper; merge with a merge commit so it stays in dev history.
+<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit bceccf6e, which added the helper; merge with a merge commit so it stays in dev history.
 -->
 
 # Upgrade your Cere Mainnet node to 8.7.0 (short version)
@@ -35,23 +35,23 @@ point. Upgrading now changes nothing on chain and keeps your keys and data.
 
 ## Is this safe to run?
 
-**The helper leaves no secret in any log, in its output or in a temporary file. A new key's secret phrase exists only
-in the memory of the key-generation container (no network, no Docker log) until your node's own binary writes it into
-your node's keystore. `NODE_KEY` and any `--node-key` value are masked in everything the helper prints. Its temporary
-files, which hold a copy of your settings file while it runs, are readable only by their owner and are removed when it
-exits, also when you stop it with Ctrl-C (not if the server loses power or the helper is killed with `kill -9`).
-Afterwards your secrets are where they were before (your settings file, Docker's record of your node container, your
-node's keystore), plus one backup of your settings file, which contains `NODE_KEY` and is readable only by its
-owner.**
+**The helper writes no secret to any log or to its output. A new key's secret phrase exists only in the memory of
+the key-generation container (no network, no Docker log) until your node's own binary writes it into your node's
+keystore. `NODE_KEY` and any `--node-key` value are masked in everything the helper prints, including the lines of your
+node's log it shows when the node fails to start or stops. While it runs, its temporary copies of your settings file are
+readable only by their owner; they are removed when it exits, also when you stop it with Ctrl-C, but not if the server
+loses power or the helper is killed with `kill -9`. Afterwards your secrets are where they were before (your settings
+file, Docker's record of your node container, your node's keystore), plus one backup
+of your settings file, which contains `NODE_KEY` and is readable only by its owner.**
 
 The helper and the check it runs are open source, in Cere's public `blockchain-node` repository:
-[the helper at commit `98ced8d6`](https://github.com/Cerebellum-Network/blockchain-node/blob/98ced8d67b3b2417c814c30dfe363200c873d84b/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `98350633`](https://github.com/Cerebellum-Network/blockchain-node/blob/98350633d419dc23945223645480200f74a3fa35/scripts/mainnet/upgrade-check.sh).
+[the helper at commit `bceccf6e`](https://github.com/Cerebellum-Network/blockchain-node/blob/bceccf6e44eb6cfff425905260a2994fad3a0ba8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `98350633`](https://github.com/Cerebellum-Network/blockchain-node/blob/98350633d419dc23945223645480200f74a3fa35/scripts/mainnet/upgrade-check.sh).
 You can read every line before you run them.
 
 To confirm that your download is exactly that helper:
 
 ```sh
-sha256sum cere-upgrade-helper.sh   # must print 689d98e3ad654a237dc613bcd66bddbcfc85dd533cc4d6e1831a18a7b11e80d3
+sha256sum cere-upgrade-helper.sh   # must print 3e8bc63719d504fb97185303878f24cec8ce9a73053c76c67ce172bbd4e77116
 ```
 
 The helper only runs a check script with the SHA-256 `17d65c09ee1e805d4ff8f3460cc1bb85c5755fdb8ba968849d269e64c34d3687`. It verifies that before using it.
@@ -96,11 +96,11 @@ On the server, go to the folder you start your node from and download the helper
 
 ```sh
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98ced8d67b3b2417c814c30dfe363200c873d84b/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/bceccf6e44eb6cfff425905260a2994fad3a0ba8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum cere-upgrade-helper.sh` (on macOS
-`shasum -a 256 cere-upgrade-helper.sh`) must print `689d98e3ad654a237dc613bcd66bddbcfc85dd533cc4d6e1831a18a7b11e80d3`. The helper in turn only
+`shasum -a 256 cere-upgrade-helper.sh`) must print `3e8bc63719d504fb97185303878f24cec8ce9a73053c76c67ce172bbd4e77116`. The helper in turn only
 runs a check script with the SHA-256 `17d65c09ee1e805d4ff8f3460cc1bb85c5755fdb8ba968849d269e64c34d3687`.
 
 If the download fails, check the server's internet access; if it still fails, contact us at
