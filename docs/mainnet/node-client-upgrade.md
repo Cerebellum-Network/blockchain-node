@@ -564,19 +564,19 @@ same data directory, keys and flags.
 
 ## After the restart
 
-**The first start can take a while. Do not restart the node during it.** Client 8.8.0 opens your
-existing database in place. On one of our Mainnet validators the log showed the
+**The first start can take a while. Do not restart the node during it.** The new client opens your
+existing database in place. In our first Mainnet validator upgrade, the log showed the
 `Database: RocksDb at …` line and then nothing for 2 minutes 18 seconds, after which the node continued
 and its RPC came up. That is one measurement. A larger database, such as an archive node's, can take
 longer, and we have no figure for it. If something restarts the node automatically when its RPC does
 not answer (a health check), switch that off for the first start.
 
-After that, the node reconnects to the network. On our validator it had 8 peers about a minute after its
+After that, the node reconnects to the network. In that upgrade the validator had 8 peers about a minute after its
 RPC came up and 9 to 12 later in the first hour, and it authored its first block about 17 minutes after
 the restart. A validator authors only at its own BABE slots, so the first block can take longer. That is
 normal.
 
-What we checked on our own validator, and what you can check too:
+What you can check:
 
 - the version string is `8.8.0-a99e253e199` (`system_version`);
 - the peer id is the same as before the upgrade (`system_localPeerId` before and after): the node kept
@@ -655,9 +655,9 @@ blocks and still be healthy. Check again after an hour or so, or watch your logs
   uid 1000; see step 4 of "Switching from the binary to Docker".
 - **Anything else.** Contact us at `<SUPPORT_CHANNEL>` before you delete or move any data.
 
-Switching back is possible until the runtime upgrade. In our local tests, nodes switched from this client
-back to v5.1.0 on the same data volume and started normally. With the previous 8.x build, nodes switched back
-to v7.3.16 and to v5.1.0 also kept importing blocks and took part in finality. To switch
+Switching back is possible until the runtime upgrade. In our local test network, an RPC node switched from
+this client back to v7.3.16, and a validator back to v5.1.0, on the same data volume. Each opened its database
+and kept importing blocks, and the validator kept authoring blocks and voting on finality. To switch
 back, recreate the container with your previous image and the same volume and command. After the runtime
 upgrade it is not possible at all, because the previous client cannot run the new runtime. If you hit a
 problem, contact us before switching back.
