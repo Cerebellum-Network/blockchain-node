@@ -738,10 +738,10 @@ check_host_size() {
 	local mem_kb cores
 	mem_kb=$(awk '/^MemTotal:/ {print $2}' "$MEMINFO" 2>/dev/null)
 	cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)
-	if [ -z "$mem_kb" ]; then info "host RAM not read ($MEMINFO missing): validators need at least 16 GB of RAM and 4 cores"
+	if [ -z "$mem_kb" ]; then info "host RAM not read ($MEMINFO missing): for validators, 16 GB of RAM is the recommended minimum, with 4 cores"
 	elif [ $((mem_kb * BYTES_PER_KB)) -lt "$MIN_VALIDATOR_RAM_BYTES" ]; then
-		warn "this host has $((mem_kb / BYTES_PER_KB)) MiB of RAM, below the 16 GB validators need. The new client uses more memory than 5.x and grows after the start: the system can kill it for lack of memory (OOM), which stops your validator. You can go ahead, but add memory first if you can"
-	else ok "host RAM $((mem_kb / BYTES_PER_KB)) MiB (validators need at least 16 GB)"; fi
+		warn "this host has $((mem_kb / BYTES_PER_KB)) MiB of RAM, below the 16 GB recommended minimum for validators. The new client uses more memory than 5.x and grows after the start: the system can kill it for lack of memory (OOM), which stops your validator. You can go ahead, but add memory first if you can"
+	else ok "host RAM $((mem_kb / BYTES_PER_KB)) MiB (16 GB recommended minimum for validators)"; fi
 	if [ -z "$cores" ]; then :
 	elif [ "$cores" -lt "$MIN_VALIDATOR_CORES" ]; then warn "this host has $cores CPU cores, below the $MIN_VALIDATOR_CORES validators need: the node can fall behind and miss its blocks. You can go ahead, but more cores are advised"
 	else ok "host CPU cores: $cores"; fi
