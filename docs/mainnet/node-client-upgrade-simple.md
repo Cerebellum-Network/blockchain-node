@@ -2,7 +2,7 @@
 MAINTAINER NOTES. Short version of node-client-upgrade.md for operators who set up their node with Cere's
 earlier validator guide (nodes-installation-scripts). The full guide stays the reference; every case the
 helper refuses sends the reader there. Placeholders, as in the full guide: <R_DEADLINE> (P8),
-<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 8769196c, which added the helper; merge with a merge commit so it stays in dev history.
+<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 9fbc3b52, which added the helper; merge with a merge commit so it stays in dev history.
 -->
 
 # Upgrade your Cere Mainnet node to 8.8.0 (short version)
@@ -10,11 +10,12 @@ helper refuses sends the reader there. Placeholders, as in the full guide: <R_DE
 For: Cere Mainnet validators and node operators who run their node with Docker Compose as Cere's
 instructions set it up:
 
-- Cere's 2024 validator instructions: a folder `~/cere-network` with a `.env` file and a container
-  `cere_validator_node`. This is probably the most common setup.
-- Cere's earlier public guide: a folder `nodes-installation-scripts` with `configs/.env.mainnet`.
+- Cere's 2024 validator instructions: a `.env` file next to your `docker-compose.yaml`. This is probably the
+  most common setup.
+- Cere's earlier public guide (`nodes-installation-scripts`): the settings in `configs/.env.mainnet`.
 
-The helper recognises which one you have from the files themselves. If you set up your node another
+Folder and container names differ from server to server. The helper recognises which setup you have from the files
+themselves, and finds the node container that was started from that folder. If you set up your node another
 way, use the [full guide](node-client-upgrade.md).
 
 Do it before: **<R_DEADLINE>**
@@ -27,8 +28,11 @@ point. Upgrading now changes nothing on chain and keeps your keys and data.
 ## What you need
 
 - A login to the server that runs your node, with `sudo`.
-- An x86_64 (amd64) server. Validators need at least 16 GB of RAM and 4 CPU cores.
-- About 25 minutes. Your node restarts once.
+- An interactive terminal on that server: log in with `ssh` and type the commands there. The helper shows what it
+  will change and waits for you to answer `y`. That question needs a terminal: run through `ssh <host> 'bash …'` or
+  a script, it is not shown and the helper seems to hang.
+- An x86_64 (amd64) server. For validators, 16 GB of RAM is the recommended minimum, with 4 CPU cores.
+- About 20 minutes. Your node restarts once.
 - The release image: `cerebellumnetwork/pos-node:8.8.0` (optional extra check: its digest is
   `sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485`; the helper checks it for
   you and stops if the image is anything else).
@@ -45,16 +49,16 @@ file, Docker's record of your node container, your node's keystore), plus one ba
 of your settings file, which contains `NODE_KEY` and is readable only by its owner.**
 
 The helper and the check it runs are open source, in Cere's public `blockchain-node` repository:
-[the helper at commit `8769196c`](https://github.com/Cerebellum-Network/blockchain-node/blob/8769196c9a8db33efc7bc03bd3c063ab44554cba/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `9af6bb0c`](https://github.com/Cerebellum-Network/blockchain-node/blob/9af6bb0ccd6db17f523d22e3009bdc6e5d5d7841/scripts/mainnet/upgrade-check.sh).
+[the helper at commit `9fbc3b52`](https://github.com/Cerebellum-Network/blockchain-node/blob/9fbc3b52a2efe3dc6549229f2f52c4473dfb805d/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `617f39a2`](https://github.com/Cerebellum-Network/blockchain-node/blob/617f39a2659f8a80d36b183705bc948252eb1a3b/scripts/mainnet/upgrade-check.sh).
 You can read every line before you run them.
 
 To confirm that your download is exactly that helper:
 
 ```sh
-sha256sum cere-upgrade-helper.sh   # must print 4af4131f38660d70dce8dacaf9072e1c2138d3c2371204736dfc226670412690
+sha256sum cere-upgrade-helper.sh   # must print 7565727212f1cf2fda990100781050502030f9571b2d80e84430536c4968e388
 ```
 
-The helper only runs a check script with the SHA-256 `13a79f7ead4c9719863a02228b8da7236ab9023ac1d5d500e27dc67d9fbb0214`. It verifies that before using it.
+The helper only runs a check script with the SHA-256 `48ccd5c5368be0ebe3d0e605d6e0f4758eb314343c17e2333236d8e75b6c20b1`. It verifies that before using it.
 Overrides from your shell environment are ignored unless you pass `--dev`, which is meant for testing only.
 
 **What it sends.** It never sends a key, a seed, a secret phrase, a token or the contents of your `.env` off the
@@ -92,16 +96,17 @@ masked in everything it prints.
 
 ## Step 1: get the helper
 
-On the server, go to the folder you start your node from and download the helper:
+On the server, go to the folder your `docker-compose.yaml` is in (for example `~/cere-network`) and download the
+helper:
 
 ```sh
-cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8769196c9a8db33efc7bc03bd3c063ab44554cba/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
+cd ~/cere-network                         # the folder your docker-compose.yaml is in
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/9fbc3b52a2efe3dc6549229f2f52c4473dfb805d/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum cere-upgrade-helper.sh` (on macOS
-`shasum -a 256 cere-upgrade-helper.sh`) must print `4af4131f38660d70dce8dacaf9072e1c2138d3c2371204736dfc226670412690`. The helper in turn only
-runs a check script with the SHA-256 `13a79f7ead4c9719863a02228b8da7236ab9023ac1d5d500e27dc67d9fbb0214`.
+`shasum -a 256 cere-upgrade-helper.sh`) must print `7565727212f1cf2fda990100781050502030f9571b2d80e84430536c4968e388`. The helper in turn only
+runs a check script with the SHA-256 `48ccd5c5368be0ebe3d0e605d6e0f4758eb314343c17e2333236d8e75b6c20b1`.
 
 If the download fails, check the server's internet access; if it still fails, contact us at
 `<SUPPORT_CHANNEL>`.
@@ -159,8 +164,8 @@ The helper:
 
 The first start can take several minutes while the node opens its database. **Do not stop it.**
 If your server has less than 16 GB of RAM or fewer than 4 cores, the check warns you before anything
-changes. The new client needs more memory than the old one, so add memory first (full guide, section
-**"What you need"**).
+changes. The new client uses more memory than the old one, so we recommend adding memory first (full guide,
+section **"What you need"**).
 
 ## Step 4: read the result
 

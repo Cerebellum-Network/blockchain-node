@@ -55,6 +55,7 @@ P6 <R_BINARY_OS_REQUIREMENT> — RETIRED. Docker-only: the image carries its own
    amd64 only for this release (the "Platform" row; G3).
 P7 <R_HARDWARE_REQUIREMENT> — FILLED by owner rulings F3 and L13: validators need at least 16 GB of RAM
    and 4 CPU cores. Disk is not specified. Neither ruling states anything for RPC and archive nodes.
+   Ruling T12 words it for operators as "16 GB of RAM recommended minimum".
 
 P8 <R_DEADLINE>
    What:    date and time (UTC) by which nodes must run <R_VERSION>.
@@ -72,12 +73,12 @@ P9 <SUPPORT_CHANNEL>
    Why:     the guide tells operators to contact us instead of deleting data or switching back.
    Needs:   nothing.
 
-P10 <UPGRADE_CHECK_URL> — FILLED: pinned to commit 9af6bb0c, the same check script the upgrade helper pins (SHA-256
-   13a79f7e…0214). It has everything this text uses: the --compose-dir check including override files, the
+P10 <UPGRADE_CHECK_URL> — FILLED: pinned to commit 617f39a2, the same check script the upgrade helper pins (SHA-256
+   48ccd5c5…20b1). It has everything this text uses: the --compose-dir check including override files, the
    rendered-command comparison and its redacted diff. Earlier pins (fb83170f, 868b7c64, 7b6dbac3, bd7e039b, a7d65b9c)
    lack later fixes; a7d65b9c can print a node key in that diff. The script is
    not at tag v8.7.0, so a tag-pinned URL would 404. A commit-pinned URL cannot change under operators. Merge
-   the PR with a merge commit, not a squash, so 9af6bb0c stays in dev's history.
+   the PR with a merge commit, not a squash, so 617f39a2 stays in dev's history.
    What:    a raw download URL of scripts/mainnet/upgrade-check.sh at the release tag, e.g.
             https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/v<R_VERSION>/scripts/mainnet/upgrade-check.sh
    Who:     follows from the release tag once this PR (#823) is merged into the release branch.
@@ -122,7 +123,7 @@ stuck there.
 Client 8.8.0 also runs today's Mainnet runtime, so you can upgrade before the runtime upgrade.
 Upgrading the client changes nothing on chain.
 
-**Validators need at least 16 GB of RAM and 4 CPU cores.** The new client uses more memory than 5.x. In our simulation
+**For validators, 16 GB of RAM is the recommended minimum, with 4 CPU cores.** The new client uses more memory than 5.x. In our simulation
 (a local test network under CPU emulation, not Mainnet, observed for about 2 h 40 min), nodes on the new
 client line used between about 1.3 and 3.4 GiB, against about 0.4 GiB for 5.1.0 nodes before the
 upgrade. One new-client node grew steadily to about 3.4 GiB and was killed twice; the first kill was for
@@ -141,8 +142,8 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 | Docker image      | `cerebellumnetwork/pos-node:8.8.0` (digest `sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485`, an optional extra check) |
 | Release notes     | `https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v8.8.0`                             |
 | Platform          | Docker on Linux, amd64 (x86_64)               |
-| Hardware          | Validators: at least 16 GB of RAM, 4 CPU cores |
-| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/9af6bb0ccd6db17f523d22e3009bdc6e5d5d7841/scripts/mainnet/upgrade-check.sh`                         |
+| Hardware          | Validators: 16 GB of RAM recommended minimum, 4 CPU cores |
+| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/617f39a2659f8a80d36b183705bc948252eb1a3b/scripts/mainnet/upgrade-check.sh`                         |
 
 **The release is a Docker image only.** If you run the `cere` binary today (for example under
 systemd), you switch to the Docker image in this upgrade; see "Switching from the binary to Docker"
@@ -189,8 +190,8 @@ that the image you run is the release.
 ### Is this safe to run?
 
 The check script is open source, in Cere's public `blockchain-node` repository:
-[the check script at commit `9af6bb0c`](https://github.com/Cerebellum-Network/blockchain-node/blob/9af6bb0ccd6db17f523d22e3009bdc6e5d5d7841/scripts/mainnet/upgrade-check.sh). You can read every line before you run it. To confirm your
-download is exactly that file, `sha256sum upgrade-check.sh` must print `13a79f7ead4c9719863a02228b8da7236ab9023ac1d5d500e27dc67d9fbb0214`. That checksum is published in the same
+[the check script at commit `617f39a2`](https://github.com/Cerebellum-Network/blockchain-node/blob/617f39a2659f8a80d36b183705bc948252eb1a3b/scripts/mainnet/upgrade-check.sh). You can read every line before you run it. To confirm your
+download is exactly that file, `sha256sum upgrade-check.sh` must print `48ccd5c5368be0ebe3d0e605d6e0f4758eb314343c17e2333236d8e75b6c20b1`. That checksum is published in the same
 repository as the script: it shows that your copy is the published one, but it cannot protect you if the repository
 itself were compromised.
 
@@ -201,9 +202,9 @@ Run the pre-flight check on the host, against your running node. It only reads. 
 restart or change anything.
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/9af6bb0ccd6db17f523d22e3009bdc6e5d5d7841/scripts/mainnet/upgrade-check.sh   # P10
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/617f39a2659f8a80d36b183705bc948252eb1a3b/scripts/mainnet/upgrade-check.sh   # P10
 chmod +x upgrade-check.sh
-sha256sum upgrade-check.sh    # optional: must print 13a79f7ead4c9719863a02228b8da7236ab9023ac1d5d500e27dc67d9fbb0214
+sha256sum upgrade-check.sh    # optional: must print 48ccd5c5368be0ebe3d0e605d6e0f4758eb314343c17e2333236d8e75b6c20b1
 
 # Docker
 ./upgrade-check.sh pre --docker <container-name> --image cerebellumnetwork/pos-node@sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485
