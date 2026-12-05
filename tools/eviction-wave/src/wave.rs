@@ -96,7 +96,7 @@ mod tests {
 	#[test]
 	fn every_intention_outside_u_now_is_a_target_and_none_inside() {
 		let all: BTreeSet<Stash> = [[1; 32], [2; 32], [3; 32]].into();
-		let t = targets(&all, &census(Some("8.7.0-x"), &[[2; 32]])).unwrap();
+		let t = targets(&all, &census(Some("8.8.0-x"), &[[2; 32]])).unwrap();
 		assert_eq!(t, vec![[1; 32], [3; 32]]);
 	}
 
@@ -104,7 +104,7 @@ mod tests {
 	fn a_census_without_expected_or_with_an_empty_u_now_is_refused() {
 		let all: BTreeSet<Stash> = [[1; 32]].into();
 		assert!(targets(&all, &census(None, &[[1; 32]])).is_err());
-		assert!(targets(&all, &census(Some("8.7.0-x"), &[])).is_err());
+		assert!(targets(&all, &census(Some("8.8.0-x"), &[])).is_err());
 	}
 
 	#[test]

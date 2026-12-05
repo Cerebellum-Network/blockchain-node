@@ -2,10 +2,10 @@
 MAINTAINER NOTES. Short version of node-client-upgrade.md for operators who set up their node with Cere's
 earlier validator guide (nodes-installation-scripts). The full guide stays the reference; every case the
 helper refuses sends the reader there. Placeholders, as in the full guide: <R_DEADLINE> (P8),
-<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit bceccf6e, which added the helper; merge with a merge commit so it stays in dev history.
+<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 8769196c, which added the helper; merge with a merge commit so it stays in dev history.
 -->
 
-# Upgrade your Cere Mainnet node to 8.7.0 (short version)
+# Upgrade your Cere Mainnet node to 8.8.0 (short version)
 
 For: Cere Mainnet validators and node operators who run their node with Docker Compose as Cere's
 instructions set it up:
@@ -21,7 +21,7 @@ Do it before: **<R_DEADLINE>**
 
 ## Why
 
-A Mainnet upgrade is coming that only client 8.7.0 can follow. A node on an older client stops at that
+A Mainnet upgrade is coming that only client 8.8.0 can follow. A node on an older client stops at that
 point. Upgrading now changes nothing on chain and keeps your keys and data.
 
 ## What you need
@@ -29,8 +29,8 @@ point. Upgrading now changes nothing on chain and keeps your keys and data.
 - A login to the server that runs your node, with `sudo`.
 - An x86_64 (amd64) server. Validators need at least 16 GB of RAM and 4 CPU cores.
 - About 25 minutes. Your node restarts once.
-- The release image: `cerebellumnetwork/pos-node:8.7.0` (optional extra check: its digest is
-  `sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`; the helper checks it for
+- The release image: `cerebellumnetwork/pos-node:8.8.0` (optional extra check: its digest is
+  `sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485`; the helper checks it for
   you and stops if the image is anything else).
 
 ## Is this safe to run?
@@ -45,20 +45,20 @@ file, Docker's record of your node container, your node's keystore), plus one ba
 of your settings file, which contains `NODE_KEY` and is readable only by its owner.**
 
 The helper and the check it runs are open source, in Cere's public `blockchain-node` repository:
-[the helper at commit `bceccf6e`](https://github.com/Cerebellum-Network/blockchain-node/blob/bceccf6e44eb6cfff425905260a2994fad3a0ba8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `98350633`](https://github.com/Cerebellum-Network/blockchain-node/blob/98350633d419dc23945223645480200f74a3fa35/scripts/mainnet/upgrade-check.sh).
+[the helper at commit `8769196c`](https://github.com/Cerebellum-Network/blockchain-node/blob/8769196c9a8db33efc7bc03bd3c063ab44554cba/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `9af6bb0c`](https://github.com/Cerebellum-Network/blockchain-node/blob/9af6bb0ccd6db17f523d22e3009bdc6e5d5d7841/scripts/mainnet/upgrade-check.sh).
 You can read every line before you run them.
 
 To confirm that your download is exactly that helper:
 
 ```sh
-sha256sum cere-upgrade-helper.sh   # must print 3e8bc63719d504fb97185303878f24cec8ce9a73053c76c67ce172bbd4e77116
+sha256sum cere-upgrade-helper.sh   # must print 4af4131f38660d70dce8dacaf9072e1c2138d3c2371204736dfc226670412690
 ```
 
-The helper only runs a check script with the SHA-256 `17d65c09ee1e805d4ff8f3460cc1bb85c5755fdb8ba968849d269e64c34d3687`. It verifies that before using it.
+The helper only runs a check script with the SHA-256 `13a79f7ead4c9719863a02228b8da7236ab9023ac1d5d500e27dc67d9fbb0214`. It verifies that before using it.
 Overrides from your shell environment are ignored unless you pass `--dev`, which is meant for testing only.
 
 **What it sends.** It never sends a key, a seed, a secret phrase, a token or the contents of your `.env` off the
-server. It connects to Docker Hub (the node image `cerebellumnetwork/pos-node:8.7.0`, whose digest it checks before
+server. It connects to Docker Hub (the node image `cerebellumnetwork/pos-node:8.8.0`, whose digest it checks before
 anything changes), to GitHub (the one pinned check script, verified by its SHA-256 before it runs), and to your node's
 own RPC on the local loopback address, with public keys only.
 
@@ -96,12 +96,12 @@ On the server, go to the folder you start your node from and download the helper
 
 ```sh
 cd ~/cere-network                         # or ~/nodes-installation-scripts, or wherever that folder is
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/bceccf6e44eb6cfff425905260a2994fad3a0ba8/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8769196c9a8db33efc7bc03bd3c063ab44554cba/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum cere-upgrade-helper.sh` (on macOS
-`shasum -a 256 cere-upgrade-helper.sh`) must print `3e8bc63719d504fb97185303878f24cec8ce9a73053c76c67ce172bbd4e77116`. The helper in turn only
-runs a check script with the SHA-256 `17d65c09ee1e805d4ff8f3460cc1bb85c5755fdb8ba968849d269e64c34d3687`.
+`shasum -a 256 cere-upgrade-helper.sh`) must print `4af4131f38660d70dce8dacaf9072e1c2138d3c2371204736dfc226670412690`. The helper in turn only
+runs a check script with the SHA-256 `13a79f7ead4c9719863a02228b8da7236ab9023ac1d5d500e27dc67d9fbb0214`.
 
 If the download fails, check the server's internet access; if it still fails, contact us at
 `<SUPPORT_CHANNEL>`.
@@ -125,6 +125,8 @@ not from settings in your shell, and writes them into the settings file, so they
 ## Step 3: upgrade
 
 Validators, give the helper your **stash address** (the `6…` address you validate with, not a controller).
+If you do not know it, open the explorer's [Staking → Account actions](https://explorer.dev.cere.network/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws#/staking/actions)
+page on Mainnet: it lists the stash and controller of the accounts in your wallet extension.
 It reads that stash's session keys from the chain and checks that your node holds them. If your node does
 not hold them, the helper says the address is probably not this node's stash and skips the key check:
 
@@ -142,7 +144,7 @@ The helper:
 
 1. checks your node and notes its current block and network identity;
 2. shows exactly what it will change and asks you to confirm;
-3. downloads the 8.7.0 image (it changes nothing until that succeeds);
+3. downloads the 8.8.0 image (it changes nothing until that succeeds);
 4. saves copies of your settings files;
 5. sets the new version and the database setting the new client needs, turns on telemetry if your node
    does not report to it yet (your node keeps its name), and records your node's data and chain-spec
@@ -151,7 +153,7 @@ The helper:
    command line (only the database and telemetry settings may be added), using every compose file your
    node was started with. **If not, it puts your settings file back and stops without touching the
    node.** Then go to the [full guide](node-client-upgrade.md), section **"Upgrade: Docker"**, or contact us;
-7. restarts your node on 8.7.0;
+7. restarts your node on 8.8.0;
 8. waits for it to start and checks it;
 9. watches it for another 10 minutes, while its memory use settles, before it says `Done`.
 
@@ -165,7 +167,7 @@ changes. The new client needs more memory than the old one, so add memory first 
 - `Done: the node runs the release` means you are finished. Unless your node runs with `--no-telemetry`
   (the helper tells you if it does), it now also shows on [telemetry](https://telemetry.polkadot.io/):
   choose the chain **Cere Mainnet Beta** at the top and look for your node's name. It shows the client
-  version (`8.7.0`) and whether the node is in sync.
+  version (`8.8.0`) and whether the node is in sync.
 - What telemetry makes public: your node's name; its client and version; its operating system and
   architecture; its peer id (the node's network public key); its hardware (CPU model, memory, number of
   cores, Linux kernel and distribution, and whether it runs in a virtual machine); the node's hardware
