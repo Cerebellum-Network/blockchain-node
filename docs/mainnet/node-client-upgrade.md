@@ -491,8 +491,9 @@ only sets the container's environment.
 
    Add `--env-file <file>` if you start the node with `--env-file`. Any FAIL about the compose setup:
    do not recreate. If the check says the command is not of the form `bash -c "…"` and was not
-   compared, compare it yourself: apart from `--database`, the `command:` in the compose file must give
-   the same flags as the running node. Read them with `docker inspect --format '{{json .Args}}'
+   compared, compare it yourself: apart from `--database`, the telemetry argument
+   (`--telemetry-url 'wss://telemetry.polkadot.io/submit/ 0'`) and a `--name` when the running node has none, the
+   `command:` in the compose file must give the same flags as the running node. Read them with `docker inspect --format '{{json .Args}}'
    <container-name>`, and do not share that output: on a validator it holds `--node-key`.
 4. Recreate the service from the compose directory, with every compose file the check listed:
 
@@ -621,8 +622,11 @@ It checks:
 - with `--docker`, how many blocks this node has authored since the restart
   (`Pre-sealed block` log lines)
 
-Validators must add `--session-keys <the hex you submitted with session.setKeys>`, together with
-`--docker` (or `--base-path`); the check fails without them on a validator node.
+Validators should add `--session-keys <hex>`, together with `--docker` (or `--systemd`, or `--base-path`), so the
+script can find the keystore if the node's RPC does not answer. The hex is your stash's four current session keys: in
+Polkadot.js, **Developer → Chain state**, `session` → `nextKeys` for your stash; join the values `grandpa`, `babe`,
+`imOnline` and `authorityDiscovery`, in that order, into one `0x…` value (drop the `0x` of the last three). Without
+`--session-keys` the check prints a WARN that the keystore was not checked; that alone does not make it fail.
 - If the node's RPC answers and allows it, the script asks the node (`author_hasSessionKeys`). That
   confirms the node can load all your session keys.
 - Otherwise the script checks the keystore directory on disk (honouring `--keystore-path`). It checks
