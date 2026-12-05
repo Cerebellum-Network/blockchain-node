@@ -20,9 +20,9 @@ RELEASE_TAG="8.8.0"
 # the digest the release tag must resolve to: the helper stops if the pulled image is anything else
 RELEASE_DIGEST="sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485"
 EXPECT_VERSION="8.8.0-a99e253e199"
-CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98350633d419dc23945223645480200f74a3fa35/scripts/mainnet/upgrade-check.sh"
+CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/9af6bb0ccd6db17f523d22e3009bdc6e5d5d7841/scripts/mainnet/upgrade-check.sh"
 # S2: the only check script the helper runs is the one with this SHA-256 (upgrade-check.sh at the commit above)
-CHECK_SCRIPT_SHA256="17d65c09ee1e805d4ff8f3460cc1bb85c5755fdb8ba968849d269e64c34d3687"
+CHECK_SCRIPT_SHA256="13a79f7ead4c9719863a02228b8da7236ab9023ac1d5d500e27dc67d9fbb0214"
 readonly EARLIER_GUIDE_ENV_FILE="configs/.env.mainnet"
 readonly DEFAULT_ENV_FILE=".env"
 readonly DATA_DIR_IN_CONTAINER="/data"
