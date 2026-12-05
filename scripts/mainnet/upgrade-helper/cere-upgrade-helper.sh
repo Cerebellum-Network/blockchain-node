@@ -16,10 +16,10 @@ readonly IMAGE_REPO="cerebellumnetwork/pos-node"
 # CHECK_SCRIPT_URL, CHECK_SCRIPT_SHA256, RELEASE_SPEC_VERSION) apply only with --dev, so a leftover or hostile
 # environment under `sudo -E` or a root shell cannot redirect the check script or weaken the image check.
 ENV_OVERRIDES="RELEASE_TAG=${RELEASE_TAG:-} RELEASE_DIGEST=${RELEASE_DIGEST:-} EXPECT_VERSION=${EXPECT_VERSION:-} CHECK_SCRIPT_URL=${CHECK_SCRIPT_URL:-} CHECK_SCRIPT_SHA256=${CHECK_SCRIPT_SHA256:-} RELEASE_SPEC_VERSION=${RELEASE_SPEC_VERSION:-}"
-RELEASE_TAG="8.7.0"
+RELEASE_TAG="8.8.0"
 # the digest the release tag must resolve to: the helper stops if the pulled image is anything else
-RELEASE_DIGEST="sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724"
-EXPECT_VERSION="8.7.0-72052060ed2"
+RELEASE_DIGEST="sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485"
+EXPECT_VERSION="8.8.0-a99e253e199"
 CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98350633d419dc23945223645480200f74a3fa35/scripts/mainnet/upgrade-check.sh"
 # S2: the only check script the helper runs is the one with this SHA-256 (upgrade-check.sh at the commit above)
 CHECK_SCRIPT_SHA256="17d65c09ee1e805d4ff8f3460cc1bb85c5755fdb8ba968849d269e64c34d3687"
@@ -210,7 +210,7 @@ EOF
 	ENV_ARGS=(--env-file "$ENV_FILE")
 	grep -q '^VERSION=' "$ENV_FILE" || die "$ENV_FILE has no VERSION= line: follow the full guide"
 	printf '%s' "$BLOCK" | grep -q '\${VERSION}' || die "the compose files do not take the image from \${VERSION}: follow the full guide"
-	printf '%s' "$BLOCK" | grep -Eq -- "$OLD_CLIENT_FLAGS_PATTERN" && die "the node's compose command has --ws-* flags, so it runs client 4.x or older. Moving such a database straight to 8.7.0 has not been tested: contact us before upgrading"
+	printf '%s' "$BLOCK" | grep -Eq -- "$OLD_CLIENT_FLAGS_PATTERN" && die "the node's compose command has --ws-* flags, so it runs client 4.x or older. Moving such a database straight to $RELEASE_TAG has not been tested: contact us before upgrading"
 
 	COMMAND=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER")
 	DATA_HOST=$(mount_source "$DATA_DIR_IN_CONTAINER")
