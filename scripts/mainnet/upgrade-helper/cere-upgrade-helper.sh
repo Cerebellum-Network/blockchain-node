@@ -20,9 +20,9 @@ RELEASE_TAG="8.8.0"
 # the digest the release tag must resolve to: the helper stops if the pulled image is anything else
 RELEASE_DIGEST="sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485"
 EXPECT_VERSION="8.8.0-a99e253e199"
-CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/617f39a2659f8a80d36b183705bc948252eb1a3b/scripts/mainnet/upgrade-check.sh"
+CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh"
 # S2: the only check script the helper runs is the one with this SHA-256 (upgrade-check.sh at the commit above)
-CHECK_SCRIPT_SHA256="48ccd5c5368be0ebe3d0e605d6e0f4758eb314343c17e2333236d8e75b6c20b1"
+CHECK_SCRIPT_SHA256="a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c"
 readonly EARLIER_GUIDE_ENV_FILE="configs/.env.mainnet"
 readonly DEFAULT_ENV_FILE=".env"
 readonly DATA_DIR_IN_CONTAINER="/data"
@@ -259,6 +259,16 @@ sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut
 
 kept_check_path() { printf '%s/upgrade-check-%s.sh' "$(cd "$(dirname "$0")" && pwd)" "${CHECK_SCRIPT_SHA256:0:12}"; }
 
+rerun_check_path() {
+	# the check script the printed re-run commands name: a file that exists with the expected SHA-256
+	local here f
+	here=$(cd "$(dirname "$0")" && pwd)
+	for f in "$(kept_check_path)" "$here/upgrade-check.sh" "$here/../upgrade-check.sh"; do
+		[ -f "$f" ] && [ "$(sha256_of "$f")" = "$CHECK_SCRIPT_SHA256" ] && { printf '%s' "$f"; return; }
+	done
+	kept_check_path
+}
+
 check_script() {
 	# S2: only a check script with the expected SHA-256 runs. A copy next to the helper (or one directory up) is used
 	# only if it matches; otherwise the pinned one is downloaded and verified.
@@ -277,11 +287,13 @@ check_script() {
 	if [ -z "$src" ]; then
 		curl -fsSL -o "$WORK/upgrade-check.download" "$CHECK_SCRIPT_URL" || die "cannot download the check script from $CHECK_SCRIPT_URL: nothing was changed"
 		src="$WORK/upgrade-check.download"
-		if [ "$(sha256_of "$src")" = "$CHECK_SCRIPT_SHA256" ]; then
-			cp "$src" "$kept" 2>/dev/null && chmod 644 "$kept"
-		elif [ -z "$DEV" ] || [ -n "$CHECK_SCRIPT_SHA256_SET" ]; then
+		if [ "$(sha256_of "$src")" != "$CHECK_SCRIPT_SHA256" ] && { [ -z "$DEV" ] || [ -n "$CHECK_SCRIPT_SHA256_SET" ]; }; then
 			die "the check script from $CHECK_SCRIPT_URL does not have the SHA-256 this helper expects ($CHECK_SCRIPT_SHA256): it will not run it. Nothing was changed; contact us"
 		fi
+	fi
+	# the printed re-run commands name the kept copy: write it whether the script came from this folder or the download
+	if [ "$src" != "$kept" ] && [ "$(sha256_of "$src")" = "$CHECK_SCRIPT_SHA256" ]; then
+		cp "$src" "$kept" 2>/dev/null && chmod 644 "$kept"
 	fi
 	cp "$src" "$private" || die "cannot copy the check script into $WORK: nothing was changed"
 	chmod 500 "$private"
@@ -501,8 +513,10 @@ upgrade() {
 	else
 		say ""
 		say "The check above reported a FAIL. If the node is still catching up, run the same check again in a few minutes:"
-		say "  bash $(kept_check_path) ${post_args[*]}"
-		say "  (that copy is in your directory: first check that sha256sum $(kept_check_path) prints $CHECK_SCRIPT_SHA256)"
+		local rerun_path
+		rerun_path=$(rerun_check_path)
+		say "  bash $rerun_path ${post_args[*]}"
+		say "  (that copy is in your directory: first check that sha256sum $rerun_path prints $CHECK_SCRIPT_SHA256)"
 		say "To go back to your previous version: $0 rollback --dir $DIR"
 		exit 1
 	fi
