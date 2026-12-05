@@ -86,7 +86,7 @@ pre options:
   --require-command-compare  FAIL, not WARN, when the compose command cannot be compared with the running one
 
 post options:
-  --expect-version VERSION release version. With a commit suffix (8.7.0-72052060ed2) system_version
+  --expect-version VERSION release version. With a commit suffix (8.8.0-a99e253e199) system_version
                            must equal it exactly; without one, VERSION or VERSION-<commit> is accepted
   --min-block N            best block the node had before the upgrade (printed by pre)
   --peer-id ID             peer id the node had before the upgrade (printed by pre)
