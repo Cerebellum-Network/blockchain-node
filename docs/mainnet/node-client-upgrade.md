@@ -73,12 +73,12 @@ P9 <SUPPORT_CHANNEL>
    Why:     the guide tells operators to contact us instead of deleting data or switching back.
    Needs:   nothing.
 
-P10 <UPGRADE_CHECK_URL> — FILLED: pinned to commit 617f39a2, the same check script the upgrade helper pins (SHA-256
-   48ccd5c5…20b1). It has everything this text uses: the --compose-dir check including override files, the
+P10 <UPGRADE_CHECK_URL> — FILLED: pinned to commit 8833aef1, the same check script the upgrade helper pins (SHA-256
+   a21958a8…c99c). It has everything this text uses: the --compose-dir check including override files, the
    rendered-command comparison and its redacted diff. Earlier pins (fb83170f, 868b7c64, 7b6dbac3, bd7e039b, a7d65b9c)
    lack later fixes; a7d65b9c can print a node key in that diff. The script is
    not at tag v8.7.0, so a tag-pinned URL would 404. A commit-pinned URL cannot change under operators. Merge
-   the PR with a merge commit, not a squash, so 617f39a2 stays in dev's history.
+   the PR with a merge commit, not a squash, so 8833aef1 stays in dev's history.
    What:    a raw download URL of scripts/mainnet/upgrade-check.sh at the release tag, e.g.
             https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/v<R_VERSION>/scripts/mainnet/upgrade-check.sh
    Who:     follows from the release tag once this PR (#823) is merged into the release branch.
@@ -143,7 +143,7 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 | Release notes     | `https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v8.8.0`                             |
 | Platform          | Docker on Linux, amd64 (x86_64)               |
 | Hardware          | Validators: 16 GB of RAM recommended minimum, 4 CPU cores |
-| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/617f39a2659f8a80d36b183705bc948252eb1a3b/scripts/mainnet/upgrade-check.sh`                         |
+| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh`                         |
 
 **The release is a Docker image only.** If you run the `cere` binary today (for example under
 systemd), you switch to the Docker image in this upgrade; see "Switching from the binary to Docker"
@@ -190,8 +190,8 @@ that the image you run is the release.
 ### Is this safe to run?
 
 The check script is open source, in Cere's public `blockchain-node` repository:
-[the check script at commit `617f39a2`](https://github.com/Cerebellum-Network/blockchain-node/blob/617f39a2659f8a80d36b183705bc948252eb1a3b/scripts/mainnet/upgrade-check.sh). You can read every line before you run it. To confirm your
-download is exactly that file, `sha256sum upgrade-check.sh` must print `48ccd5c5368be0ebe3d0e605d6e0f4758eb314343c17e2333236d8e75b6c20b1`. That checksum is published in the same
+[the check script at commit `8833aef1`](https://github.com/Cerebellum-Network/blockchain-node/blob/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh). You can read every line before you run it. To confirm your
+download is exactly that file, `sha256sum upgrade-check.sh` must print `a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c`. That checksum is published in the same
 repository as the script: it shows that your copy is the published one, but it cannot protect you if the repository
 itself were compromised.
 
@@ -202,9 +202,9 @@ Run the pre-flight check on the host, against your running node. It only reads. 
 restart or change anything.
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/617f39a2659f8a80d36b183705bc948252eb1a3b/scripts/mainnet/upgrade-check.sh   # P10
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh   # P10
 chmod +x upgrade-check.sh
-sha256sum upgrade-check.sh    # optional: must print 48ccd5c5368be0ebe3d0e605d6e0f4758eb314343c17e2333236d8e75b6c20b1
+sha256sum upgrade-check.sh    # optional: must print a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c
 
 # Docker
 ./upgrade-check.sh pre --docker <container-name> --image cerebellumnetwork/pos-node@sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485
