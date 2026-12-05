@@ -13,8 +13,8 @@ P1 <E_SPEC_VERSION> — FILLED: 81000 (owner ruling M2: the Mainnet release runt
             takes four keys and a five-key call is refused. Operators check the number first.
    Needs:   the runtime upgrade enacted on Mainnet and the post-upgrade checks passed.
 
-P2 <R_IMAGE_DIGEST> — FILLED as guide #1 does it (ruling K5b): the tag cerebellumnetwork/pos-node:8.7.0, with
-   the digest sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724 in parentheses as an optional check. If an arm64 image is published under the
+P2 <R_IMAGE_DIGEST> — FILLED as guide #1 does it (ruling K5b): the tag cerebellumnetwork/pos-node:8.8.0, with
+   the digest sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485 in parentheses as an optional check. If an arm64 image is published under the
    same tag, the tag's digest becomes the multi-arch index digest: update it here and in guide #1.
    What:    the same image as guide #1 (its P2).
    Who:     the release that guide #1 announced.
@@ -92,7 +92,7 @@ left) must be **81000 or higher** <!-- P1 -->. Before that, this procedure does 
 
 This guide runs only a few commands on your server, all of them yours to read before you run them:
 
-- **Step 1** runs `cere key generate` from the official image `cerebellumnetwork/pos-node:8.7.0` (the same image
+- **Step 1** runs `cere key generate` from the official image `cerebellumnetwork/pos-node:8.8.0` (the same image
   as the client upgrade; its digest is in the table below), in a throw-away container with no network and no log
   driver, so Docker keeps no log of it. It prints the new key's secret phrase and public key in your terminal.
 - **Step 2** runs `cere key insert` inside your own node container (or as your node's user). It asks for the phrase
@@ -138,7 +138,7 @@ in [session-keys-simple.md](session-keys-simple.md) says what the helper sends, 
 | Item              | Value                                         |
 |-------------------|-----------------------------------------------|
 | Runtime version   | `81000` or higher                  |
-| Docker image      | `cerebellumnetwork/pos-node:8.7.0` (digest `sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724`, an optional extra check) |
+| Docker image      | `cerebellumnetwork/pos-node:8.8.0` (digest `sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485`, an optional extra check) |
 | Polkadot.js Apps  | `https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws`                                  |
 | Signing account   | your **stash**, or a proxy of it of type `Any` or `NonTransfer` |
 | Balance           | enough for one transaction fee (there is no key deposit) |
@@ -148,7 +148,7 @@ in [session-keys-simple.md](session-keys-simple.md) says what the helper sends, 
 Generate the key on the validator host itself, in a terminal session that is not recorded or logged:
 
 ```sh
-docker run --rm --log-driver none --network none cerebellumnetwork/pos-node:8.7.0 \
+docker run --rm --log-driver none --network none cerebellumnetwork/pos-node:8.8.0 \
   /usr/local/bin/cere key generate --scheme sr25519
 ```
 

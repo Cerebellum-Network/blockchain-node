@@ -8,7 +8,7 @@ on:
   workflow_dispatch:
     inputs:
       ref:
-        description: "Release tag to build, e.g. v8.7.0; [workspace.package] version must equal it without the v"
+        description: "Release tag to build, e.g. v8.8.0; [workspace.package] version must equal it without the v"
         required: true
         type: string
       image_repo:
