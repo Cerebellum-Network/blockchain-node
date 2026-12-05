@@ -20,9 +20,9 @@ RELEASE_TAG="8.8.0"
 # the digest the release tag must resolve to: the helper stops if the pulled image is anything else
 RELEASE_DIGEST="sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485"
 EXPECT_VERSION="8.8.0-a99e253e199"
-CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/9af6bb0ccd6db17f523d22e3009bdc6e5d5d7841/scripts/mainnet/upgrade-check.sh"
+CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh"
 # S2: the only check script the helper runs is the one with this SHA-256 (upgrade-check.sh at the commit above)
-CHECK_SCRIPT_SHA256="13a79f7ead4c9719863a02228b8da7236ab9023ac1d5d500e27dc67d9fbb0214"
+CHECK_SCRIPT_SHA256="a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c"
 readonly EARLIER_GUIDE_ENV_FILE="configs/.env.mainnet"
 readonly DEFAULT_ENV_FILE=".env"
 readonly DATA_DIR_IN_CONTAINER="/data"
@@ -259,6 +259,16 @@ sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut
 
 kept_check_path() { printf '%s/upgrade-check-%s.sh' "$(cd "$(dirname "$0")" && pwd)" "${CHECK_SCRIPT_SHA256:0:12}"; }
 
+rerun_check_path() {
+	# the check script the printed re-run commands name: a file that exists with the expected SHA-256
+	local here f
+	here=$(cd "$(dirname "$0")" && pwd)
+	for f in "$(kept_check_path)" "$here/upgrade-check.sh" "$here/../upgrade-check.sh"; do
+		[ -f "$f" ] && [ "$(sha256_of "$f")" = "$CHECK_SCRIPT_SHA256" ] && { printf '%s' "$f"; return; }
+	done
+	kept_check_path
+}
+
 check_script() {
 	# S2: only a check script with the expected SHA-256 runs. A copy next to the helper (or one directory up) is used
 	# only if it matches; otherwise the pinned one is downloaded and verified.
@@ -277,11 +287,13 @@ check_script() {
 	if [ -z "$src" ]; then
 		curl -fsSL -o "$WORK/upgrade-check.download" "$CHECK_SCRIPT_URL" || die "cannot download the check script from $CHECK_SCRIPT_URL: nothing was changed"
 		src="$WORK/upgrade-check.download"
-		if [ "$(sha256_of "$src")" = "$CHECK_SCRIPT_SHA256" ]; then
-			cp "$src" "$kept" 2>/dev/null && chmod 644 "$kept"
-		elif [ -z "$DEV" ] || [ -n "$CHECK_SCRIPT_SHA256_SET" ]; then
+		if [ "$(sha256_of "$src")" != "$CHECK_SCRIPT_SHA256" ] && { [ -z "$DEV" ] || [ -n "$CHECK_SCRIPT_SHA256_SET" ]; }; then
 			die "the check script from $CHECK_SCRIPT_URL does not have the SHA-256 this helper expects ($CHECK_SCRIPT_SHA256): it will not run it. Nothing was changed; contact us"
 		fi
+	fi
+	# the printed re-run commands name the kept copy: write it whether the script came from this folder or the download
+	if [ "$src" != "$kept" ] && [ "$(sha256_of "$src")" = "$CHECK_SCRIPT_SHA256" ]; then
+		cp "$src" "$kept" 2>/dev/null && chmod 644 "$kept"
 	fi
 	cp "$src" "$private" || die "cannot copy the check script into $WORK: nothing was changed"
 	chmod 500 "$private"
@@ -385,13 +397,29 @@ upgrade() {
 	fi
 
 	step "Checking the node before the upgrade"
-	pre_out=$(bash "$check" pre --docker "$CONTAINER" 2>&1 || true)
+	local rpc_args=() a
+	while IFS= read -r a; do [ -n "$a" ] && rpc_args+=("$a"); done < <(node_rpc_args)
+	pre_out=$(bash "$check" pre --docker "$CONTAINER" "${rpc_args[@]+"${rpc_args[@]}"}" 2>&1 || true)
 	printf '%s\n' "$pre_out" | grep -v "$EXPECTED_PRE_FAIL" || true
 	other_fails=$(printf '%s\n' "$pre_out" | grep '^FAIL' | grep -vc "$EXPECTED_PRE_FAIL" || true)
 	[ "${other_fails:-0}" -eq 0 ] || die "the check above found $other_fails problem(s) marked FAIL. Fix them first (see the full guide); nothing was changed"
 	min_block=$(printf '%s\n' "$pre_out" | sed -n 's/.*--min-block \([0-9]*\).*/\1/p' | tail -1)
 	peer_id=$(printf '%s\n' "$pre_out" | sed -n 's/.*--peer-id \(12D3[^ ]*\).*/\1/p' | tail -1)
 	[ -n "$min_block" ] || die "could not read the node's best block before the upgrade"
+	# the peer id post-flight compares: from the node's own RPC (its published port, so it is this container), the
+	# logs only if the RPC does not answer. The startup line the logs need rotates out on long-running nodes
+	local rpc_peer_id
+	rpc_peer_id=$(node_rpc system_localPeerId '[]' | sed -n 's/.*"result":"\(12D3[A-Za-z0-9]*\)".*/\1/p')
+	if [ -n "$rpc_peer_id" ]; then
+		[ -z "$peer_id" ] || [ "$peer_id" = "$rpc_peer_id" ] ||
+			die "the node's RPC reports peer id $rpc_peer_id, but its logs say $peer_id: nothing was changed. Contact us"
+		peer_id="$rpc_peer_id"
+		say "peer id before the upgrade (from the node's RPC): $peer_id"
+	elif [ -n "$peer_id" ]; then
+		say "peer id before the upgrade (from the node's logs): $peer_id"
+	else
+		say "peer id before the upgrade: unknown (no answer from the node's RPC, no startup line in its logs); the check after the upgrade cannot compare it"
+	fi
 
 	local extra="" node_name="" telemetry_note=""
 	if [ -z "$DATABASE_FLAG" ]; then
@@ -476,6 +504,7 @@ upgrade() {
 
 	step "Checking the node after the upgrade"
 	local post_args=(post --docker "$CONTAINER" --expect-version "$EXPECT_VERSION" --min-block "$min_block" --image "$IMAGE_REPO@$RELEASE_DIGEST")
+	while IFS= read -r a; do [ -n "$a" ] && post_args+=("$a"); done < <(node_rpc_args)
 	[ -n "$peer_id" ] && post_args+=(--peer-id "$peer_id")
 	[ -n "$SESSION_KEYS" ] && post_args+=(--session-keys "$SESSION_KEYS")
 	if bash "$check" "${post_args[@]}"; then
@@ -484,8 +513,10 @@ upgrade() {
 	else
 		say ""
 		say "The check above reported a FAIL. If the node is still catching up, run the same check again in a few minutes:"
-		say "  bash $(kept_check_path) ${post_args[*]}"
-		say "  (that copy is in your directory: first check that sha256sum $(kept_check_path) prints $CHECK_SCRIPT_SHA256)"
+		local rerun_path
+		rerun_path=$(rerun_check_path)
+		say "  bash $rerun_path ${post_args[*]}"
+		say "  (that copy is in your directory: first check that sha256sum $rerun_path prints $CHECK_SCRIPT_SHA256)"
 		say "To go back to your previous version: $0 rollback --dir $DIR"
 		exit 1
 	fi
@@ -530,6 +561,14 @@ rollback() {
 }
 
 # ---------- insert-key ----------
+
+node_rpc_args() {
+	# --rpc for the check script: this container's published RPC port, so the check reads this node's RPC
+	local port
+	port=$(node_rpc_port)
+	[ -n "$port" ] && printf -- '--rpc\nhttp://127.0.0.1:%s\n' "$port"
+	return 0
+}
 
 node_rpc_port() {
 	# the host port the node's RPC is published on, or nothing

@@ -10,6 +10,7 @@ readonly DOCKER_HOME_DATA_DIR="/cerenetwork/.local/share/cere"
 readonly DEFAULT_EXECUTABLE="cere"
 readonly DEFAULT_BASE_PARENT=".local/share"
 readonly DEFAULT_RPC="http://127.0.0.1:9944"
+readonly DEFAULT_NODE_RPC_PORT=9944
 readonly DEFAULT_WAIT_SECS=60
 readonly DEFAULT_MIN_FREE_GIB=10
 readonly DEFAULT_MAX_LAG_BLOCKS=20
@@ -467,14 +468,16 @@ pre_base_path() {
 
 	check_host_size
 
-	local avail_kib avail_gib
+	local avail_kib avail_gib mount_point what
 	avail_kib=$(df -Pk "$BASE_PATH" 2>/dev/null | awk 'NR == 2 {print $4}')
+	mount_point=$(df -Pk "$BASE_PATH" 2>/dev/null | awk 'NR == 2 {print $6}')
 	if [ -n "$avail_kib" ]; then
 		avail_gib=$((avail_kib / KIB_PER_GIB))
+		what="free disk at base path $BASE_PATH (df 'Avail' of the filesystem mounted at ${mount_point:-?}, in GiB as df -h shows it)"
 		if [ "$avail_gib" -ge "$MIN_FREE_GIB" ]; then
-			ok "free disk at base path: ${avail_gib} GiB"
+			ok "$what: ${avail_gib} GiB"
 		else
-			fail "free disk at base path: ${avail_gib} GiB (< ${MIN_FREE_GIB} GiB)"
+			fail "$what: ${avail_gib} GiB (< ${MIN_FREE_GIB} GiB)"
 		fi
 	else
 		warn "could not read free disk at $BASE_PATH"
@@ -735,10 +738,10 @@ check_host_size() {
 	local mem_kb cores
 	mem_kb=$(awk '/^MemTotal:/ {print $2}' "$MEMINFO" 2>/dev/null)
 	cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)
-	if [ -z "$mem_kb" ]; then info "host RAM not read ($MEMINFO missing): validators need at least 16 GB of RAM and 4 cores"
+	if [ -z "$mem_kb" ]; then info "host RAM not read ($MEMINFO missing): for validators, 16 GB of RAM is the recommended minimum, with 4 cores"
 	elif [ $((mem_kb * BYTES_PER_KB)) -lt "$MIN_VALIDATOR_RAM_BYTES" ]; then
-		warn "this host has $((mem_kb / BYTES_PER_KB)) MiB of RAM, below the 16 GB validators need. The new client uses more memory than 5.x and grows after the start: the system can kill it for lack of memory (OOM), which stops your validator. You can go ahead, but add memory first if you can"
-	else ok "host RAM $((mem_kb / BYTES_PER_KB)) MiB (validators need at least 16 GB)"; fi
+		warn "this host has $((mem_kb / BYTES_PER_KB)) MiB of RAM, below the 16 GB recommended minimum for validators. The new client uses more memory than 5.x and grows after the start: the system can kill it for lack of memory (OOM), which stops your validator. You can go ahead, but add memory first if you can"
+	else ok "host RAM $((mem_kb / BYTES_PER_KB)) MiB (16 GB recommended minimum for validators)"; fi
 	if [ -z "$cores" ]; then :
 	elif [ "$cores" -lt "$MIN_VALIDATOR_CORES" ]; then warn "this host has $cores CPU cores, below the $MIN_VALIDATOR_CORES validators need: the node can fall behind and miss its blocks. You can go ahead, but more cores are advised"
 	else ok "host CPU cores: $cores"; fi
@@ -806,6 +809,17 @@ log_status_line() { node_logs | grep -E "$INFORMANT_PATTERN" | tail -1; }
 # the peer id the node printed at startup ("Local node identity is: 12D3...")
 log_peer_id() { node_logs | grep "$IDENTITY_LOG_PATTERN" | grep -Eo "$PEER_ID_PATTERN" | tail -1; }
 
+# yes if RPC_URL is this container's RPC as Docker publishes it on this host (localhost, its published port)
+rpc_is_published_port() {
+	[ -n "$CONTAINER" ] || return 1
+	local inner url_port published
+	inner=$(flag_value --rpc-port "$ARGS")
+	url_port=$(printf '%s' "$RPC_URL" | sed -nE 's#^https?://(127\.0\.0\.1|localhost):([0-9]+)/?$#\2#p')
+	[ -n "$url_port" ] || return 1
+	published=$({ docker port "$CONTAINER" "${inner:-$DEFAULT_NODE_RPC_PORT}" 2>/dev/null || true; } | sed -nE 's/^(127\.0\.0\.1|0\.0\.0\.0):([0-9]+)$/\2/p')
+	printf '%s\n' "$published" | grep -qx "$url_port"
+}
+
 select_source() {
 	# SOURCE=rpc only when the RPC answers AND, with --docker/--systemd, it is that node (same peer
 	# id as in the node's logs). Otherwise SOURCE=logs when the logs have status lines; else none.
@@ -819,6 +833,11 @@ select_source() {
 			rpc_id=$(rpc system_localPeerId '[]' | json_str result)
 			if [ -n "$log_id" ] && [ "$rpc_id" = "$log_id" ]; then
 				SOURCE=rpc
+			elif [ -z "$log_id" ] && [ -n "$rpc_id" ] && rpc_is_published_port; then
+				# the startup line has rotated out, but Docker publishes this container's RPC port at RPC_URL
+				SOURCE=rpc
+				log_id="$rpc_id"
+				info "the startup 'Local node identity' line is no longer in the logs: $RPC_URL is ${CONTAINER}'s published RPC port, so its peer id is read there"
 			elif [ -n "$log_id" ]; then
 				warn "the RPC at $RPC_URL is another node (peer id ${rpc_id:-unknown}), not ${CONTAINER:-$UNIT} ($log_id): reading ${CONTAINER:-$UNIT}'s logs instead. Pass --rpc with this node's own RPC to use it"
 			else
