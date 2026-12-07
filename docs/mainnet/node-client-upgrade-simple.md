@@ -100,7 +100,7 @@ On the server where your blockchain node is running, go to the folder your `dock
 `~/cere-network`) and download the helper:
 
 ```sh
-# ssh user@server.ip
+# ssh -o ServerAliveInterval=30 user@server.ip
 cd ~/cere-network   # or ~/cere-mainnet depending on where the folder your docker-compose.yaml is in
 curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/573abaa03ba4b8a88157f6a4a37bf82a40aa0695/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
@@ -145,6 +145,11 @@ sudo bash cere-upgrade-helper.sh upgrade --stash <your stash address>
 ```
 
 > *At `Go ahead? [y/N]`, answer `y`. The summary above it may say `1 FAIL`: that is expected, the helper fixes it itself.*
+
+**If your ssh connection drops while the helper runs, your node keeps running.** Log in again, go to the same folder
+and run `sudo docker ps`. If your node shows `cerebellumnetwork/pos-node:8.8.0` and `Up`, the upgrade is done. If it
+still shows the old version, run `sudo bash cere-upgrade-helper.sh rollback` (if it says there is no backup, nothing
+was changed), then the upgrade command again. If no node is running, contact us at `<SUPPORT_CHANNEL>`.
 
 Other nodes such as RPC, or Archive (or a validator who prefers to skip the key check; the upgrade works the same):
 
