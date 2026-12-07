@@ -101,7 +101,7 @@ On the server where your blockchain node is running, go to the folder your `dock
 
 ```sh
 # ssh user@server.ip
-cd ~/cere-network   # or ~/cere-mainnet: the folder your docker-compose.yaml is in
+cd ~/cere-network   # or ~/cere-mainnet depending on where the folder your docker-compose.yaml is in
 curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/573abaa03ba4b8a88157f6a4a37bf82a40aa0695/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
 
@@ -144,7 +144,9 @@ check:
 sudo bash cere-upgrade-helper.sh upgrade --stash <your stash address>
 ```
 
-Other nodes (or a validator who prefers to skip the key check; the upgrade works the same):
+> *At `Go ahead? [y/N]`, answer `y`. The summary above it may say `1 FAIL`: that is expected, the helper fixes it itself.*
+
+Other nodes such as RPC, or Archive (or a validator who prefers to skip the key check; the upgrade works the same):
 
 ```sh
 sudo bash cere-upgrade-helper.sh upgrade
@@ -166,8 +168,6 @@ The helper:
 7. restarts your node on 8.8.0;
 8. waits for it to start and checks it;
 9. watches it for another 10 minutes, while its memory use settles, before it says `Done`.
-
-**At `Go ahead? [y/N]`, answer `y`.** The summary above it may say `1 FAIL`: that is expected, the helper fixes it itself.
 
 The first start can take several minutes while the node opens its database. **Do not stop it.**
 If your server has less than 16 GB of RAM or fewer than 4 cores, the check warns you before anything
