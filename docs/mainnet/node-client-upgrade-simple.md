@@ -147,8 +147,9 @@ sudo bash cere-upgrade-helper.sh upgrade --stash <your stash address>
 > *At `Go ahead? [y/N]`, answer `y`. The summary above it may say `1 FAIL`: that is expected, the helper fixes it itself.*
 
 **If your ssh connection drops while the helper runs, your node keeps running.** Log in again, go to the same folder
-and run `sudo docker ps`. If your node shows `cerebellumnetwork/pos-node:8.8.0` and `Up`, the upgrade is done. If it
-still shows the old version, run `sudo bash cere-upgrade-helper.sh rollback` (if it says there is no backup, nothing
+and run `sudo docker ps`. If your node shows `cerebellumnetwork/pos-node:8.8.0` and `Up`, run
+`sudo docker logs --tail 5 <container name>`: if the last lines show the block number going up, the upgrade is done.
+If it still shows the old version, run `sudo bash cere-upgrade-helper.sh rollback` (if it says there is no backup, nothing
 was changed), then the upgrade command again. If no node is running, contact us at `<SUPPORT_CHANNEL>`.
 
 Other nodes such as RPC, or Archive (or a validator who prefers to skip the key check; the upgrade works the same):
@@ -182,7 +183,7 @@ section **"What you need"**).
 ## Step 4: read the result
 
 - `Done: the node runs the release` means you are finished. Unless your node runs with `--no-telemetry`
-  (the helper tells you if it does), it now also shows on [telemetry](https://telemetry.polkadot.io/):
+  (the helper tells you if it does), it now also shows on [telemetry](https://telemetry.polkadot.io/#list/0x81443836a9a24caaa23f1241897d1235717535711d1d3fe24eae4fdc942c092c):
   choose the chain **Cere Mainnet Beta** at the top and look for your node's name. It shows the client
   version (`8.8.0`) and whether the node is in sync.
 - What telemetry makes public: your node's name; its client and version; its operating system and
