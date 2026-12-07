@@ -167,11 +167,7 @@ The helper:
 8. waits for it to start and checks it;
 9. watches it for another 10 minutes, while its memory use settles, before it says `Done`.
 
-**Before you answer `Go ahead? [y/N]` (step 2):** the check's summary line can say `1 FAIL` although no line
-starting with `FAIL` is shown. That is expected: it is "no --database flag today", which the helper hides because it
-adds that flag itself. Answer `y` if "Planned changes" includes a line like
-`CUSTOM_PARAMETERS=…  ->  CUSTOM_PARAMETERS=… --database rocksdb` (or `--database paritydb`). If that line is missing,
-answer `N` and contact us at `<SUPPORT_CHANNEL>`.
+**At `Go ahead? [y/N]`, answer `y`.** The summary above it may say `1 FAIL`: that is expected, the helper fixes it itself.
 
 The first start can take several minutes while the node opens its database. **Do not stop it.**
 If your server has less than 16 GB of RAM or fewer than 4 cores, the check warns you before anything
