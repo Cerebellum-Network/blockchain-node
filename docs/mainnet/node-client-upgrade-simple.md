@@ -149,7 +149,7 @@ sudo bash cere-upgrade-helper.sh upgrade --stash <your stash address>
 **If your ssh connection drops while the helper runs, your node keeps running.** Log in again, go to the same folder
 and run `sudo docker ps`. If your node shows `cerebellumnetwork/pos-node:8.8.0` and `Up`, run
 `sudo docker logs --tail 5 <container name>`: if the last lines show the block number going up, the upgrade is done.
-If it still shows the old version, run the upgrade command again. If no node is running, contact us at `<SUPPORT_CHANNEL>`.
+If it still shows the old version, run the upgrade command again. If the helper then stops with "more than one Cere node", do not change anything and contact us at `<SUPPORT_CHANNEL>`. If no node is running, contact us at `<SUPPORT_CHANNEL>`.
 
 Other nodes such as RPC, or Archive (or a validator who prefers to skip the key check; the upgrade works the same):
 
