@@ -49,6 +49,8 @@ readonly EXPECTED_PRE_FAIL="no --database flag today"
 # after the post-check passes, watch the node through its memory peak before calling it done
 readonly WATCH_SECS="${WATCH_SECS:-600}"
 readonly WATCH_POLL_SECS=30
+# a progress line this often during the start wait and the watch, so the session is never silent for long
+readonly PROGRESS_SECS=60
 # guide #2's key is usable only from the Mainnet release runtime on (ruling M2)
 RELEASE_SPEC_VERSION="81000"
 readonly NODE_RPC_PORT_IN_CONTAINER="9944/tcp"
@@ -348,6 +350,7 @@ Run '$0 rollback --dir $DIR' to go back"
 		fi
 		sleep "$POLL_SECS"
 		waited=$((waited + POLL_SECS))
+		[ $((waited % PROGRESS_SECS)) -eq 0 ] && say "  still starting after ${waited}s (the node is opening its database; do not stop it)"
 	done
 	die "the node did not report its status within ${START_WAIT_SECS}s. Check 'docker logs $CONTAINER'"
 }
@@ -362,8 +365,10 @@ watch_node() {
 		waited=$((waited + WATCH_POLL_SECS))
 		state=$(docker inspect --format '{{.State.Running}} {{.State.OOMKilled}} {{.RestartCount}}' "$CONTAINER" 2>/dev/null)
 		case "$state" in
-			"true false $restarts") ;;
-			*" true "*) die "the node was killed for lack of memory (OOM). Validators need at least 16 GB of RAM. Run '$0 rollback --dir $DIR' to go back, then add memory" ;;
+			"true false $restarts")
+				[ $((waited % PROGRESS_SECS)) -eq 0 ] &&
+					say "  watching: $((waited / 60)) of $((WATCH_SECS / 60)) minutes, node running, memory $(docker stats --no-stream --format '{{.MemUsage}}' "$CONTAINER" 2>/dev/null | cut -d/ -f1 | tr -d ' ')" ;;
+			*" true "*) die "the node was killed for lack of memory (OOM). For validators, 16 GB of RAM is the recommended minimum. Run '$0 rollback --dir $DIR' to go back, then add memory" ;;
 			*) die "the node stopped or restarted during the first $((WATCH_SECS / 60)) minutes. Its last log lines:
 $(node_log_tail)
 Run '$0 rollback --dir $DIR' to go back" ;;
@@ -421,10 +426,17 @@ upgrade() {
 		say "peer id before the upgrade: unknown (no answer from the node's RPC, no startup line in its logs); the check after the upgrade cannot compare it"
 	fi
 
-	local extra="" node_name="" telemetry_note=""
+	local extra="" node_name="" telemetry_note="" custom_db
+	# what the settings file already passes: after an interrupted run it can hold this helper's own additions while the
+	# node still runs the old command, so only flags it does not have yet are added (a flag given twice stops the node)
+	custom=$(env_value CUSTOM_PARAMETERS "$ENV_FILE")
+	custom_db=$(flag_value --database "$custom")
 	if [ -z "$DATABASE_FLAG" ]; then
 		[ -n "$CUSTOM_IN_COMPOSE" ] || die "the node's command has no --database flag and the compose file does not pass CUSTOM_PARAMETERS: add '--database $DATABASE' to the command yourself (full guide, section 'Upgrade: Docker', step 2)"
-		extra="$extra --database $DATABASE"
+		if [ -z "$custom_db" ]; then extra="$extra --database $DATABASE"
+		elif [ "$(printf '%s' "$custom_db" | tr 'A-Z' 'a-z')" != "$DATABASE" ] && [ "$custom_db" != "auto" ]; then
+			die "$ENV_FILE passes --database $custom_db in CUSTOM_PARAMETERS, but the database on disk is $DATABASE: follow the full guide, section 'Before you start'"
+		fi
 	elif [ "$(printf '%s' "$DATABASE_FLAG" | tr 'A-Z' 'a-z')" != "$DATABASE" ] && [ "$DATABASE_FLAG" != "auto" ]; then
 		die "the node's --database $DATABASE_FLAG does not match the $DATABASE database on disk: follow the full guide, section 'Before you start'"
 	fi
@@ -432,15 +444,14 @@ upgrade() {
 	if printf '%s' "$COMMAND" | tr ' ' '\n' | grep -qx -- "--no-telemetry"; then
 		telemetry_note="the node runs with --no-telemetry, so it does not report to telemetry; the helper leaves that as it is (remove --no-telemetry from the command to show the node there)"
 	elif ! printf '%s' "$COMMAND" | grep -qF -- "--telemetry-url"; then
-		if [ -n "$CUSTOM_IN_COMPOSE" ]; then extra="$extra $TELEMETRY_ARG"
+		if [ -n "$CUSTOM_IN_COMPOSE" ]; then printf '%s' "$custom" | grep -qF -- "--telemetry-url" || extra="$extra $TELEMETRY_ARG"
 		else telemetry_note="the compose file does not pass CUSTOM_PARAMETERS: add $TELEMETRY_ARG to the node's command yourself to show it on telemetry"; fi
 	fi
-	if [ -z "$(flag_value --name "$COMMAND")" ] && [ -n "$CUSTOM_IN_COMPOSE" ]; then
+	if [ -z "$(flag_value --name "$COMMAND")" ] && [ -n "$CUSTOM_IN_COMPOSE" ] && [ -z "$(flag_value --name "$custom")" ]; then
 		node_name=$(docker logs "$CONTAINER" 2>&1 | sed -n "s/.*$NODE_NAME_LOG_PREFIX\([^ ]*\).*/\1/p" | head -1)
 		[ -n "$node_name" ] && extra="$extra --name $node_name"
 	fi
 	if [ -n "$extra" ]; then
-		custom=$(env_value CUSTOM_PARAMETERS "$ENV_FILE")
 		new_custom=$(printf '%s%s' "$custom" "$extra" | sed 's/^ *//')
 	fi
 

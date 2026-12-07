@@ -2,7 +2,7 @@
 MAINTAINER NOTES. Short version of node-client-upgrade.md for operators who set up their node with Cere's
 earlier validator guide (nodes-installation-scripts). The full guide stays the reference; every case the
 helper refuses sends the reader there. The deadline is filled from the owner's Notion edit (2026-12-07):
-December 18, 2026. Placeholder, as in the full guide: <SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 573abaa0, which added the helper; merge with a merge commit so it stays in dev history.
+December 18, 2026. Placeholder, as in the full guide: <SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 45bb16f6, which added the helper; merge with a merge commit so it stays in dev history.
 -->
 
 # [Quick guide] Upgrade your Cere Mainnet node to 8.8.0
@@ -49,13 +49,13 @@ point. Upgrading now changes nothing on chain and keeps your keys and data.
 > of your settings file, which contains `NODE_KEY` and is readable only by its owner.**
 
 > 💡 The helper and the check it runs are open source, in Cere's public `blockchain-node` repository:
-> [the helper at commit `573abaa0`](https://github.com/Cerebellum-Network/blockchain-node/blob/573abaa03ba4b8a88157f6a4a37bf82a40aa0695/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `8833aef1`](https://github.com/Cerebellum-Network/blockchain-node/blob/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh).
+> [the helper at commit `45bb16f6`](https://github.com/Cerebellum-Network/blockchain-node/blob/45bb16f6f447eae71aec0c4da98d44ab651c1c44/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `8833aef1`](https://github.com/Cerebellum-Network/blockchain-node/blob/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh).
 > You can read every line before you run them.
 
 To confirm that your download is exactly that helper:
 
 ```sh
-sha256sum cere-upgrade-helper.sh   # must print 92288b6498f18c325dcbb6d562ba4eb93818a89ab20b22583d7f732e93c11cd3
+sha256sum cere-upgrade-helper.sh   # must print 17df783d9b55e81b293d43a014d334c2ba08eaa5f04e0008974d195e4e6b0966
 ```
 
 The helper only runs a check script with the SHA-256 `a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c`. It verifies that before using it.
@@ -102,11 +102,11 @@ On the server where your blockchain node is running, go to the folder your `dock
 ```sh
 # ssh -o ServerAliveInterval=30 user@server.ip
 cd ~/cere-network   # or ~/cere-mainnet depending on where the folder your docker-compose.yaml is in
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/573abaa03ba4b8a88157f6a4a37bf82a40aa0695/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/45bb16f6f447eae71aec0c4da98d44ab651c1c44/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum cere-upgrade-helper.sh` (on macOS
-`shasum -a 256 cere-upgrade-helper.sh`) must print `92288b6498f18c325dcbb6d562ba4eb93818a89ab20b22583d7f732e93c11cd3`. The helper in turn only
+`shasum -a 256 cere-upgrade-helper.sh`) must print `17df783d9b55e81b293d43a014d334c2ba08eaa5f04e0008974d195e4e6b0966`. The helper in turn only
 runs a check script with the SHA-256 `a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c`.
 
 If the download fails, check the server's internet access; if it still fails, contact us at
@@ -149,8 +149,7 @@ sudo bash cere-upgrade-helper.sh upgrade --stash <your stash address>
 **If your ssh connection drops while the helper runs, your node keeps running.** Log in again, go to the same folder
 and run `sudo docker ps`. If your node shows `cerebellumnetwork/pos-node:8.8.0` and `Up`, run
 `sudo docker logs --tail 5 <container name>`: if the last lines show the block number going up, the upgrade is done.
-If it still shows the old version, run `sudo bash cere-upgrade-helper.sh rollback` (if it says there is no backup, nothing
-was changed), then the upgrade command again. If no node is running, contact us at `<SUPPORT_CHANNEL>`.
+If it still shows the old version, run the upgrade command again. If the helper then stops with "more than one Cere node", do not change anything and contact us at `<SUPPORT_CHANNEL>`. If no node is running, contact us at `<SUPPORT_CHANNEL>`.
 
 Other nodes such as RPC, or Archive (or a validator who prefers to skip the key check; the upgrade works the same):
 
