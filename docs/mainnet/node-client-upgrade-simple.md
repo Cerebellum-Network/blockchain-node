@@ -1,11 +1,11 @@
 <!--
 MAINTAINER NOTES. Short version of node-client-upgrade.md for operators who set up their node with Cere's
 earlier validator guide (nodes-installation-scripts). The full guide stays the reference; every case the
-helper refuses sends the reader there. Placeholders, as in the full guide: <R_DEADLINE> (P8),
-<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 573abaa0, which added the helper; merge with a merge commit so it stays in dev history.
+helper refuses sends the reader there. The deadline is filled from the owner's Notion edit (2026-12-07):
+December 18, 2026. Placeholder, as in the full guide: <SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 573abaa0, which added the helper; merge with a merge commit so it stays in dev history.
 -->
 
-# Upgrade your Cere Mainnet node to 8.8.0 (short version)
+# [Quick guide] Upgrade your Cere Mainnet node to 8.8.0
 
 For: Cere Mainnet validators and node operators who run their node with Docker Compose as Cere's
 instructions set it up:
@@ -18,7 +18,7 @@ Folder and container names differ from server to server. The helper recognises w
 themselves, and finds the node container that was started from that folder. If you set up your node another
 way, use the [full guide](node-client-upgrade.md).
 
-Do it before: **<R_DEADLINE>**
+Do it before: **December 18, 2026**
 
 ## Why
 
@@ -39,18 +39,18 @@ point. Upgrading now changes nothing on chain and keeps your keys and data.
 
 ## Is this safe to run?
 
-**The helper writes no secret to any log or to its output. A new key's secret phrase exists only in the memory of
-the key-generation container (no network, no Docker log) until your node's own binary writes it into your node's
-keystore. `NODE_KEY` and any `--node-key` value are masked in everything the helper prints, including the lines of your
-node's log it shows when the node fails to start or stops. While it runs, its temporary copies of your settings file are
-readable only by their owner; they are removed when it exits, also when you stop it with Ctrl-C, but not if the server
-loses power or the helper is killed with `kill -9`. Afterwards your secrets are where they were before (your settings
-file, Docker's record of your node container, your node's keystore), plus one backup
-of your settings file, which contains `NODE_KEY` and is readable only by its owner.**
+> 🛡️ **The helper writes no secret to any log or to its output. A new key's secret phrase exists only in the memory of
+> the key-generation container (no network, no Docker log) until your node's own binary writes it into your node's
+> keystore. `NODE_KEY` and any `--node-key` value are masked in everything the helper prints, including the lines of your
+> node's log it shows when the node fails to start or stops. While it runs, its temporary copies of your settings file are
+> readable only by their owner; they are removed when it exits, also when you stop it with Ctrl-C, but not if the server
+> loses power or the helper is killed with `kill -9`. Afterwards your secrets are where they were before (your settings
+> file, Docker's record of your node container, your node's keystore), plus one backup
+> of your settings file, which contains `NODE_KEY` and is readable only by its owner.**
 
-The helper and the check it runs are open source, in Cere's public `blockchain-node` repository:
-[the helper at commit `573abaa0`](https://github.com/Cerebellum-Network/blockchain-node/blob/573abaa03ba4b8a88157f6a4a37bf82a40aa0695/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `8833aef1`](https://github.com/Cerebellum-Network/blockchain-node/blob/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh).
-You can read every line before you run them.
+> 💡 The helper and the check it runs are open source, in Cere's public `blockchain-node` repository:
+> [the helper at commit `573abaa0`](https://github.com/Cerebellum-Network/blockchain-node/blob/573abaa03ba4b8a88157f6a4a37bf82a40aa0695/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `8833aef1`](https://github.com/Cerebellum-Network/blockchain-node/blob/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh).
+> You can read every line before you run them.
 
 To confirm that your download is exactly that helper:
 
@@ -96,11 +96,12 @@ masked in everything it prints.
 
 ## Step 1: get the helper
 
-On the server, go to the folder your `docker-compose.yaml` is in (for example `~/cere-network`) and download the
-helper:
+On the server where your blockchain node is running, go to the folder your `docker-compose.yaml` is in (for example
+`~/cere-network`) and download the helper:
 
 ```sh
-cd ~/cere-network                         # the folder your docker-compose.yaml is in
+# ssh -o ServerAliveInterval=30 user@server.ip
+cd ~/cere-network   # or ~/cere-mainnet depending on where the folder your docker-compose.yaml is in
 curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/573abaa03ba4b8a88157f6a4a37bf82a40aa0695/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
 
@@ -132,14 +133,26 @@ not from settings in your shell, and writes them into the settings file, so they
 Validators, give the helper your **stash address** (the `6…` address you validate with, not a controller).
 If you do not know it, open the explorer's [Staking → Account actions](https://explorer.dev.cere.network/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws#/staking/actions)
 page on Mainnet: it lists the stash and controller of the accounts in your wallet extension.
-It reads that stash's session keys from the chain and checks that your node holds them. If your node does
-not hold them, the helper says the address is probably not this node's stash and skips the key check:
+It reads that stash's session keys from the chain and checks that your node holds them.
+
+![Explorer, Staking → Accounts: copy your stash address](images/explorer-staking-accounts-stash.png)
+
+If your node does not hold them, the helper says the address is probably not this node's stash and skips the key
+check:
 
 ```sh
 sudo bash cere-upgrade-helper.sh upgrade --stash <your stash address>
 ```
 
-Other nodes (or a validator who prefers to skip the key check; the upgrade works the same):
+> *At `Go ahead? [y/N]`, answer `y`. The summary above it may say `1 FAIL`: that is expected, the helper fixes it itself.*
+
+**If your ssh connection drops while the helper runs, your node keeps running.** Log in again, go to the same folder
+and run `sudo docker ps`. If your node shows `cerebellumnetwork/pos-node:8.8.0` and `Up`, run
+`sudo docker logs --tail 5 <container name>`: if the last lines show the block number going up, the upgrade is done.
+If it still shows the old version, run `sudo bash cere-upgrade-helper.sh rollback` (if it says there is no backup, nothing
+was changed), then the upgrade command again. If no node is running, contact us at `<SUPPORT_CHANNEL>`.
+
+Other nodes such as RPC, or Archive (or a validator who prefers to skip the key check; the upgrade works the same):
 
 ```sh
 sudo bash cere-upgrade-helper.sh upgrade
@@ -164,13 +177,13 @@ The helper:
 
 The first start can take several minutes while the node opens its database. **Do not stop it.**
 If your server has less than 16 GB of RAM or fewer than 4 cores, the check warns you before anything
-changes. The new client uses more memory than the old one, so we recommend adding memory first (full guide,
+changes. The new client uses more memory than the old one, so we recommend adding memory first ([full guide](node-client-upgrade.md),
 section **"What you need"**).
 
 ## Step 4: read the result
 
 - `Done: the node runs the release` means you are finished. Unless your node runs with `--no-telemetry`
-  (the helper tells you if it does), it now also shows on [telemetry](https://telemetry.polkadot.io/):
+  (the helper tells you if it does), it now also shows on [telemetry](https://telemetry.polkadot.io/#list/0x81443836a9a24caaa23f1241897d1235717535711d1d3fe24eae4fdc942c092c):
   choose the chain **Cere Mainnet Beta** at the top and look for your node's name. It shows the client
   version (`8.8.0`) and whether the node is in sync.
 - What telemetry makes public: your node's name; its client and version; its operating system and
@@ -181,10 +194,10 @@ section **"What you need"**).
 - To keep your node off telemetry, add `--no-telemetry` to its command. Cere then cannot see your node's
   version or state during the upgrade, so we may need to ask you for them.
 - If the check reports `FAIL` because the node is still catching up, wait a few minutes and run the
-  check command the helper printed again. If it still fails, see the full guide, section **"After the
+  check command the helper printed again. If it still fails, see the [full guide](node-client-upgrade.md), section **"After the
   restart"**.
 - If the node stops or restarts during the 10-minute watch, the helper says so: roll back (below) and see
-  the full guide, section **"If something goes wrong"**.
+  the [full guide](node-client-upgrade.md), section **"If something goes wrong"**.
 - A validator authors blocks only in its own time slots, so it can take a while before you see one.
 
 ## If something goes wrong
@@ -197,7 +210,7 @@ sudo bash cere-upgrade-helper.sh rollback
 
 This puts back the settings files the helper saved and restarts the node, also when the new node has
 crashed. It works until the Mainnet upgrade happens; after that, the old client cannot follow the chain.
-If the rollback itself prints `STOP:`, see the full guide, section **"If something goes wrong"**.
+If the rollback itself prints `STOP:`, see the [full guide](node-client-upgrade.md), section **"If something goes wrong"**.
 
 Then contact us at `<SUPPORT_CHANNEL>`. Please do not delete or move any data.
 
