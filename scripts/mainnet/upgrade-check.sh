@@ -10,6 +10,7 @@ readonly DOCKER_HOME_DATA_DIR="/cerenetwork/.local/share/cere"
 readonly DEFAULT_EXECUTABLE="cere"
 readonly DEFAULT_BASE_PARENT=".local/share"
 readonly DEFAULT_RPC="http://127.0.0.1:9944"
+readonly DEFAULT_NODE_RPC_PORT=9944
 readonly DEFAULT_WAIT_SECS=60
 readonly DEFAULT_MIN_FREE_GIB=10
 readonly DEFAULT_MAX_LAG_BLOCKS=20
@@ -86,7 +87,7 @@ pre options:
   --require-command-compare  FAIL, not WARN, when the compose command cannot be compared with the running one
 
 post options:
-  --expect-version VERSION release version. With a commit suffix (8.7.0-72052060ed2) system_version
+  --expect-version VERSION release version. With a commit suffix (8.8.0-a99e253e199) system_version
                            must equal it exactly; without one, VERSION or VERSION-<commit> is accepted
   --min-block N            best block the node had before the upgrade (printed by pre)
   --peer-id ID             peer id the node had before the upgrade (printed by pre)
@@ -467,14 +468,16 @@ pre_base_path() {
 
 	check_host_size
 
-	local avail_kib avail_gib
+	local avail_kib avail_gib mount_point what
 	avail_kib=$(df -Pk "$BASE_PATH" 2>/dev/null | awk 'NR == 2 {print $4}')
+	mount_point=$(df -Pk "$BASE_PATH" 2>/dev/null | awk 'NR == 2 {print $6}')
 	if [ -n "$avail_kib" ]; then
 		avail_gib=$((avail_kib / KIB_PER_GIB))
+		what="free disk at base path $BASE_PATH (df 'Avail' of the filesystem mounted at ${mount_point:-?}, in GiB as df -h shows it)"
 		if [ "$avail_gib" -ge "$MIN_FREE_GIB" ]; then
-			ok "free disk at base path: ${avail_gib} GiB"
+			ok "$what: ${avail_gib} GiB"
 		else
-			fail "free disk at base path: ${avail_gib} GiB (< ${MIN_FREE_GIB} GiB)"
+			fail "$what: ${avail_gib} GiB (< ${MIN_FREE_GIB} GiB)"
 		fi
 	else
 		warn "could not read free disk at $BASE_PATH"
@@ -521,6 +524,50 @@ compose_files() {
 		[ -z "$f" ] && continue
 		case "$f" in /*) printf '%s\n' "$f" ;; *) printf '%s\n' "$wd/$f" ;; esac
 	done
+}
+
+database_passed() {
+	# DB ENVFILE TEXT ITEMS -> 0 if the rendered command passes --database DB. With ITEMS (a list command, one argument
+	# per \037-separated item) the flag and its value must be their own items: compose does not split a list item
+	if [ -n "$4" ]; then
+		expand_vars "$4" "$2" | tr '\037' '\n' | awk -v db="$1" '
+			prev == "--database" && $0 == db { found = 1 }
+			$0 == "--database=" db { found = 1 }
+			{ prev = $0 } END { exit !found }'
+	else
+		printf '%s' "$(expand_vars "$3" "$2")" | grep -Eq -- "--database[= ]$1([ \"]|\$)"
+	fi
+}
+
+compose_command() {
+	# FILE SERVICE -> "FORM<TAB>TEXT" for the service's command: FORM is line, block or list. A block (|, |-, >, >-) is
+	# joined with spaces (compose splits it into words); a list (flow [..] or "- item" lines) keeps one argument per
+	# item, separated by \037, quotes removed. Prints nothing when the service has no command.
+	compose_service_block "$1" "$2" | awk '
+		function unq(x) { sub(/^[ \t]+/, "", x); sub(/[ \t]+$/, "", x); gsub(/^["\047]|["\047]$/, "", x); return x }
+		!found && match($0, /^[ \t]*command:/) {
+			found = 1; ind = RLENGTH - length("command:"); val = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", val)
+			if (val ~ /^\[/) { form = "list"; flow = val; if (val ~ /\]/) done = 1; next }
+			if (val ~ /^[|>]/) { form = "block"; next }
+			if (val == "") { form = "pending"; next }
+			form = "line"; text = val; done = 1; next
+		}
+		found && !done {
+			if (form == "list" && flow != "") { flow = flow " " $0; if ($0 ~ /\]/) done = 1; next }
+			match($0, /^[ \t]*/); if (RLENGTH <= ind || $0 ~ /^[ \t]*$/) { done = 1; next }
+			line = $0; sub(/^[ \t]+/, "", line)
+			if (form == "pending") form = (line ~ /^- / || line == "-") ? "list" : "block"
+			if (form == "list") { sub(/^-[ \t]*/, "", line); text = text (text == "" ? "" : "\037") unq(line) }
+			else text = text (text == "" ? "" : " ") line
+		}
+		END {
+			if (!found) exit
+			if (flow != "") {
+				sub(/^\[/, "", flow); sub(/\][ \t]*$/, "", flow); n = split(flow, it, ",")
+				for (i = 1; i <= n; i++) { v = unq(it[i]); if (v != "") text = text (text == "" ? "" : "\037") v }
+			}
+			printf "%s\t%s\n", form, text
+		}'
 }
 
 expand_vars() {
@@ -630,23 +677,49 @@ EOF
 	fi
 
 	# the command a recreate renders (the last file that sets one) against the running one
-	local cmd rendered running_path running_inner cmd_form=""
+	local cmd rendered running_path running_inner cmd_form="" cc form text multi="" items=""
 	cmd=""
+	# the last compose file that sets a command wins
 	while IFS= read -r f; do
 		[ -n "$f" ] || continue
-		block=$(compose_service_block "$f" "$service")
-		printf '%s\n' "$block" | grep -q '^[[:space:]]*command:' || continue
-		val=$(printf '%s\n' "$block" | sed -n 's/^[[:space:]]*command:[[:space:]]*//p' | tail -1)
-		# a YAML list or block (command: on its own line, |, >, [...]) is not a command line this check can render
-		case "$val" in
-			""|"|"*|">"*|"["*) cmd="" cmd_form="a YAML list or block" ;;
-			*) cmd="$val" cmd_form="" ;;
+		cc=$(compose_command "$f" "$service")
+		[ -n "$cc" ] || continue
+		form=${cc%%$'\t'*}; text=${cc#*$'\t'}
+		case "$form" in
+			line) cmd="$text" cmd_form="" multi="" items="" ;;
+			block|list)
+				# a block or list that is itself bash -c "..." is compared like the one-line form
+				items=""
+				[ "$form" = list ] && items="$text"
+				text=$(printf '%s' "$text" | tr '\037' ' ')
+				case "$text" in
+					'bash -c '*) cmd="$text" cmd_form="" multi="" items="" ;;
+					*) cmd="" cmd_form="a YAML $form" multi=$(printf '%s' "$text" | tr -d "\"'") ;;
+				esac ;;
 		esac
 	done <<EOF
 $files
 EOF
-	[ -n "$cmd_form" ] && not_compared "the compose command of $service is $cmd_form, not one bash -c \"...\" line: not compared with the running command"
 	running_path=$(docker inspect --format '{{.Path}}' "$CONTAINER" 2>/dev/null)
+	if [ -n "$multi" ]; then
+		# block or list form: compose passes each word as its own argument, so compare with the running Path + Args
+		# (or Args alone, when the image's entrypoint supplies the Path)
+		local want_cmd have_full have_args tele
+		multi=$(expand_vars "$multi" "$env")
+		tele=$(printf '%s' "$TELEMETRY_ARG" | tr -d "\"'")
+		have_args=$(docker inspect --format '{{join .Args " "}}' "$CONTAINER" 2>/dev/null)
+		have_full="$running_path $have_args"
+		want_cmd=${multi//" $tele"/}
+		have_full=${have_full//" $tele"/}; have_args=${have_args//" $tele"/}
+		if [ -z "$(flag_value --name "$have_full")" ]; then
+			want_cmd=$(printf '%s\n' "$want_cmd" | sed -E 's/ --name[ =][^ ]+//')
+		fi
+		if [ "$(command_words "$want_cmd")" = "$(command_words "$have_full")" ] || [ "$(command_words "$want_cmd")" = "$(command_words "$have_args")" ]; then
+			ok "a recreate renders the same command as the running node ($cmd_form, apart from --database, telemetry and a node name)"
+		else
+			fail "a recreate would change the node's command beyond --database: STOP. $(command_drift "$(command_words "$have_full")" "$(command_words "$want_cmd")")"
+		fi
+	fi
 	if [ -n "$cmd" ] && [ "$running_path" = "bash" ] && [ "$(docker inspect --format '{{index .Args 0}}' "$CONTAINER" 2>/dev/null)" = "-c" ]; then
 		case "$cmd" in
 			'bash -c "'*'"') rendered=${cmd#bash -c \"}; rendered=${rendered%\"} ;;
@@ -682,7 +755,7 @@ EOF
 	fi
 
 	if [ -n "$NEED_DATABASE" ]; then
-		if printf '%s' "$(expand_vars "$cmd" "$env")" | grep -Eq -- "--database[= ]$NEED_DATABASE([ \"]|\$)"; then
+		if database_passed "$NEED_DATABASE" "$env" "${cmd:-$multi}" "$items"; then
 			ok "a recreate passes --database $NEED_DATABASE"
 		else
 			fail "a recreate would still start without '--database $NEED_DATABASE': add it to CUSTOM_PARAMETERS in $env (or inside the quoted command)"
@@ -735,10 +808,10 @@ check_host_size() {
 	local mem_kb cores
 	mem_kb=$(awk '/^MemTotal:/ {print $2}' "$MEMINFO" 2>/dev/null)
 	cores=$(nproc 2>/dev/null || getconf _NPROCESSORS_ONLN 2>/dev/null)
-	if [ -z "$mem_kb" ]; then info "host RAM not read ($MEMINFO missing): validators need at least 16 GB of RAM and 4 cores"
+	if [ -z "$mem_kb" ]; then info "host RAM not read ($MEMINFO missing): for validators, 16 GB of RAM is the recommended minimum, with 4 cores"
 	elif [ $((mem_kb * BYTES_PER_KB)) -lt "$MIN_VALIDATOR_RAM_BYTES" ]; then
-		warn "this host has $((mem_kb / BYTES_PER_KB)) MiB of RAM, below the 16 GB validators need. The new client uses more memory than 5.x and grows after the start: the system can kill it for lack of memory (OOM), which stops your validator. You can go ahead, but add memory first if you can"
-	else ok "host RAM $((mem_kb / BYTES_PER_KB)) MiB (validators need at least 16 GB)"; fi
+		warn "this host has $((mem_kb / BYTES_PER_KB)) MiB of RAM, below the 16 GB recommended minimum for validators. The new client uses more memory than 5.x and grows after the start: the system can kill it for lack of memory (OOM), which stops your validator. You can go ahead, but add memory first if you can"
+	else ok "host RAM $((mem_kb / BYTES_PER_KB)) MiB (16 GB recommended minimum for validators)"; fi
 	if [ -z "$cores" ]; then :
 	elif [ "$cores" -lt "$MIN_VALIDATOR_CORES" ]; then warn "this host has $cores CPU cores, below the $MIN_VALIDATOR_CORES validators need: the node can fall behind and miss its blocks. You can go ahead, but more cores are advised"
 	else ok "host CPU cores: $cores"; fi
@@ -806,6 +879,17 @@ log_status_line() { node_logs | grep -E "$INFORMANT_PATTERN" | tail -1; }
 # the peer id the node printed at startup ("Local node identity is: 12D3...")
 log_peer_id() { node_logs | grep "$IDENTITY_LOG_PATTERN" | grep -Eo "$PEER_ID_PATTERN" | tail -1; }
 
+# yes if RPC_URL is this container's RPC as Docker publishes it on this host (localhost, its published port)
+rpc_is_published_port() {
+	[ -n "$CONTAINER" ] || return 1
+	local inner url_port published
+	inner=$(flag_value --rpc-port "$ARGS")
+	url_port=$(printf '%s' "$RPC_URL" | sed -nE 's#^https?://(127\.0\.0\.1|localhost):([0-9]+)/?$#\2#p')
+	[ -n "$url_port" ] || return 1
+	published=$({ docker port "$CONTAINER" "${inner:-$DEFAULT_NODE_RPC_PORT}" 2>/dev/null || true; } | sed -nE 's/^(127\.0\.0\.1|0\.0\.0\.0):([0-9]+)$/\2/p')
+	printf '%s\n' "$published" | grep -qx "$url_port"
+}
+
 select_source() {
 	# SOURCE=rpc only when the RPC answers AND, with --docker/--systemd, it is that node (same peer
 	# id as in the node's logs). Otherwise SOURCE=logs when the logs have status lines; else none.
@@ -819,6 +903,11 @@ select_source() {
 			rpc_id=$(rpc system_localPeerId '[]' | json_str result)
 			if [ -n "$log_id" ] && [ "$rpc_id" = "$log_id" ]; then
 				SOURCE=rpc
+			elif [ -z "$log_id" ] && [ -n "$rpc_id" ] && rpc_is_published_port; then
+				# the startup line has rotated out, but Docker publishes this container's RPC port at RPC_URL
+				SOURCE=rpc
+				log_id="$rpc_id"
+				info "the startup 'Local node identity' line is no longer in the logs: $RPC_URL is ${CONTAINER}'s published RPC port, so its peer id is read there"
 			elif [ -n "$log_id" ]; then
 				warn "the RPC at $RPC_URL is another node (peer id ${rpc_id:-unknown}), not ${CONTAINER:-$UNIT} ($log_id): reading ${CONTAINER:-$UNIT}'s logs instead. Pass --rpc with this node's own RPC to use it"
 			else

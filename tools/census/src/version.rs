@@ -66,7 +66,7 @@ mod tests {
 	const OTHER11: &str = "fedcba98765";
 
 	fn record() -> ReleaseRecord {
-		ReleaseRecord { sha: SHA.into(), version: format!("cere 8.7.0-{SHA11}") }
+		ReleaseRecord { sha: SHA.into(), version: format!("cere 8.8.0-{SHA11}") }
 	}
 
 	fn expected_from(reference: &str) -> String {
@@ -75,36 +75,36 @@ mod tests {
 
 	#[test]
 	fn the_token_drops_the_node_name_and_the_impl_prefix() {
-		assert_eq!(token("Cere Node/v8.7.0-abc (node-1)"), Some("8.7.0-abc"));
-		assert_eq!(token("Cere Node/v8.7.0-abc (node-1) (litep2p)"), Some("8.7.0-abc"));
-		assert_eq!(token("Cere Node/8.7.0-abc (n)"), Some("8.7.0-abc"));
-		assert_eq!(token("8.7.0-abc"), Some("8.7.0-abc"));
+		assert_eq!(token("Cere Node/v8.8.0-abc (node-1)"), Some("8.8.0-abc"));
+		assert_eq!(token("Cere Node/v8.8.0-abc (node-1) (litep2p)"), Some("8.8.0-abc"));
+		assert_eq!(token("Cere Node/8.8.0-abc (n)"), Some("8.8.0-abc"));
+		assert_eq!(token("8.8.0-abc"), Some("8.8.0-abc"));
 	}
 
 	#[test]
 	fn a_node_on_the_reference_token_is_on_release() {
-		let e = expected_from(&format!("Cere Node/v8.7.0-{SHA11} (rpc-1) (litep2p)"));
-		assert!(on_release(Some(&format!("Cere Node/v8.7.0-{SHA11} (validator-3)")), &e));
+		let e = expected_from(&format!("Cere Node/v8.8.0-{SHA11} (rpc-1) (litep2p)"));
+		assert!(on_release(Some(&format!("Cere Node/v8.8.0-{SHA11} (validator-3)")), &e));
 	}
 
 	#[test]
 	fn a_reference_suffix_becomes_part_of_the_expected_token() {
-		let e = expected_from(&format!("Cere Node/v8.7.0-{SHA11}-x86_64-linux-gnu (rpc-1)"));
-		assert!(on_release(Some(&format!("Cere Node/v8.7.0-{SHA11}-x86_64-linux-gnu (v)")), &e));
-		assert!(!on_release(Some(&format!("Cere Node/v8.7.0-{SHA11} (v)")), &e));
+		let e = expected_from(&format!("Cere Node/v8.8.0-{SHA11}-x86_64-linux-gnu (rpc-1)"));
+		assert!(on_release(Some(&format!("Cere Node/v8.8.0-{SHA11}-x86_64-linux-gnu (v)")), &e));
+		assert!(!on_release(Some(&format!("Cere Node/v8.8.0-{SHA11} (v)")), &e));
 	}
 
 	#[test]
 	fn every_negative_control_is_not_on_release() {
-		let e = expected_from(&format!("Cere Node/v8.7.0-{SHA11} (rpc-1)"));
+		let e = expected_from(&format!("Cere Node/v8.8.0-{SHA11} (rpc-1)"));
 		for agent in [
 			"Cere Node/v8.0.1-unknown (census-alice) (litep2p)".to_string(),
-			"Cere Node/v8.7.0-unknown (n)".to_string(),
-			format!("Cere Node/v8.7.0-{OTHER11} (n)"),
-			"Cere Node/v8.7.0 (n)".to_string(),
-			format!("Cere Node/v8.7.0-{SHA11}-extra (n)"),
-			format!("Cere Node/v18.7.0-{SHA11} (n)"),
-			format!("Cere Node/v8.7.0-{SHA11}0 (n)"),
+			"Cere Node/v8.8.0-unknown (n)".to_string(),
+			format!("Cere Node/v8.8.0-{OTHER11} (n)"),
+			"Cere Node/v8.8.0 (n)".to_string(),
+			format!("Cere Node/v8.8.0-{SHA11}-extra (n)"),
+			format!("Cere Node/v18.8.0-{SHA11} (n)"),
+			format!("Cere Node/v8.8.0-{SHA11}0 (n)"),
 			"Cere Node/v8.1.0-rc1-0123456789a (n)".to_string(),
 			String::new(),
 			" (n)".to_string(),
@@ -118,14 +118,14 @@ mod tests {
 	#[test]
 	fn a_reference_not_running_the_release_is_refused() {
 		assert!(expected(Some("Cere Node/v8.0.1-unknown (rpc-1)"), &record()).is_err());
-		assert!(expected(Some(&format!("Cere Node/v8.7.0-{OTHER11} (rpc-1)")), &record()).is_err());
+		assert!(expected(Some(&format!("Cere Node/v8.8.0-{OTHER11} (rpc-1)")), &record()).is_err());
 		assert!(expected(None, &record()).is_err());
 	}
 
 	#[test]
 	fn a_release_record_whose_version_does_not_end_in_its_sha_is_refused() {
-		let bad = ReleaseRecord { sha: SHA.into(), version: format!("cere 8.7.0-{OTHER11}") };
+		let bad = ReleaseRecord { sha: SHA.into(), version: format!("cere 8.8.0-{OTHER11}") };
 		assert!(required(&bad).is_err());
-		assert_eq!(required(&record()).unwrap(), format!("8.7.0-{SHA11}"));
+		assert_eq!(required(&record()).unwrap(), format!("8.8.0-{SHA11}"));
 	}
 }

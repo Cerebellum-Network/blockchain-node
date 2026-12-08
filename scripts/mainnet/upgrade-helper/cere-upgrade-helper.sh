@@ -16,13 +16,13 @@ readonly IMAGE_REPO="cerebellumnetwork/pos-node"
 # CHECK_SCRIPT_URL, CHECK_SCRIPT_SHA256, RELEASE_SPEC_VERSION) apply only with --dev, so a leftover or hostile
 # environment under `sudo -E` or a root shell cannot redirect the check script or weaken the image check.
 ENV_OVERRIDES="RELEASE_TAG=${RELEASE_TAG:-} RELEASE_DIGEST=${RELEASE_DIGEST:-} EXPECT_VERSION=${EXPECT_VERSION:-} CHECK_SCRIPT_URL=${CHECK_SCRIPT_URL:-} CHECK_SCRIPT_SHA256=${CHECK_SCRIPT_SHA256:-} RELEASE_SPEC_VERSION=${RELEASE_SPEC_VERSION:-}"
-RELEASE_TAG="8.7.0"
+RELEASE_TAG="8.8.0"
 # the digest the release tag must resolve to: the helper stops if the pulled image is anything else
-RELEASE_DIGEST="sha256:4cffcc09a4d0a928a569336ba39c62aded0529247b88e2ebbf4f1244c76fe724"
-EXPECT_VERSION="8.7.0-72052060ed2"
-CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98350633d419dc23945223645480200f74a3fa35/scripts/mainnet/upgrade-check.sh"
+RELEASE_DIGEST="sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485"
+EXPECT_VERSION="8.8.0-a99e253e199"
+CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh"
 # S2: the only check script the helper runs is the one with this SHA-256 (upgrade-check.sh at the commit above)
-CHECK_SCRIPT_SHA256="17d65c09ee1e805d4ff8f3460cc1bb85c5755fdb8ba968849d269e64c34d3687"
+CHECK_SCRIPT_SHA256="a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c"
 readonly EARLIER_GUIDE_ENV_FILE="configs/.env.mainnet"
 readonly DEFAULT_ENV_FILE=".env"
 readonly DATA_DIR_IN_CONTAINER="/data"
@@ -49,6 +49,8 @@ readonly EXPECTED_PRE_FAIL="no --database flag today"
 # after the post-check passes, watch the node through its memory peak before calling it done
 readonly WATCH_SECS="${WATCH_SECS:-600}"
 readonly WATCH_POLL_SECS=30
+# a progress line this often during the start wait and the watch, so the session is never silent for long
+readonly PROGRESS_SECS=60
 # guide #2's key is usable only from the Mainnet release runtime on (ruling M2)
 RELEASE_SPEC_VERSION="81000"
 readonly NODE_RPC_PORT_IN_CONTAINER="9944/tcp"
@@ -210,7 +212,7 @@ EOF
 	ENV_ARGS=(--env-file "$ENV_FILE")
 	grep -q '^VERSION=' "$ENV_FILE" || die "$ENV_FILE has no VERSION= line: follow the full guide"
 	printf '%s' "$BLOCK" | grep -q '\${VERSION}' || die "the compose files do not take the image from \${VERSION}: follow the full guide"
-	printf '%s' "$BLOCK" | grep -Eq -- "$OLD_CLIENT_FLAGS_PATTERN" && die "the node's compose command has --ws-* flags, so it runs client 4.x or older. Moving such a database straight to 8.7.0 has not been tested: contact us before upgrading"
+	printf '%s' "$BLOCK" | grep -Eq -- "$OLD_CLIENT_FLAGS_PATTERN" && die "the node's compose command has --ws-* flags, so it runs client 4.x or older. Moving such a database straight to $RELEASE_TAG has not been tested: contact us before upgrading"
 
 	COMMAND=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER")
 	DATA_HOST=$(mount_source "$DATA_DIR_IN_CONTAINER")
@@ -259,6 +261,16 @@ sha256_of() { if command -v sha256sum >/dev/null 2>&1; then sha256sum "$1" | cut
 
 kept_check_path() { printf '%s/upgrade-check-%s.sh' "$(cd "$(dirname "$0")" && pwd)" "${CHECK_SCRIPT_SHA256:0:12}"; }
 
+rerun_check_path() {
+	# the check script the printed re-run commands name: a file that exists with the expected SHA-256
+	local here f
+	here=$(cd "$(dirname "$0")" && pwd)
+	for f in "$(kept_check_path)" "$here/upgrade-check.sh" "$here/../upgrade-check.sh"; do
+		[ -f "$f" ] && [ "$(sha256_of "$f")" = "$CHECK_SCRIPT_SHA256" ] && { printf '%s' "$f"; return; }
+	done
+	kept_check_path
+}
+
 check_script() {
 	# S2: only a check script with the expected SHA-256 runs. A copy next to the helper (or one directory up) is used
 	# only if it matches; otherwise the pinned one is downloaded and verified.
@@ -277,11 +289,13 @@ check_script() {
 	if [ -z "$src" ]; then
 		curl -fsSL -o "$WORK/upgrade-check.download" "$CHECK_SCRIPT_URL" || die "cannot download the check script from $CHECK_SCRIPT_URL: nothing was changed"
 		src="$WORK/upgrade-check.download"
-		if [ "$(sha256_of "$src")" = "$CHECK_SCRIPT_SHA256" ]; then
-			cp "$src" "$kept" 2>/dev/null && chmod 644 "$kept"
-		elif [ -z "$DEV" ] || [ -n "$CHECK_SCRIPT_SHA256_SET" ]; then
+		if [ "$(sha256_of "$src")" != "$CHECK_SCRIPT_SHA256" ] && { [ -z "$DEV" ] || [ -n "$CHECK_SCRIPT_SHA256_SET" ]; }; then
 			die "the check script from $CHECK_SCRIPT_URL does not have the SHA-256 this helper expects ($CHECK_SCRIPT_SHA256): it will not run it. Nothing was changed; contact us"
 		fi
+	fi
+	# the printed re-run commands name the kept copy: write it whether the script came from this folder or the download
+	if [ "$src" != "$kept" ] && [ "$(sha256_of "$src")" = "$CHECK_SCRIPT_SHA256" ]; then
+		cp "$src" "$kept" 2>/dev/null && chmod 644 "$kept"
 	fi
 	cp "$src" "$private" || die "cannot copy the check script into $WORK: nothing was changed"
 	chmod 500 "$private"
@@ -336,6 +350,7 @@ Run '$0 rollback --dir $DIR' to go back"
 		fi
 		sleep "$POLL_SECS"
 		waited=$((waited + POLL_SECS))
+		[ $((waited % PROGRESS_SECS)) -eq 0 ] && say "  still starting after ${waited}s (the node is opening its database; do not stop it)"
 	done
 	die "the node did not report its status within ${START_WAIT_SECS}s. Check 'docker logs $CONTAINER'"
 }
@@ -350,8 +365,10 @@ watch_node() {
 		waited=$((waited + WATCH_POLL_SECS))
 		state=$(docker inspect --format '{{.State.Running}} {{.State.OOMKilled}} {{.RestartCount}}' "$CONTAINER" 2>/dev/null)
 		case "$state" in
-			"true false $restarts") ;;
-			*" true "*) die "the node was killed for lack of memory (OOM). Validators need at least 16 GB of RAM. Run '$0 rollback --dir $DIR' to go back, then add memory" ;;
+			"true false $restarts")
+				[ $((waited % PROGRESS_SECS)) -eq 0 ] &&
+					say "  watching: $((waited / 60)) of $((WATCH_SECS / 60)) minutes, node running, memory $(docker stats --no-stream --format '{{.MemUsage}}' "$CONTAINER" 2>/dev/null | cut -d/ -f1 | tr -d ' ')" ;;
+			*" true "*) die "the node was killed for lack of memory (OOM). For validators, 16 GB of RAM is the recommended minimum. Run '$0 rollback --dir $DIR' to go back, then add memory" ;;
 			*) die "the node stopped or restarted during the first $((WATCH_SECS / 60)) minutes. Its last log lines:
 $(node_log_tail)
 Run '$0 rollback --dir $DIR' to go back" ;;
@@ -385,18 +402,41 @@ upgrade() {
 	fi
 
 	step "Checking the node before the upgrade"
-	pre_out=$(bash "$check" pre --docker "$CONTAINER" 2>&1 || true)
+	local rpc_args=() a
+	while IFS= read -r a; do [ -n "$a" ] && rpc_args+=("$a"); done < <(node_rpc_args)
+	pre_out=$(bash "$check" pre --docker "$CONTAINER" "${rpc_args[@]+"${rpc_args[@]}"}" 2>&1 || true)
 	printf '%s\n' "$pre_out" | grep -v "$EXPECTED_PRE_FAIL" || true
 	other_fails=$(printf '%s\n' "$pre_out" | grep '^FAIL' | grep -vc "$EXPECTED_PRE_FAIL" || true)
 	[ "${other_fails:-0}" -eq 0 ] || die "the check above found $other_fails problem(s) marked FAIL. Fix them first (see the full guide); nothing was changed"
 	min_block=$(printf '%s\n' "$pre_out" | sed -n 's/.*--min-block \([0-9]*\).*/\1/p' | tail -1)
 	peer_id=$(printf '%s\n' "$pre_out" | sed -n 's/.*--peer-id \(12D3[^ ]*\).*/\1/p' | tail -1)
 	[ -n "$min_block" ] || die "could not read the node's best block before the upgrade"
+	# the peer id post-flight compares: from the node's own RPC (its published port, so it is this container), the
+	# logs only if the RPC does not answer. The startup line the logs need rotates out on long-running nodes
+	local rpc_peer_id
+	rpc_peer_id=$(node_rpc system_localPeerId '[]' | sed -n 's/.*"result":"\(12D3[A-Za-z0-9]*\)".*/\1/p')
+	if [ -n "$rpc_peer_id" ]; then
+		[ -z "$peer_id" ] || [ "$peer_id" = "$rpc_peer_id" ] ||
+			die "the node's RPC reports peer id $rpc_peer_id, but its logs say $peer_id: nothing was changed. Contact us"
+		peer_id="$rpc_peer_id"
+		say "peer id before the upgrade (from the node's RPC): $peer_id"
+	elif [ -n "$peer_id" ]; then
+		say "peer id before the upgrade (from the node's logs): $peer_id"
+	else
+		say "peer id before the upgrade: unknown (no answer from the node's RPC, no startup line in its logs); the check after the upgrade cannot compare it"
+	fi
 
-	local extra="" node_name="" telemetry_note=""
+	local extra="" node_name="" telemetry_note="" custom_db
+	# what the settings file already passes: after an interrupted run it can hold this helper's own additions while the
+	# node still runs the old command, so only flags it does not have yet are added (a flag given twice stops the node)
+	custom=$(env_value CUSTOM_PARAMETERS "$ENV_FILE")
+	custom_db=$(flag_value --database "$custom")
 	if [ -z "$DATABASE_FLAG" ]; then
 		[ -n "$CUSTOM_IN_COMPOSE" ] || die "the node's command has no --database flag and the compose file does not pass CUSTOM_PARAMETERS: add '--database $DATABASE' to the command yourself (full guide, section 'Upgrade: Docker', step 2)"
-		extra="$extra --database $DATABASE"
+		if [ -z "$custom_db" ]; then extra="$extra --database $DATABASE"
+		elif [ "$(printf '%s' "$custom_db" | tr 'A-Z' 'a-z')" != "$DATABASE" ] && [ "$custom_db" != "auto" ]; then
+			die "$ENV_FILE passes --database $custom_db in CUSTOM_PARAMETERS, but the database on disk is $DATABASE: follow the full guide, section 'Before you start'"
+		fi
 	elif [ "$(printf '%s' "$DATABASE_FLAG" | tr 'A-Z' 'a-z')" != "$DATABASE" ] && [ "$DATABASE_FLAG" != "auto" ]; then
 		die "the node's --database $DATABASE_FLAG does not match the $DATABASE database on disk: follow the full guide, section 'Before you start'"
 	fi
@@ -404,15 +444,14 @@ upgrade() {
 	if printf '%s' "$COMMAND" | tr ' ' '\n' | grep -qx -- "--no-telemetry"; then
 		telemetry_note="the node runs with --no-telemetry, so it does not report to telemetry; the helper leaves that as it is (remove --no-telemetry from the command to show the node there)"
 	elif ! printf '%s' "$COMMAND" | grep -qF -- "--telemetry-url"; then
-		if [ -n "$CUSTOM_IN_COMPOSE" ]; then extra="$extra $TELEMETRY_ARG"
+		if [ -n "$CUSTOM_IN_COMPOSE" ]; then printf '%s' "$custom" | grep -qF -- "--telemetry-url" || extra="$extra $TELEMETRY_ARG"
 		else telemetry_note="the compose file does not pass CUSTOM_PARAMETERS: add $TELEMETRY_ARG to the node's command yourself to show it on telemetry"; fi
 	fi
-	if [ -z "$(flag_value --name "$COMMAND")" ] && [ -n "$CUSTOM_IN_COMPOSE" ]; then
+	if [ -z "$(flag_value --name "$COMMAND")" ] && [ -n "$CUSTOM_IN_COMPOSE" ] && [ -z "$(flag_value --name "$custom")" ]; then
 		node_name=$(docker logs "$CONTAINER" 2>&1 | sed -n "s/.*$NODE_NAME_LOG_PREFIX\([^ ]*\).*/\1/p" | head -1)
 		[ -n "$node_name" ] && extra="$extra --name $node_name"
 	fi
 	if [ -n "$extra" ]; then
-		custom=$(env_value CUSTOM_PARAMETERS "$ENV_FILE")
 		new_custom=$(printf '%s%s' "$custom" "$extra" | sed 's/^ *//')
 	fi
 
@@ -476,6 +515,7 @@ upgrade() {
 
 	step "Checking the node after the upgrade"
 	local post_args=(post --docker "$CONTAINER" --expect-version "$EXPECT_VERSION" --min-block "$min_block" --image "$IMAGE_REPO@$RELEASE_DIGEST")
+	while IFS= read -r a; do [ -n "$a" ] && post_args+=("$a"); done < <(node_rpc_args)
 	[ -n "$peer_id" ] && post_args+=(--peer-id "$peer_id")
 	[ -n "$SESSION_KEYS" ] && post_args+=(--session-keys "$SESSION_KEYS")
 	if bash "$check" "${post_args[@]}"; then
@@ -484,8 +524,10 @@ upgrade() {
 	else
 		say ""
 		say "The check above reported a FAIL. If the node is still catching up, run the same check again in a few minutes:"
-		say "  bash $(kept_check_path) ${post_args[*]}"
-		say "  (that copy is in your directory: first check that sha256sum $(kept_check_path) prints $CHECK_SCRIPT_SHA256)"
+		local rerun_path
+		rerun_path=$(rerun_check_path)
+		say "  bash $rerun_path ${post_args[*]}"
+		say "  (that copy is in your directory: first check that sha256sum $rerun_path prints $CHECK_SCRIPT_SHA256)"
 		say "To go back to your previous version: $0 rollback --dir $DIR"
 		exit 1
 	fi
@@ -530,6 +572,14 @@ rollback() {
 }
 
 # ---------- insert-key ----------
+
+node_rpc_args() {
+	# --rpc for the check script: this container's published RPC port, so the check reads this node's RPC
+	local port
+	port=$(node_rpc_port)
+	[ -n "$port" ] && printf -- '--rpc\nhttp://127.0.0.1:%s\n' "$port"
+	return 0
+}
 
 node_rpc_port() {
 	# the host port the node's RPC is published on, or nothing
