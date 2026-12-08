@@ -526,6 +526,50 @@ compose_files() {
 	done
 }
 
+database_passed() {
+	# DB ENVFILE TEXT ITEMS -> 0 if the rendered command passes --database DB. With ITEMS (a list command, one argument
+	# per \037-separated item) the flag and its value must be their own items: compose does not split a list item
+	if [ -n "$4" ]; then
+		expand_vars "$4" "$2" | tr '\037' '\n' | awk -v db="$1" '
+			prev == "--database" && $0 == db { found = 1 }
+			$0 == "--database=" db { found = 1 }
+			{ prev = $0 } END { exit !found }'
+	else
+		printf '%s' "$(expand_vars "$3" "$2")" | grep -Eq -- "--database[= ]$1([ \"]|\$)"
+	fi
+}
+
+compose_command() {
+	# FILE SERVICE -> "FORM<TAB>TEXT" for the service's command: FORM is line, block or list. A block (|, |-, >, >-) is
+	# joined with spaces (compose splits it into words); a list (flow [..] or "- item" lines) keeps one argument per
+	# item, separated by \037, quotes removed. Prints nothing when the service has no command.
+	compose_service_block "$1" "$2" | awk '
+		function unq(x) { sub(/^[ \t]+/, "", x); sub(/[ \t]+$/, "", x); gsub(/^["\047]|["\047]$/, "", x); return x }
+		!found && match($0, /^[ \t]*command:/) {
+			found = 1; ind = RLENGTH - length("command:"); val = substr($0, RLENGTH + 1); sub(/^[ \t]+/, "", val)
+			if (val ~ /^\[/) { form = "list"; flow = val; if (val ~ /\]/) done = 1; next }
+			if (val ~ /^[|>]/) { form = "block"; next }
+			if (val == "") { form = "pending"; next }
+			form = "line"; text = val; done = 1; next
+		}
+		found && !done {
+			if (form == "list" && flow != "") { flow = flow " " $0; if ($0 ~ /\]/) done = 1; next }
+			match($0, /^[ \t]*/); if (RLENGTH <= ind || $0 ~ /^[ \t]*$/) { done = 1; next }
+			line = $0; sub(/^[ \t]+/, "", line)
+			if (form == "pending") form = (line ~ /^- / || line == "-") ? "list" : "block"
+			if (form == "list") { sub(/^-[ \t]*/, "", line); text = text (text == "" ? "" : "\037") unq(line) }
+			else text = text (text == "" ? "" : " ") line
+		}
+		END {
+			if (!found) exit
+			if (flow != "") {
+				sub(/^\[/, "", flow); sub(/\][ \t]*$/, "", flow); n = split(flow, it, ",")
+				for (i = 1; i <= n; i++) { v = unq(it[i]); if (v != "") text = text (text == "" ? "" : "\037") v }
+			}
+			printf "%s\t%s\n", form, text
+		}'
+}
+
 expand_vars() {
 	# TEXT ENVFILE -> TEXT with every ${VAR} replaced by its value in the env file
 	local text="$1" v val
@@ -633,23 +677,49 @@ EOF
 	fi
 
 	# the command a recreate renders (the last file that sets one) against the running one
-	local cmd rendered running_path running_inner cmd_form=""
+	local cmd rendered running_path running_inner cmd_form="" cc form text multi="" items=""
 	cmd=""
+	# the last compose file that sets a command wins
 	while IFS= read -r f; do
 		[ -n "$f" ] || continue
-		block=$(compose_service_block "$f" "$service")
-		printf '%s\n' "$block" | grep -q '^[[:space:]]*command:' || continue
-		val=$(printf '%s\n' "$block" | sed -n 's/^[[:space:]]*command:[[:space:]]*//p' | tail -1)
-		# a YAML list or block (command: on its own line, |, >, [...]) is not a command line this check can render
-		case "$val" in
-			""|"|"*|">"*|"["*) cmd="" cmd_form="a YAML list or block" ;;
-			*) cmd="$val" cmd_form="" ;;
+		cc=$(compose_command "$f" "$service")
+		[ -n "$cc" ] || continue
+		form=${cc%%$'\t'*}; text=${cc#*$'\t'}
+		case "$form" in
+			line) cmd="$text" cmd_form="" multi="" items="" ;;
+			block|list)
+				# a block or list that is itself bash -c "..." is compared like the one-line form
+				items=""
+				[ "$form" = list ] && items="$text"
+				text=$(printf '%s' "$text" | tr '\037' ' ')
+				case "$text" in
+					'bash -c '*) cmd="$text" cmd_form="" multi="" items="" ;;
+					*) cmd="" cmd_form="a YAML $form" multi=$(printf '%s' "$text" | tr -d "\"'") ;;
+				esac ;;
 		esac
 	done <<EOF
 $files
 EOF
-	[ -n "$cmd_form" ] && not_compared "the compose command of $service is $cmd_form, not one bash -c \"...\" line: not compared with the running command"
 	running_path=$(docker inspect --format '{{.Path}}' "$CONTAINER" 2>/dev/null)
+	if [ -n "$multi" ]; then
+		# block or list form: compose passes each word as its own argument, so compare with the running Path + Args
+		# (or Args alone, when the image's entrypoint supplies the Path)
+		local want_cmd have_full have_args tele
+		multi=$(expand_vars "$multi" "$env")
+		tele=$(printf '%s' "$TELEMETRY_ARG" | tr -d "\"'")
+		have_args=$(docker inspect --format '{{join .Args " "}}' "$CONTAINER" 2>/dev/null)
+		have_full="$running_path $have_args"
+		want_cmd=${multi//" $tele"/}
+		have_full=${have_full//" $tele"/}; have_args=${have_args//" $tele"/}
+		if [ -z "$(flag_value --name "$have_full")" ]; then
+			want_cmd=$(printf '%s\n' "$want_cmd" | sed -E 's/ --name[ =][^ ]+//')
+		fi
+		if [ "$(command_words "$want_cmd")" = "$(command_words "$have_full")" ] || [ "$(command_words "$want_cmd")" = "$(command_words "$have_args")" ]; then
+			ok "a recreate renders the same command as the running node ($cmd_form, apart from --database, telemetry and a node name)"
+		else
+			fail "a recreate would change the node's command beyond --database: STOP. $(command_drift "$(command_words "$have_full")" "$(command_words "$want_cmd")")"
+		fi
+	fi
 	if [ -n "$cmd" ] && [ "$running_path" = "bash" ] && [ "$(docker inspect --format '{{index .Args 0}}' "$CONTAINER" 2>/dev/null)" = "-c" ]; then
 		case "$cmd" in
 			'bash -c "'*'"') rendered=${cmd#bash -c \"}; rendered=${rendered%\"} ;;
@@ -685,7 +755,7 @@ EOF
 	fi
 
 	if [ -n "$NEED_DATABASE" ]; then
-		if printf '%s' "$(expand_vars "$cmd" "$env")" | grep -Eq -- "--database[= ]$NEED_DATABASE([ \"]|\$)"; then
+		if database_passed "$NEED_DATABASE" "$env" "${cmd:-$multi}" "$items"; then
 			ok "a recreate passes --database $NEED_DATABASE"
 		else
 			fail "a recreate would still start without '--database $NEED_DATABASE': add it to CUSTOM_PARAMETERS in $env (or inside the quoted command)"
