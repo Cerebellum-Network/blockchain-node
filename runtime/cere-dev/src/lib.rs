@@ -1644,23 +1644,20 @@ impl pallet_ddc_verification::SessionInspectorKeys<AccountId> for DdcVerificatio
 		let to_account = |key: &ddc_primitives::sr25519::AuthorityId| {
 			AccountId::from(Into::<polkadot_sdk::sp_core::sr25519::Public>::into(key.clone()).0)
 		};
-		let mut validators = polkadot_sdk::pallet_session::Validators::<Runtime>::get();
-		let mut keys = Vec::new();
+		use polkadot_sdk::sp_std::collections::btree_set::BTreeSet;
+		let mut validators: BTreeSet<AccountId> =
+			polkadot_sdk::pallet_session::Validators::<Runtime>::get().into_iter().collect();
+		let mut keys = BTreeSet::new();
 		for (validator, session_keys) in polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::get() {
-			keys.push(to_account(&session_keys.ddc_verification));
-			if !validators.contains(&validator) {
-				validators.push(validator);
-			}
+			keys.insert(to_account(&session_keys.ddc_verification));
+			validators.insert(validator);
 		}
 		for validator in validators {
 			if let Some(next) = polkadot_sdk::pallet_session::NextKeys::<Runtime>::get(&validator) {
-				let key = to_account(&next.ddc_verification);
-				if !keys.contains(&key) {
-					keys.push(key);
-				}
+				keys.insert(to_account(&next.ddc_verification));
 			}
 		}
-		keys
+		keys.into_iter().collect()
 	}
 
 	#[cfg(feature = "runtime-benchmarks")]
