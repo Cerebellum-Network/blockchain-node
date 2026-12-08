@@ -10252,7 +10252,7 @@ dependencies = [
 [[package]]
 name = "pallet-ddc-payouts"
 version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=dev#cea46e68e4bdd243c09e70b622375fc91ff17766"
+source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=feat%2Fdac-levers-whitelist#488f558de86e128a0d93dc823e4afc0cd5772041"
 dependencies = [
  "array-bytes 6.2.3",
  "byte-unit",
@@ -10298,7 +10298,7 @@ dependencies = [
 [[package]]
 name = "pallet-ddc-verification"
 version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=dev#be84500dcab6ba0b6985c75b1a94a6c709fa54a5"
+source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=feat%2Fdac-levers-whitelist#f19da2ec6277dedbf1372794f4563c56f02281fd"
 dependencies = [
  "array-bytes 6.2.3",
  "base64ct",
