@@ -73,12 +73,13 @@ P9 <SUPPORT_CHANNEL>
    Why:     the guide tells operators to contact us instead of deleting data or switching back.
    Needs:   nothing.
 
-P10 <UPGRADE_CHECK_URL> — FILLED: pinned to commit 8833aef1, the same check script the upgrade helper pins (SHA-256
-   a21958a8…c99c). It has everything this text uses: the --compose-dir check including override files, the
-   rendered-command comparison and its redacted diff. Earlier pins (fb83170f, 868b7c64, 7b6dbac3, bd7e039b, a7d65b9c)
+P10 <UPGRADE_CHECK_URL> — FILLED: pinned to commit dde464fb (SHA-256 ddb868d5…473c). It has everything this text
+   uses: the --compose-dir check including override files, the rendered-command comparison and its redacted diff, and
+   rendering of YAML block and list commands (ruling T21). The upgrade helper still pins 8833aef1 (a21958a8…c99c),
+   which differs only in that block/list rendering. Earlier pins (fb83170f, 868b7c64, 7b6dbac3, bd7e039b, a7d65b9c)
    lack later fixes; a7d65b9c can print a node key in that diff. The script is
    not at tag v8.7.0, so a tag-pinned URL would 404. A commit-pinned URL cannot change under operators. Merge
-   the PR with a merge commit, not a squash, so 8833aef1 stays in dev's history.
+   the PR with a merge commit, not a squash, so dde464fb stays in dev's history.
    What:    a raw download URL of scripts/mainnet/upgrade-check.sh at the release tag, e.g.
             https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/v<R_VERSION>/scripts/mainnet/upgrade-check.sh
    Who:     follows from the release tag once this PR (#823) is merged into the release branch.
@@ -143,7 +144,7 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 | Release notes     | `https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v8.8.0`                             |
 | Platform          | Docker on Linux, amd64 (x86_64)               |
 | Hardware          | Validators: 16 GB of RAM recommended minimum, 4 CPU cores |
-| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh`                         |
+| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/dde464fbdf4b0df84d01b48afafd43885698e054/scripts/mainnet/upgrade-check.sh`                         |
 
 **The release is a Docker image only.** If you run the `cere` binary today (for example under
 systemd), you switch to the Docker image in this upgrade; see "Switching from the binary to Docker"
@@ -190,8 +191,8 @@ that the image you run is the release.
 ### Is this safe to run?
 
 The check script is open source, in Cere's public `blockchain-node` repository:
-[the check script at commit `8833aef1`](https://github.com/Cerebellum-Network/blockchain-node/blob/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh). You can read every line before you run it. To confirm your
-download is exactly that file, `sha256sum upgrade-check.sh` must print `a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c`. That checksum is published in the same
+[the check script at commit `dde464fb`](https://github.com/Cerebellum-Network/blockchain-node/blob/dde464fbdf4b0df84d01b48afafd43885698e054/scripts/mainnet/upgrade-check.sh). You can read every line before you run it. To confirm your
+download is exactly that file, `sha256sum upgrade-check.sh` must print `ddb868d5fd263a4f6d5a9392214c9a36387bf8e5d9ecf286da22140ef3e1473c`. That checksum is published in the same
 repository as the script: it shows that your copy is the published one, but it cannot protect you if the repository
 itself were compromised.
 
@@ -202,9 +203,9 @@ Run the pre-flight check on the host, against your running node. It only reads. 
 restart or change anything.
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh   # P10
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/dde464fbdf4b0df84d01b48afafd43885698e054/scripts/mainnet/upgrade-check.sh   # P10
 chmod +x upgrade-check.sh
-sha256sum upgrade-check.sh    # optional: must print a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c
+sha256sum upgrade-check.sh    # optional: must print ddb868d5fd263a4f6d5a9392214c9a36387bf8e5d9ecf286da22140ef3e1473c
 
 # Docker
 ./upgrade-check.sh pre --docker <container-name> --image cerebellumnetwork/pos-node@sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485
@@ -491,7 +492,9 @@ only sets the container's environment.
    ```
 
    Add `--env-file <file>` if you start the node with `--env-file`. Any FAIL about the compose setup:
-   do not recreate. If the check says the command is not of the form `bash -c "…"` and was not
+   do not recreate. The check reads the `command:` whether it is one `bash -c "…"` line, a YAML block (`command: |-`
+   with one part per line; put `--database <value>` on its own line, or in `CUSTOM_PARAMETERS`) or a YAML list (put
+   `--database` and the value as two separate items: one list item is never split). If the check says the command is not of the form `bash -c "…"` and was not
    compared, compare it yourself: apart from `--database`, the telemetry argument
    (`--telemetry-url 'wss://telemetry.polkadot.io/submit/ 0'`) and a `--name` when the running node has none, the
    `command:` in the compose file must give the same flags as the running node. Read them with `docker inspect --format '{{json .Args}}'
