@@ -170,7 +170,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80062,
+	spec_version: 80063,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -1521,7 +1521,7 @@ impl pallet_ddc_payouts::Config for Runtime {
 	type DacExecConfig = DacExecConfigConst;
 	type PermittedInspectors = DdcPermittedInspectors;
 	type FeeHandler = FeeHandler;
-	type ForcePayoutOrigin = pallet_ddc_payouts::EnsureRootForForcePayout<AccountId>;
+	type ForcePayoutOrigin = EnsureRootOrDacAuthorityForForcePayout;
 
 	#[cfg(feature = "runtime-benchmarks")]
 	type ClusterCreator = DdcClusters;
@@ -1636,9 +1636,72 @@ impl<DdcOrigin: Get<T::RuntimeOrigin>, T: polkadot_sdk::frame_system::Config> Ge
 	}
 }
 
+/// Root, or the DDC verification `DacAuthority` acting as Root.
+pub struct EnsureRootOrDacAuthorityForForcePayout;
+
+impl polkadot_sdk::frame_support::traits::EnsureOrigin<RuntimeOrigin> for EnsureRootOrDacAuthorityForForcePayout {
+	type Success = pallet_ddc_payouts::ForcePayoutOriginResult<AccountId>;
+
+	fn try_origin(origin: RuntimeOrigin) -> Result<Self::Success, RuntimeOrigin> {
+		pallet_ddc_verification::EnsureRootOrDacAuthority::<Runtime>::try_origin(origin)
+			.map(|()| pallet_ddc_payouts::ForcePayoutOriginResult::Root)
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn try_successful_origin() -> Result<RuntimeOrigin, ()> {
+		Ok(RuntimeOrigin::root())
+	}
+}
+
+/// The ddcVerification keys of the session's validators: active, queued and next.
+pub struct DdcVerificationSessionKeys;
+
+impl pallet_ddc_verification::SessionInspectorKeys<AccountId> for DdcVerificationSessionKeys {
+	fn session_inspector_keys() -> Vec<AccountId> {
+		let to_account = |key: &ddc_primitives::sr25519::AuthorityId| {
+			AccountId::from(Into::<polkadot_sdk::sp_core::sr25519::Public>::into(key.clone()).0)
+		};
+		use polkadot_sdk::sp_std::collections::btree_set::BTreeSet;
+		let mut validators: BTreeSet<AccountId> =
+			polkadot_sdk::pallet_session::Validators::<Runtime>::get().into_iter().collect();
+		let mut keys = BTreeSet::new();
+		for (validator, session_keys) in polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::get() {
+			keys.insert(to_account(&session_keys.ddc_verification));
+			validators.insert(validator);
+		}
+		for validator in validators {
+			if let Some(next) = polkadot_sdk::pallet_session::NextKeys::<Runtime>::get(&validator) {
+				keys.insert(to_account(&next.ddc_verification));
+			}
+		}
+		keys.into_iter().collect()
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn add_session_inspector_key(key: AccountId) {
+		use polkadot_sdk::sp_runtime::traits::TrailingZeroInput;
+		let mut session_keys = SessionKeys::decode(&mut TrailingZeroInput::zeroes())
+			.expect("all-zero session keys decode");
+		session_keys.ddc_verification =
+			polkadot_sdk::sp_core::sr25519::Public::from_raw(key.clone().into()).into();
+		polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::mutate(|queued| queued.push((key, session_keys)));
+	}
+}
+
 parameter_types! {
 	pub const VerificationPalletId: PalletId = PalletId(*b"verifypa");
-	pub const TenPercentOfValidators: Percent = Percent::from_percent(10);
+	pub DdcDacParams: pallet_ddc_verification::DacParams = pallet_ddc_verification::DacParams {
+		irf: pallet_ddc_verification::Redundancy::Percent { percent: Percent::from_percent(10), min: 3 },
+		backups: pallet_ddc_verification::Redundancy::Percent { percent: Percent::from_percent(10), min: 3 },
+		tca_inspection_step: 0,
+		target_share_permille: 900,
+		max_era_paths: 20_000,
+		light_fraction_permille: 100,
+		give_up_distance: 24, // 24h at 1h eras
+		backup_block_delay: 900, // 1.5 h at 6 s blocks
+		prefetch_window_paths: 4,
+	};
+	pub const MaxWhitelistedInspectors: u32 = 256;
 	// The validator sets retained for checking inspection receipts and
 	// assignment tables: the bonding window, 18 sessions of 4 hours, 72 hours.
 	pub ValidatorSetWindow: u32 = BondingDuration::get() * SessionsPerEra::get();
@@ -1660,9 +1723,11 @@ impl pallet_ddc_verification::Config for Runtime {
 	type CustomerVisitor = DdcCustomers;
 	type BucketManager = DdcCustomers;
 
-	type InspRedundancyFactor = TenPercentOfValidators;
-	type InspBackupsFactor = TenPercentOfValidators;
 	type MinInspRedundancyFactor = ConstU8<3>;
+	type DefaultDacParams = DdcDacParams;
+	type MaxWhitelistedInspectors = MaxWhitelistedInspectors;
+	type SessionKeys = DdcVerificationSessionKeys;
+	type MaxSessionValidators = MaxActiveValidators;
 	type ValidatorSetWindow = ValidatorSetWindow;
 	type DacExecConfig = DacExecConfigConst;
 	type TimeProvider = Timestamp;
@@ -1680,13 +1745,6 @@ impl pallet_ddc_verification::Config for Runtime {
 	const OCW_CLUSTER_UNREACHABLE_QUARANTINE_MILLIS: u64 = 10 * 60 * 1_000; // 10m
 	const OCW_MAX_JOB_AGE_MILLIS: u64 = 5 * 60 * 1_000; // 5m
 	const EHD_COLLECTOR_DISCOVERY_TIMEOUT_MILLIS: u64 = 5_000; // 5s
-	const TCA_INSPECTION_STEP: u64 = 0;
-	const MIN_INSP_BACKUPS_FACTOR: u8 = 3;
-	const INSP_BACKUP_BLOCK_DELAY: u32 = 900; // 1.5 h at 6 s blocks
-	const INSP_ERA_GIVE_UP_DISTANCE: u32 = 24; // 24h at 1h eras
-	const INSP_PREFETCH_WINDOW_PATHS: u32 = 4;
-	const TARGET_ERA_ACTIVITY_INSPECTION_SHARE: u32 = 900;
-	const MAX_ERA_INSPECTION_PATHS: u32 = 20_000;
 }
 
 parameter_types! {
@@ -2780,6 +2838,81 @@ mod tests {
 			.expect("DdcVerification exposes MinInspRedundancyFactor");
 
 		assert_eq!(constant.value, codec::Encode::encode(&3u8));
+	}
+
+	#[test]
+	fn the_dac_params_defaults_are_the_values_this_runtime_had_as_constants() {
+		use pallet_ddc_verification::{DacParams, Redundancy};
+		assert_eq!(
+			DdcDacParams::get(),
+			DacParams {
+				irf: Redundancy::Percent { percent: Percent::from_percent(10), min: 3 },
+				backups: Redundancy::Percent { percent: Percent::from_percent(10), min: 3 },
+				tca_inspection_step: 0,
+				target_share_permille: 900,
+				max_era_paths: 20_000,
+				light_fraction_permille: 100,
+				give_up_distance: 24,
+				backup_block_delay: 900,
+				prefetch_window_paths: 4,
+			}
+		);
+	}
+
+	#[test]
+	fn a_whitelist_needs_the_default_main_and_backup_floors() {
+		use polkadot_sdk::frame_support::{assert_noop, BoundedBTreeSet};
+		polkadot_sdk::sp_io::TestExternalities::default().execute_with(|| {
+			assert_eq!(pallet_ddc_verification::Pallet::<Runtime>::min_whitelisted_inspectors(), 6);
+			let keys = |count: u8| {
+				BoundedBTreeSet::try_from(
+					(1..=count).map(|i| AccountId::from([i; 32])).collect::<polkadot_sdk::sp_std::collections::btree_set::BTreeSet<_>>(),
+				)
+				.unwrap()
+			};
+			assert_noop!(
+				DdcVerification::set_inspector_whitelist(RuntimeOrigin::root(), keys(6 - 1)),
+				pallet_ddc_verification::Error::<Runtime>::WhitelistTooSmall
+			);
+			assert_noop!(
+				DdcVerification::set_inspector_whitelist(RuntimeOrigin::root(), keys(6)),
+				pallet_ddc_verification::Error::<Runtime>::NotASessionKey
+			);
+		});
+	}
+
+	#[test]
+	fn the_defaults_fit_a_minimum_size_whitelist() {
+		let defaults = DdcDacParams::get();
+		let minimum = usize::from(defaults.irf.min()) + usize::from(defaults.backups.min());
+		assert_eq!(minimum, 6);
+		assert_eq!(pallet_ddc_verification::dac_params::validate(&defaults, minimum, 3), Ok(()));
+	}
+
+	#[test]
+	fn the_dac_authority_may_force_skip_an_era_as_root_until_it_is_cleared() {
+		use polkadot_sdk::frame_support::traits::EnsureOrigin;
+		polkadot_sdk::sp_io::TestExternalities::default().execute_with(|| {
+			let authority = AccountId::from([1u8; 32]);
+			let other = AccountId::from([2u8; 32]);
+			assert_eq!(
+				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::root()).ok(),
+				Some(pallet_ddc_payouts::ForcePayoutOriginResult::Root)
+			);
+
+			pallet_ddc_verification::DacAuthority::<Runtime>::put(authority.clone());
+			assert_eq!(
+				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(authority.clone())).ok(),
+				Some(pallet_ddc_payouts::ForcePayoutOriginResult::Root)
+			);
+			assert!(EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(other)).is_err());
+
+			pallet_ddc_verification::DacAuthority::<Runtime>::kill();
+			assert_ne!(
+				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(authority)).ok(),
+				Some(pallet_ddc_payouts::ForcePayoutOriginResult::Root)
+			);
+		});
 	}
 
 	#[test]
