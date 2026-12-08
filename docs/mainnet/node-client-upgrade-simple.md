@@ -7,8 +7,7 @@ December 18, 2026. Placeholder, as in the full guide: <SUPPORT_CHANNEL> (P9). Th
 
 # [Quick guide] Upgrade your Cere Mainnet node to 8.8.0
 
-For: Cere Mainnet validators and node operators who run their node with Docker Compose as Cere's
-instructions set it up:
+For: Cere Mainnet validators who run their node with Docker Compose as Cere's instructions set it up:
 
 - Cere's 2024 validator instructions: a `.env` file next to your `docker-compose.yaml`. This is probably the
   most common setup.
