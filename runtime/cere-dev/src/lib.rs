@@ -1713,6 +1713,7 @@ impl pallet_ddc_verification::Config for Runtime {
 	type DefaultDacParams = DdcDacParams;
 	type MaxWhitelistedInspectors = MaxWhitelistedInspectors;
 	type SessionKeys = DdcVerificationSessionKeys;
+	type MaxSessionValidators = MaxActiveValidators;
 	type ValidatorSetWindow = ValidatorSetWindow;
 	type DacExecConfig = DacExecConfigConst;
 	type TimeProvider = Timestamp;
@@ -2752,6 +2753,36 @@ mod tests {
 				prefetch_window_paths: 4,
 			}
 		);
+	}
+
+	#[test]
+	fn a_whitelist_needs_the_default_main_and_backup_floors() {
+		use polkadot_sdk::frame_support::{assert_noop, BoundedBTreeSet};
+		polkadot_sdk::sp_io::TestExternalities::default().execute_with(|| {
+			assert_eq!(pallet_ddc_verification::Pallet::<Runtime>::min_whitelisted_inspectors(), 4);
+			let keys = |count: u8| {
+				BoundedBTreeSet::try_from(
+					(1..=count).map(|i| AccountId::from([i; 32])).collect::<polkadot_sdk::sp_std::collections::btree_set::BTreeSet<_>>(),
+				)
+				.unwrap()
+			};
+			assert_noop!(
+				DdcVerification::set_inspector_whitelist(RuntimeOrigin::root(), keys(4 - 1)),
+				pallet_ddc_verification::Error::<Runtime>::WhitelistTooSmall
+			);
+			assert_noop!(
+				DdcVerification::set_inspector_whitelist(RuntimeOrigin::root(), keys(4)),
+				pallet_ddc_verification::Error::<Runtime>::NotASessionKey
+			);
+		});
+	}
+
+	#[test]
+	fn the_defaults_fit_a_minimum_size_whitelist() {
+		let defaults = DdcDacParams::get();
+		let minimum = usize::from(defaults.irf.min()) + usize::from(defaults.backups.min());
+		assert_eq!(minimum, 4);
+		assert_eq!(pallet_ddc_verification::dac_params::validate(&defaults, minimum, 3), Ok(()));
 	}
 
 	#[test]
