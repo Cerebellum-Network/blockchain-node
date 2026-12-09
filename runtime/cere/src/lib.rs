@@ -170,7 +170,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80063,
+	spec_version: 80064,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -1421,7 +1421,6 @@ impl pallet_ddc_nodes::Config for Runtime {
 
 parameter_types! {
 	pub const PayoutsPalletId: PalletId = PalletId(*b"payouts_");
-	pub const MajorityOfValidators: Percent = Percent::from_percent(67);
 }
 
 pub struct TreasuryWrapper;
@@ -1514,7 +1513,6 @@ impl pallet_ddc_payouts::Config for Runtime {
 	type AccountIdConverter = AccountId32;
 	type Hasher = BlakeTwo256;
 	type ClusterValidator = DdcClusters;
-	type ValidatorsQuorum = MajorityOfValidators;
 	type ClusterManager = DdcClusters;
 	type OffchainIdentifierId = ddc_primitives::crypto::OffchainIdentifierId;
 	type UnsignedPriority = ConstU64<500_000_000>;
@@ -1700,6 +1698,7 @@ parameter_types! {
 		give_up_distance: 24, // 24h at 1h eras
 		backup_block_delay: 900, // 1.5 h at 6 s blocks
 		prefetch_window_paths: 4,
+		payout_quorum: pallet_ddc_verification::Redundancy::Percent { percent: Percent::from_percent(67), min: 0 },
 	};
 	pub const MaxWhitelistedInspectors: u32 = 256;
 	// The validator sets retained for checking inspection receipts and
@@ -1754,11 +1753,7 @@ parameter_types! {
 impl polkadot_sdk::pallet_migrations::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	#[cfg(not(feature = "runtime-benchmarks"))]
-	type Migrations = (
-		pallet_ddc_payouts::migrations::v6::MigrateToV6<Runtime>,
-		pallet_ddc_payouts::migrations::v7::MigrateToV7<Runtime>,
-		pallet_ddc_payouts::migrations::v8::MigrateToV8<Runtime>,
-	);
+	type Migrations = ();
 	// type Migrations = pallet_ddc_customers::migrations::v5_mbm::LazyMigrationV4ToV5<Runtime>; // enable after migrating Cluster Gov Params
 	// Benchmarks need mocked migrations to guarantee that they succeed.
 	#[cfg(feature = "runtime-benchmarks")]
@@ -2169,11 +2164,7 @@ pub type CheckedExtrinsic = generic::CheckedExtrinsic<AccountId, RuntimeCall, Tx
 // 	>,
 // );
 
-type Migrations = (
-	pallet_ddc_clusters::migrations::v7::MigrateToV7<Runtime>,
-	pallet_ddc_nodes::migrations::v3::MigrateToV3<Runtime>,
-	pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>,
-);
+type Migrations = (pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>,);
 
 parameter_types! {
 	pub BalanceTransferAllowDeath: Weight = weights::pallet_balances_balances::WeightInfo::<Runtime>::transfer_allow_death();
@@ -2855,6 +2846,7 @@ mod tests {
 				give_up_distance: 24,
 				backup_block_delay: 900,
 				prefetch_window_paths: 4,
+				payout_quorum: Redundancy::Percent { percent: Percent::from_percent(67), min: 0 },
 			}
 		);
 	}
