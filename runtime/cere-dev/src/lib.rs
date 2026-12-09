@@ -2143,7 +2143,7 @@ parameter_types! {
 	pub const MaxPoolsToMigrate: u32 = 250;
 }
 
-type Migrations = ();
+type Migrations = (pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>,);
 
 /// Executive: handles dispatch to the various modules.
 pub type Executive = polkadot_sdk::frame_executive::Executive<
