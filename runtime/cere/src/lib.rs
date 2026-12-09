@@ -170,7 +170,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80063,
+	spec_version: 80064,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -1421,7 +1421,6 @@ impl pallet_ddc_nodes::Config for Runtime {
 
 parameter_types! {
 	pub const PayoutsPalletId: PalletId = PalletId(*b"payouts_");
-	pub const MajorityOfValidators: Percent = Percent::from_percent(67);
 }
 
 pub struct TreasuryWrapper;
@@ -1514,7 +1513,6 @@ impl pallet_ddc_payouts::Config for Runtime {
 	type AccountIdConverter = AccountId32;
 	type Hasher = BlakeTwo256;
 	type ClusterValidator = DdcClusters;
-	type ValidatorsQuorum = MajorityOfValidators;
 	type ClusterManager = DdcClusters;
 	type OffchainIdentifierId = ddc_primitives::crypto::OffchainIdentifierId;
 	type UnsignedPriority = ConstU64<500_000_000>;
@@ -1700,6 +1698,7 @@ parameter_types! {
 		give_up_distance: 24, // 24h at 1h eras
 		backup_block_delay: 900, // 1.5 h at 6 s blocks
 		prefetch_window_paths: 4,
+		payout_quorum: pallet_ddc_verification::Redundancy::Percent { percent: Percent::from_percent(67), min: 0 },
 	};
 	pub const MaxWhitelistedInspectors: u32 = 256;
 	// The validator sets retained for checking inspection receipts and
@@ -2855,6 +2854,7 @@ mod tests {
 				give_up_distance: 24,
 				backup_block_delay: 900,
 				prefetch_window_paths: 4,
+				payout_quorum: Redundancy::Percent { percent: Percent::from_percent(67), min: 0 },
 			}
 		);
 	}
