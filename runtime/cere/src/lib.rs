@@ -1146,7 +1146,7 @@ where
 			polkadot_sdk::pallet_transaction_payment::ChargeTransactionPayment::<Runtime>::from(
 				tip,
 			),
-			// frame_metadata_hash_extension commented out — coupled to hyperbridge for now.
+			polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash::<Runtime>::new(false),
 			polkadot_sdk::frame_system::WeightReclaim::<Runtime>::new(),
 		);
 		let raw_payload = SignedPayload::new(call, tx_ext)
@@ -1753,11 +1753,7 @@ parameter_types! {
 impl polkadot_sdk::pallet_migrations::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	#[cfg(not(feature = "runtime-benchmarks"))]
-	type Migrations = (
-		pallet_ddc_payouts::migrations::v6::MigrateToV6<Runtime>,
-		pallet_ddc_payouts::migrations::v7::MigrateToV7<Runtime>,
-		pallet_ddc_payouts::migrations::v8::MigrateToV8<Runtime>,
-	);
+	type Migrations = ();
 	// type Migrations = pallet_ddc_customers::migrations::v5_mbm::LazyMigrationV4ToV5<Runtime>; // enable after migrating Cluster Gov Params
 	// Benchmarks need mocked migrations to guarantee that they succeed.
 	#[cfg(feature = "runtime-benchmarks")]
@@ -2147,7 +2143,7 @@ pub type TxExtension = (
 	polkadot_sdk::frame_system::CheckNonce<Runtime>,
 	polkadot_sdk::frame_system::CheckWeight<Runtime>,
 	polkadot_sdk::pallet_transaction_payment::ChargeTransactionPayment<Runtime>,
-	// polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
+	polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
 	polkadot_sdk::frame_system::WeightReclaim<Runtime>,
 );
 
@@ -2168,12 +2164,7 @@ pub type CheckedExtrinsic = generic::CheckedExtrinsic<AccountId, RuntimeCall, Tx
 // 	>,
 // );
 
-type Migrations = (
-	pallet_ddc_clusters::migrations::v7::MigrateToV7<Runtime>,
-	pallet_ddc_nodes::migrations::v3::MigrateToV3<Runtime>,
-	pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>,
-	pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>,
-);
+type Migrations = (pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>,);
 
 parameter_types! {
 	pub BalanceTransferAllowDeath: Weight = weights::pallet_balances_balances::WeightInfo::<Runtime>::transfer_allow_death();
