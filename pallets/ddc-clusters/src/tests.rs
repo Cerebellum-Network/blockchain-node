@@ -890,3 +890,311 @@ fn cluster_era_paid_keeps_its_encoded_index() {
 
 	assert_eq!(event.encode()[0], 10);
 }
+
+fn genesis_cluster() -> ClusterId {
+	ClusterId::from([0; 20])
+}
+
+fn key(byte: u8) -> AccountId {
+	AccountId::from([byte; 32])
+}
+
+#[test]
+fn a_manager_rotation_changes_the_manager() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		assert_ok!(DdcClusters::set_cluster_manager(
+			RuntimeOrigin::signed(key(0)),
+			genesis_cluster(),
+			key(2)
+		));
+
+		assert_eq!(Clusters::<Test>::get(genesis_cluster()).unwrap().manager_id, key(2));
+		System::assert_last_event(
+			Event::ClusterManagerChanged {
+				cluster_id: genesis_cluster(),
+				old: key(0),
+				new: key(2),
+			}
+			.into(),
+		);
+	});
+}
+
+#[test]
+fn a_manager_rotation_is_refused_for_a_wrong_signer_or_the_same_account() {
+	ExtBuilder.build_and_execute(|| {
+		assert_noop!(
+			DdcClusters::set_cluster_manager(
+				RuntimeOrigin::signed(key(1)),
+				genesis_cluster(),
+				key(2)
+			),
+			Error::<Test>::OnlyClusterManager
+		);
+		assert_noop!(
+			DdcClusters::set_cluster_manager(
+				RuntimeOrigin::signed(key(0)),
+				genesis_cluster(),
+				key(0)
+			),
+			Error::<Test>::SameAccount
+		);
+		assert_noop!(
+			DdcClusters::set_cluster_manager(
+				RuntimeOrigin::signed(key(0)),
+				ClusterId::from([9; 20]),
+				key(2)
+			),
+			Error::<Test>::ClusterDoesNotExist
+		);
+	});
+}
+
+#[test]
+fn a_manager_rotation_is_refused_while_cluster_governance_is_ongoing() {
+	ExtBuilder.build_and_execute(|| {
+		set_governance_ongoing(true);
+		assert_noop!(
+			DdcClusters::set_cluster_manager(
+				RuntimeOrigin::signed(key(0)),
+				genesis_cluster(),
+				key(2)
+			),
+			Error::<Test>::ClusterGovernanceOngoing
+		);
+
+		set_governance_ongoing(false);
+		assert_ok!(DdcClusters::set_cluster_manager(
+			RuntimeOrigin::signed(key(0)),
+			genesis_cluster(),
+			key(2)
+		));
+	});
+}
+
+#[test]
+fn a_manager_rotation_is_refused_when_the_new_manager_cannot_spend_the_gas_fee() {
+	ExtBuilder.build_and_execute(|| {
+		assert_noop!(
+			DdcClusters::set_cluster_manager(
+				RuntimeOrigin::signed(key(0)),
+				genesis_cluster(),
+				key(7)
+			),
+			Error::<Test>::NewManagerUnderfunded
+		);
+
+		<Balances as LockableCurrency<AccountId>>::set_lock(
+			*b"ddcstake",
+			&key(1),
+			60,
+			polkadot_sdk::frame_support::traits::WithdrawReasons::all(),
+		);
+		assert_noop!(
+			DdcClusters::set_cluster_manager(
+				RuntimeOrigin::signed(key(0)),
+				genesis_cluster(),
+				key(1)
+			),
+			Error::<Test>::NewManagerUnderfunded
+		);
+
+		assert_ok!(DdcClusters::set_cluster_manager(
+			RuntimeOrigin::signed(key(0)),
+			genesis_cluster(),
+			key(2)
+		));
+	});
+}
+
+#[test]
+fn a_manager_rotation_is_refused_when_the_new_manager_already_controls_a_bond() {
+	ExtBuilder.build_and_execute(|| {
+		set_bond(key(2), key(8));
+		assert_noop!(
+			DdcClusters::set_cluster_manager(
+				RuntimeOrigin::signed(key(0)),
+				genesis_cluster(),
+				key(2)
+			),
+			Error::<Test>::AccountAlreadyControlsClusterBond
+		);
+	});
+}
+
+#[test]
+fn a_reserve_nomination_is_refused_for_a_wrong_signer_the_same_account_or_a_bonded_target() {
+	ExtBuilder.build_and_execute(|| {
+		assert_noop!(
+			DdcClusters::nominate_cluster_reserve(
+				RuntimeOrigin::signed(key(1)),
+				genesis_cluster(),
+				key(2)
+			),
+			Error::<Test>::OnlyClusterReserve
+		);
+		assert_noop!(
+			DdcClusters::nominate_cluster_reserve(
+				RuntimeOrigin::signed(key(0)),
+				genesis_cluster(),
+				key(0)
+			),
+			Error::<Test>::SameAccount
+		);
+
+		set_bond(key(8), key(2));
+		assert_noop!(
+			DdcClusters::nominate_cluster_reserve(
+				RuntimeOrigin::signed(key(0)),
+				genesis_cluster(),
+				key(2)
+			),
+			Error::<Test>::AccountAlreadyBacksClusterBond
+		);
+	});
+}
+
+#[test]
+fn a_reserve_nomination_records_the_nominee_and_its_expiry() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		assert_ok!(DdcClusters::nominate_cluster_reserve(
+			RuntimeOrigin::signed(key(0)),
+			genesis_cluster(),
+			key(2)
+		));
+
+		assert_eq!(ClusterReserveNominations::<Test>::get(genesis_cluster()), Some((key(2), 11)));
+		System::assert_last_event(
+			Event::ClusterReserveNominated {
+				cluster_id: genesis_cluster(),
+				from: key(0),
+				to: key(2),
+				expires_at: 11,
+			}
+			.into(),
+		);
+	});
+}
+
+#[test]
+fn a_reserve_claim_is_refused_without_a_nomination_or_by_another_account() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		assert_noop!(
+			DdcClusters::claim_cluster_reserve(RuntimeOrigin::signed(key(2)), genesis_cluster()),
+			Error::<Test>::NoReserveNomination
+		);
+
+		assert_ok!(DdcClusters::nominate_cluster_reserve(
+			RuntimeOrigin::signed(key(0)),
+			genesis_cluster(),
+			key(2)
+		));
+		assert_noop!(
+			DdcClusters::claim_cluster_reserve(RuntimeOrigin::signed(key(3)), genesis_cluster()),
+			Error::<Test>::NotNominatedReserve
+		);
+	});
+}
+
+#[test]
+fn a_reserve_claim_changes_the_reserve_and_clears_the_nomination() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		assert_ok!(DdcClusters::nominate_cluster_reserve(
+			RuntimeOrigin::signed(key(0)),
+			genesis_cluster(),
+			key(2)
+		));
+		System::set_block_number(11);
+		assert_ok!(DdcClusters::claim_cluster_reserve(
+			RuntimeOrigin::signed(key(2)),
+			genesis_cluster()
+		));
+
+		assert_eq!(Clusters::<Test>::get(genesis_cluster()).unwrap().reserve_id, key(2));
+		assert_eq!(ClusterReserveNominations::<Test>::get(genesis_cluster()), None);
+	});
+}
+
+#[test]
+fn an_expired_reserve_nomination_cannot_be_claimed_but_can_be_replaced_or_revoked() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		assert_ok!(DdcClusters::nominate_cluster_reserve(
+			RuntimeOrigin::signed(key(0)),
+			genesis_cluster(),
+			key(2)
+		));
+		System::set_block_number(12);
+		assert_noop!(
+			DdcClusters::claim_cluster_reserve(RuntimeOrigin::signed(key(2)), genesis_cluster()),
+			Error::<Test>::ReserveNominationExpired
+		);
+		assert_eq!(ClusterReserveNominations::<Test>::get(genesis_cluster()), Some((key(2), 11)));
+
+		assert_ok!(DdcClusters::revoke_cluster_reserve_nomination(
+			RuntimeOrigin::signed(key(2)),
+			genesis_cluster()
+		));
+		assert_eq!(ClusterReserveNominations::<Test>::get(genesis_cluster()), None);
+
+		assert_ok!(DdcClusters::nominate_cluster_reserve(
+			RuntimeOrigin::signed(key(0)),
+			genesis_cluster(),
+			key(3)
+		));
+		System::set_block_number(30);
+		assert_ok!(DdcClusters::nominate_cluster_reserve(
+			RuntimeOrigin::signed(key(0)),
+			genesis_cluster(),
+			key(2)
+		));
+		assert_ok!(DdcClusters::claim_cluster_reserve(
+			RuntimeOrigin::signed(key(2)),
+			genesis_cluster()
+		));
+		assert_eq!(Clusters::<Test>::get(genesis_cluster()).unwrap().reserve_id, key(2));
+	});
+}
+
+#[test]
+fn a_reserve_nomination_can_be_revoked_only_by_the_reserve_or_the_nominee() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		assert_noop!(
+			DdcClusters::revoke_cluster_reserve_nomination(
+				RuntimeOrigin::signed(key(0)),
+				genesis_cluster()
+			),
+			Error::<Test>::NoReserveNomination
+		);
+
+		assert_ok!(DdcClusters::nominate_cluster_reserve(
+			RuntimeOrigin::signed(key(0)),
+			genesis_cluster(),
+			key(2)
+		));
+		assert_noop!(
+			DdcClusters::revoke_cluster_reserve_nomination(
+				RuntimeOrigin::signed(key(3)),
+				genesis_cluster()
+			),
+			Error::<Test>::NotNominationParty
+		);
+
+		assert_ok!(DdcClusters::revoke_cluster_reserve_nomination(
+			RuntimeOrigin::signed(key(0)),
+			genesis_cluster()
+		));
+		System::assert_last_event(
+			Event::ClusterReserveNominationRevoked {
+				cluster_id: genesis_cluster(),
+				nominee: key(2),
+			}
+			.into(),
+		);
+	});
+}
