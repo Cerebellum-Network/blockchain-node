@@ -34,7 +34,7 @@ use codec::{Decode, Encode, HasCompact};
 use ddc_primitives::traits::{
 	cluster::{ClusterCreator, ClusterProtocol, ClusterQuery},
 	node::NodeManager,
-	staking::{StakerCreator, StakingVisitor, StakingVisitorError},
+	staking::{ClusterBondController, StakerCreator, StakingVisitor, StakingVisitorError},
 };
 pub use ddc_primitives::{ClusterId, ClusterNodesCount, NodePubKey, NodeType};
 pub use pallet::*;
@@ -42,7 +42,10 @@ use polkadot_sdk::frame_support::{
 	assert_ok,
 	pallet_prelude::*,
 	parameter_types,
-	traits::{Currency, DefensiveSaturating, LockIdentifier, LockableCurrency, WithdrawReasons},
+	traits::{
+		Currency, DefensiveSaturating, ExistenceRequirement, LockIdentifier, LockableCurrency,
+		WithdrawReasons,
+	},
 };
 use polkadot_sdk::frame_system::pallet_prelude::*;
 use polkadot_sdk::sp_runtime::{
@@ -372,6 +375,13 @@ pub mod pallet {
 		/// leaving a cluster
 		NodeIsLeaving,
 		UnbondingProhibited,
+		/// A cluster bond's stash and controller do not point at each other.
+		BondInconsistent,
+		/// The bonded funds could not be transferred to the new reserve; the old reserve must
+		/// keep its existential deposit.
+		BondTransferFailed,
+		/// The old reserve's bonded funds are also frozen by another lock, so they cannot move.
+		BondFundsLockedElsewhere,
 	}
 
 	#[pallet::call]
@@ -1125,6 +1135,72 @@ pub mod pallet {
 			Self::update_cluster_ledger(&cluster_controller, &ledger);
 			T::ClusterProtocol::bond_cluster(&cluster_id)?;
 			Ok(())
+		}
+	}
+
+	impl<T: Config> ClusterBondController<T, BalanceOf<T>> for Pallet<T> {
+		fn rekey_cluster_controller(
+			old_controller: &T::AccountId,
+			new_controller: &T::AccountId,
+		) -> DispatchResult {
+			let Some(ledger) = <ClusterLedger<T>>::take(old_controller) else {
+				return Ok(());
+			};
+			ensure!(
+				<ClusterBonded<T>>::get(&ledger.stash).as_ref() == Some(old_controller),
+				Error::<T>::BondInconsistent
+			);
+			ensure!(!<ClusterLedger<T>>::contains_key(new_controller), Error::<T>::AlreadyPaired);
+
+			<ClusterBonded<T>>::insert(&ledger.stash, new_controller);
+			<ClusterLedger<T>>::insert(new_controller, ledger);
+			Ok(())
+		}
+
+		fn move_cluster_bond(
+			old_stash: &T::AccountId,
+			new_stash: &T::AccountId,
+		) -> Result<BalanceOf<T>, DispatchError> {
+			let Some(controller) = <ClusterBonded<T>>::get(old_stash) else {
+				return Ok(Zero::zero());
+			};
+			let mut ledger =
+				<ClusterLedger<T>>::get(&controller).ok_or(Error::<T>::BondInconsistent)?;
+			ensure!(&ledger.stash == old_stash, Error::<T>::BondInconsistent);
+			ensure!(!<ClusterBonded<T>>::contains_key(new_stash), Error::<T>::AlreadyBonded);
+
+			let amount = ledger.total;
+			T::Currency::remove_lock(DDC_CLUSTER_STAKING_ID, old_stash);
+			let remaining = T::Currency::free_balance(old_stash)
+				.checked_sub(&amount)
+				.ok_or(Error::<T>::BondTransferFailed)?;
+			T::Currency::ensure_can_withdraw(
+				old_stash,
+				amount,
+				WithdrawReasons::TRANSFER,
+				remaining,
+			)
+			.map_err(|_| Error::<T>::BondFundsLockedElsewhere)?;
+			T::Currency::transfer(old_stash, new_stash, amount, ExistenceRequirement::KeepAlive)
+				.map_err(|_| Error::<T>::BondTransferFailed)?;
+
+			ledger.stash = new_stash.clone();
+			Self::update_cluster_ledger(&controller, &ledger);
+			polkadot_sdk::frame_system::Pallet::<T>::inc_consumers(new_stash)
+				.map_err(|_| Error::<T>::BadState)?;
+			polkadot_sdk::frame_system::Pallet::<T>::dec_consumers(old_stash);
+			<ClusterBonded<T>>::remove(old_stash);
+			<ClusterBonded<T>>::insert(new_stash, &controller);
+
+			Ok(amount)
+		}
+
+		fn controls_cluster_bond(account: &T::AccountId) -> bool {
+			<ClusterLedger<T>>::contains_key(account)
+		}
+
+		fn backs_cluster_bond(account: &T::AccountId) -> bool {
+			<ClusterBonded<T>>::contains_key(account)
 		}
 	}
 

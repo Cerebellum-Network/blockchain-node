@@ -137,7 +137,7 @@ impl<T: polkadot_sdk::frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			// Standard Error: 33_826
 			.saturating_add(Weight::from_parts(11_305_u64, 0).saturating_mul(m as u64))
 			.saturating_add(T::DbWeight::get().reads(9_u64))
-			.saturating_add(T::DbWeight::get().writes(10_u64))
+			.saturating_add(T::DbWeight::get().writes(11_u64))
 	}
 	// Storage: `DdcClusters::Clusters` (r:1 w:0)
 	// Proof: `DdcClusters::Clusters` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -302,7 +302,7 @@ impl WeightInfo for () {
 			// Standard Error: 33_826
 			.saturating_add(Weight::from_parts(11_305_u64, 0).saturating_mul(m as u64))
 			.saturating_add(RocksDbWeight::get().reads(9_u64))
-			.saturating_add(RocksDbWeight::get().writes(10_u64))
+			.saturating_add(RocksDbWeight::get().writes(11_u64))
 	}
 	// Storage: `DdcClusters::Clusters` (r:1 w:0)
 	// Proof: `DdcClusters::Clusters` (`max_values`: None, `max_size`: None, mode: `Measured`)
