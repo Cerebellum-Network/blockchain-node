@@ -4279,3 +4279,102 @@ fn the_same_seat_cannot_vote_twice() {
 		);
 	})
 }
+
+#[test]
+fn a_manager_rotation_is_refused_while_a_cluster_proposal_is_open_or_its_referendum_is_ongoing() {
+	let cluster = build_cluster(
+		CLUSTER_ID,
+		CLUSTER_MANAGER_ID,
+		CLUSTER_RESERVE_ID,
+		ClusterParams::default(),
+		default_cluster_protocol_params::<Test>(),
+		ClusterStatus::Bonded,
+	);
+	let nodes = [
+		(NODE_PUB_KEY_1, NODE_PROVIDER_ID_1),
+		(NODE_PUB_KEY_2, NODE_PROVIDER_ID_2),
+		(NODE_PUB_KEY_3, NODE_PROVIDER_ID_3),
+	]
+	.map(|(key, provider)| {
+		build_cluster_node(
+			key,
+			provider,
+			StorageNodeParams::default(),
+			CLUSTER_ID,
+			ClusterNodeStatus::ValidationSucceeded,
+			ClusterNodeKind::Genesis,
+		)
+	});
+
+	ExtBuilder.build_and_execute(cluster, nodes.to_vec(), || {
+		let _lock1 = MockedDefaultVote::set_and_hold_lock(MockDefaultVote {
+			strategy: DefaultVoteVariant::PrimeDefaultVote,
+		});
+		let _lock2 = MockedSeatsConsensus::set_and_hold_lock(MockSeatsConsensus {
+			consensus: ConsensusVariant::Supermajority,
+		});
+		fast_forward_to(1);
+
+		let cluster_id = ClusterId::from(CLUSTER_ID);
+		let manager = AccountId::from(CLUSTER_MANAGER_ID);
+		let new_manager = AccountId::from([77; 32]);
+		let _ = Balances::make_free_balance_be(&new_manager, ENDOWMENT);
+		let rotate = || {
+			pallet_ddc_clusters::Pallet::<Test>::set_cluster_manager(
+				RuntimeOrigin::signed(manager.clone()),
+				cluster_id,
+				new_manager.clone(),
+			)
+		};
+
+		assert_ok!(DdcClustersGov::propose_activate_cluster_protocol(
+			RuntimeOrigin::signed(manager.clone()),
+			cluster_id,
+			default_cluster_protocol_params::<Test>()
+		));
+		assert!(DdcClustersGov::is_governance_ongoing(&cluster_id));
+		assert_noop!(rotate(), pallet_ddc_clusters::Error::<Test>::ClusterGovernanceOngoing);
+
+		assert_ok!(DdcClustersGov::vote_proposal(
+			RuntimeOrigin::signed(manager.clone()),
+			cluster_id,
+			true,
+			ClusterMember::ClusterManager,
+		));
+		for (key, provider) in [
+			(NODE_PUB_KEY_1, NODE_PROVIDER_ID_1),
+			(NODE_PUB_KEY_2, NODE_PROVIDER_ID_2),
+			(NODE_PUB_KEY_3, NODE_PROVIDER_ID_3),
+		] {
+			assert_ok!(DdcClustersGov::vote_proposal(
+				RuntimeOrigin::signed(AccountId::from(provider)),
+				cluster_id,
+				true,
+				ClusterMember::NodeProvider(NodePubKey::StoragePubKey(AccountId::from(key))),
+			));
+		}
+		assert_ok!(DdcClustersGov::close_proposal(
+			RuntimeOrigin::signed(manager.clone()),
+			cluster_id,
+			ClusterMember::ClusterManager,
+		));
+
+		let referendum = polkadot_sdk::pallet_referenda::ReferendumCount::<Test>::get() - 1;
+		assert!(!ClusterProposal::<Test>::contains_key(cluster_id));
+		assert_eq!(ClusterReferendum::<Test>::get(cluster_id), Some(referendum));
+		assert!(matches!(
+			polkadot_sdk::pallet_referenda::ReferendumInfoFor::<Test>::get(referendum),
+			Some(ReferendumInfo::Ongoing(_))
+		));
+		assert!(DdcClustersGov::is_governance_ongoing(&cluster_id));
+		assert_noop!(rotate(), pallet_ddc_clusters::Error::<Test>::ClusterGovernanceOngoing);
+
+		assert_ok!(Referenda::cancel(RuntimeOrigin::root(), referendum));
+		assert!(!matches!(
+			polkadot_sdk::pallet_referenda::ReferendumInfoFor::<Test>::get(referendum),
+			Some(ReferendumInfo::Ongoing(_))
+		));
+		assert!(!DdcClustersGov::is_governance_ongoing(&cluster_id));
+		assert_ok!(rotate());
+	});
+}

@@ -31,7 +31,8 @@ const LOG_TARGET: &str = "runtime::ddc-clusters";
 use ddc_primitives::{
 	traits::{
 		cluster::{ClusterCreator, ClusterProtocol, ClusterQuery, ClusterValidator},
-		staking::{StakerCreator, StakingVisitor, StakingVisitorError},
+		cluster_gov::ClusterGovQuery,
+		staking::{ClusterBondController, StakerCreator, StakingVisitor, StakingVisitorError},
 	},
 	ClusterBondingParams, ClusterFeesParams, ClusterId, ClusterNodeKind, ClusterNodeState,
 	ClusterNodeStatus, ClusterNodesStats, ClusterParams, ClusterPricingParams,
@@ -42,11 +43,14 @@ use pallet_ddc_nodes::{NodeRepository, NodeTrait};
 use polkadot_sdk::frame_support::{
 	assert_ok,
 	pallet_prelude::*,
-	traits::{Currency, LockableCurrency},
+	traits::{Currency, LockableCurrency, WithdrawReasons},
 };
 use polkadot_sdk::frame_system::pallet_prelude::*;
 use polkadot_sdk::sp_core::crypto::UncheckedFrom;
-use polkadot_sdk::sp_runtime::SaturatedConversion;
+use polkadot_sdk::sp_runtime::{
+	traits::{CheckedSub, Saturating},
+	SaturatedConversion,
+};
 use polkadot_sdk::sp_std::prelude::*;
 
 use crate::{
@@ -95,6 +99,14 @@ pub mod pallet {
 		type MinErasureCodingTotalLimit: Get<u32>;
 		#[pallet::constant]
 		type MinReplicationTotalLimit: Get<u32>;
+		type BondController: ClusterBondController<Self, BalanceOf<Self>>;
+		type GovQuery: ClusterGovQuery;
+		/// The spendable balance a new cluster manager must hold to pay the payouts gas fee.
+		#[pallet::constant]
+		type MinManagerFreeBalance: Get<BalanceOf<Self>>;
+		/// How long a reserve nomination can be claimed, in blocks.
+		#[pallet::constant]
+		type ReserveNominationTtl: Get<BlockNumberFor<Self>>;
 	}
 
 	#[pallet::event]
@@ -134,6 +146,31 @@ pub mod pallet {
 			cluster_id: ClusterId,
 			era_id: EhdEra,
 		},
+		#[codec(index = 11)]
+		ClusterManagerChanged {
+			cluster_id: ClusterId,
+			old: T::AccountId,
+			new: T::AccountId,
+		},
+		#[codec(index = 12)]
+		ClusterReserveNominated {
+			cluster_id: ClusterId,
+			from: T::AccountId,
+			to: T::AccountId,
+			expires_at: BlockNumberFor<T>,
+		},
+		#[codec(index = 13)]
+		ClusterReserveChanged {
+			cluster_id: ClusterId,
+			old: T::AccountId,
+			new: T::AccountId,
+			moved_bond: BalanceOf<T>,
+		},
+		#[codec(index = 14)]
+		ClusterReserveNominationRevoked {
+			cluster_id: ClusterId,
+			nominee: T::AccountId,
+		},
 	}
 
 	#[pallet::error]
@@ -164,6 +201,16 @@ pub mod pallet {
 		ArithmeticOverflow,
 		NodeIsNotAssignedToCluster,
 		ControllerDoesNotExist,
+		OnlyClusterReserve,
+		SameAccount,
+		ClusterGovernanceOngoing,
+		AccountAlreadyControlsClusterBond,
+		AccountAlreadyBacksClusterBond,
+		NewManagerUnderfunded,
+		NoReserveNomination,
+		ReserveNominationExpired,
+		NotNominatedReserve,
+		NotNominationParty,
 	}
 
 	#[pallet::storage]
@@ -192,6 +239,11 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type ClustersNodesStats<T: Config> =
 		StorageMap<_, Twox64Concat, ClusterId, ClusterNodesStats>;
+
+	/// The account a cluster's reserve nominated to take over, and the last block it can claim.
+	#[pallet::storage]
+	pub type ClusterReserveNominations<T: Config> =
+		StorageMap<_, Blake2_128Concat, ClusterId, (T::AccountId, BlockNumberFor<T>)>;
 
 	#[pallet::genesis_config]
 	pub struct GenesisConfig<T: Config> {
@@ -440,9 +492,154 @@ pub mod pallet {
 
 			Self::do_join_cluster(cluster, node_pub_key)
 		}
+
+		/// Hands the cluster to a new manager. The cluster bond's controller moves with it.
+		#[pallet::call_index(9)]
+		#[pallet::weight(<T as pallet::Config>::WeightInfo::set_cluster_manager())]
+		pub fn set_cluster_manager(
+			origin: OriginFor<T>,
+			cluster_id: ClusterId,
+			new_manager: T::AccountId,
+		) -> DispatchResult {
+			let caller_id = ensure_signed(origin)?;
+			let mut cluster =
+				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
+			ensure!(cluster.manager_id == caller_id, Error::<T>::OnlyClusterManager);
+			ensure!(new_manager != caller_id, Error::<T>::SameAccount);
+			ensure!(
+				!T::GovQuery::is_governance_ongoing(&cluster_id),
+				Error::<T>::ClusterGovernanceOngoing
+			);
+			ensure!(
+				!T::BondController::controls_cluster_bond(&new_manager),
+				Error::<T>::AccountAlreadyControlsClusterBond
+			);
+			ensure!(Self::can_pay_gas(&new_manager), Error::<T>::NewManagerUnderfunded);
+
+			T::BondController::rekey_cluster_controller(&caller_id, &new_manager)?;
+			cluster.manager_id = new_manager.clone();
+			Clusters::<T>::insert(cluster_id, cluster);
+			Self::deposit_event(Event::<T>::ClusterManagerChanged {
+				cluster_id,
+				old: caller_id,
+				new: new_manager,
+			});
+
+			Ok(())
+		}
+
+		/// Nominates the account the cluster's reserve, and its bond, should move to. A new
+		/// nomination replaces the previous one.
+		#[pallet::call_index(6)]
+		#[pallet::weight(<T as pallet::Config>::WeightInfo::nominate_cluster_reserve())]
+		pub fn nominate_cluster_reserve(
+			origin: OriginFor<T>,
+			cluster_id: ClusterId,
+			new_reserve: T::AccountId,
+		) -> DispatchResult {
+			let caller_id = ensure_signed(origin)?;
+			let cluster =
+				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
+			ensure!(cluster.reserve_id == caller_id, Error::<T>::OnlyClusterReserve);
+			ensure!(new_reserve != caller_id, Error::<T>::SameAccount);
+			ensure!(
+				!T::BondController::backs_cluster_bond(&new_reserve),
+				Error::<T>::AccountAlreadyBacksClusterBond
+			);
+
+			let expires_at = polkadot_sdk::frame_system::Pallet::<T>::block_number()
+				.saturating_add(T::ReserveNominationTtl::get());
+			ClusterReserveNominations::<T>::insert(cluster_id, (new_reserve.clone(), expires_at));
+			Self::deposit_event(Event::<T>::ClusterReserveNominated {
+				cluster_id,
+				from: caller_id,
+				to: new_reserve,
+				expires_at,
+			});
+
+			Ok(())
+		}
+
+		/// Takes over as the cluster's reserve. The bond moves from the old reserve to the caller.
+		#[pallet::call_index(7)]
+		#[pallet::weight(<T as pallet::Config>::WeightInfo::claim_cluster_reserve())]
+		pub fn claim_cluster_reserve(
+			origin: OriginFor<T>,
+			cluster_id: ClusterId,
+		) -> DispatchResult {
+			let caller_id = ensure_signed(origin)?;
+			let mut cluster =
+				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
+			let (nominee, expires_at) = ClusterReserveNominations::<T>::get(cluster_id)
+				.ok_or(Error::<T>::NoReserveNomination)?;
+			ensure!(nominee == caller_id, Error::<T>::NotNominatedReserve);
+			ensure!(
+				polkadot_sdk::frame_system::Pallet::<T>::block_number() <= expires_at,
+				Error::<T>::ReserveNominationExpired
+			);
+			ensure!(
+				!T::BondController::backs_cluster_bond(&caller_id),
+				Error::<T>::AccountAlreadyBacksClusterBond
+			);
+
+			let old_reserve = cluster.reserve_id.clone();
+			let moved_bond = T::BondController::move_cluster_bond(&old_reserve, &caller_id)?;
+			cluster.reserve_id = caller_id.clone();
+			Clusters::<T>::insert(cluster_id, cluster);
+			ClusterReserveNominations::<T>::remove(cluster_id);
+			Self::deposit_event(Event::<T>::ClusterReserveChanged {
+				cluster_id,
+				old: old_reserve,
+				new: caller_id,
+				moved_bond,
+			});
+
+			Ok(())
+		}
+
+		/// Withdraws a reserve nomination, by the current reserve or by the nominated account.
+		#[pallet::call_index(8)]
+		#[pallet::weight(<T as pallet::Config>::WeightInfo::revoke_cluster_reserve_nomination())]
+		pub fn revoke_cluster_reserve_nomination(
+			origin: OriginFor<T>,
+			cluster_id: ClusterId,
+		) -> DispatchResult {
+			let caller_id = ensure_signed(origin)?;
+			let cluster =
+				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
+			let (nominee, _) = ClusterReserveNominations::<T>::get(cluster_id)
+				.ok_or(Error::<T>::NoReserveNomination)?;
+			ensure!(
+				caller_id == cluster.reserve_id || caller_id == nominee,
+				Error::<T>::NotNominationParty
+			);
+
+			ClusterReserveNominations::<T>::remove(cluster_id);
+			Self::deposit_event(Event::<T>::ClusterReserveNominationRevoked {
+				cluster_id,
+				nominee,
+			});
+
+			Ok(())
+		}
 	}
 
 	impl<T: Config> Pallet<T> {
+		/// Whether `who` can spend `MinManagerFreeBalance`: funds frozen by a lock do not count.
+		fn can_pay_gas(who: &T::AccountId) -> bool {
+			let required = T::MinManagerFreeBalance::get();
+			let free = <T as Config>::Currency::free_balance(who);
+			free.checked_sub(&required).is_some_and(|remaining| {
+				<T as Config>::Currency::ensure_can_withdraw(
+					who,
+					required,
+					WithdrawReasons::TRANSFER,
+					remaining,
+				)
+				.is_ok()
+			})
+		}
+
 		fn do_create_cluster(
 			cluster_id: ClusterId,
 			cluster_manager_id: T::AccountId,

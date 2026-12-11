@@ -170,7 +170,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80064,
+	spec_version: 80065,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -1411,6 +1411,15 @@ impl pallet_ddc_clusters::Config for Runtime {
 	type MinErasureCodingRequiredLimit = ConstU32<4>;
 	type MinErasureCodingTotalLimit = ConstU32<6>;
 	type MinReplicationTotalLimit = ConstU32<3>;
+	type BondController = pallet_ddc_staking::Pallet<Runtime>;
+	type GovQuery = pallet_ddc_clusters_gov::Pallet<Runtime>;
+	type MinManagerFreeBalance = MinManagerFreeBalance;
+	type ReserveNominationTtl = ReserveNominationTtl;
+}
+
+parameter_types! {
+	pub const MinManagerFreeBalance: Balance = pallet_ddc_payouts::APPROX_GAS_FEE;
+	pub const ReserveNominationTtl: BlockNumber = 7 * DAYS;
 }
 
 impl pallet_ddc_nodes::Config for Runtime {
@@ -1637,7 +1646,9 @@ impl<DdcOrigin: Get<T::RuntimeOrigin>, T: polkadot_sdk::frame_system::Config> Ge
 /// Root, or the DDC verification `DacAuthority` acting as Root.
 pub struct EnsureRootOrDacAuthorityForForcePayout;
 
-impl polkadot_sdk::frame_support::traits::EnsureOrigin<RuntimeOrigin> for EnsureRootOrDacAuthorityForForcePayout {
+impl polkadot_sdk::frame_support::traits::EnsureOrigin<RuntimeOrigin>
+	for EnsureRootOrDacAuthorityForForcePayout
+{
 	type Success = pallet_ddc_payouts::ForcePayoutOriginResult<AccountId>;
 
 	fn try_origin(origin: RuntimeOrigin) -> Result<Self::Success, RuntimeOrigin> {
@@ -1663,7 +1674,8 @@ impl pallet_ddc_verification::SessionInspectorKeys<AccountId> for DdcVerificatio
 		let mut validators: BTreeSet<AccountId> =
 			polkadot_sdk::pallet_session::Validators::<Runtime>::get().into_iter().collect();
 		let mut keys = BTreeSet::new();
-		for (validator, session_keys) in polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::get() {
+		for (validator, session_keys) in polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::get()
+		{
 			keys.insert(to_account(&session_keys.ddc_verification));
 			validators.insert(validator);
 		}
@@ -1682,7 +1694,9 @@ impl pallet_ddc_verification::SessionInspectorKeys<AccountId> for DdcVerificatio
 			.expect("all-zero session keys decode");
 		session_keys.ddc_verification =
 			polkadot_sdk::sp_core::sr25519::Public::from_raw(key.clone().into()).into();
-		polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::mutate(|queued| queued.push((key, session_keys)));
+		polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::mutate(|queued| {
+			queued.push((key, session_keys))
+		});
 	}
 }
 
@@ -2858,7 +2872,9 @@ mod tests {
 			assert_eq!(pallet_ddc_verification::Pallet::<Runtime>::min_whitelisted_inspectors(), 6);
 			let keys = |count: u8| {
 				BoundedBTreeSet::try_from(
-					(1..=count).map(|i| AccountId::from([i; 32])).collect::<polkadot_sdk::sp_std::collections::btree_set::BTreeSet<_>>(),
+					(1..=count)
+						.map(|i| AccountId::from([i; 32]))
+						.collect::<polkadot_sdk::sp_std::collections::btree_set::BTreeSet<_>>(),
 				)
 				.unwrap()
 			};
@@ -2894,14 +2910,23 @@ mod tests {
 
 			pallet_ddc_verification::DacAuthority::<Runtime>::put(authority.clone());
 			assert_eq!(
-				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(authority.clone())).ok(),
+				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(
+					authority.clone()
+				))
+				.ok(),
 				Some(pallet_ddc_payouts::ForcePayoutOriginResult::Root)
 			);
-			assert!(EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(other)).is_err());
+			assert!(EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(
+				other
+			))
+			.is_err());
 
 			pallet_ddc_verification::DacAuthority::<Runtime>::kill();
 			assert_ne!(
-				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(authority)).ok(),
+				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(
+					authority
+				))
+				.ok(),
 				Some(pallet_ddc_payouts::ForcePayoutOriginResult::Root)
 			);
 		});
