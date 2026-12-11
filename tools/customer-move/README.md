@@ -15,14 +15,35 @@ T-6, the move of legacy customer ledgers into the deposit contract (designer r22
 
   `--leftover-eds k` defaults to 2 (designer r55), and a smaller k is refused: pallet-contracts 45.0.1
   (`storage/meter.rs` `check_limit`) requires free ≥ V + S + 2·ED for the deposit call.
-- `build` writes one call per customer:
-  - non-dust: `sudo(utility.batch_all([sudo_as(pallet, transfer_keep_alive(c, T_c)), sudo_as(c,
-    Contracts::call(contract, V_c, storage_deposit_limit = S_c, deposit()))]))`;
-  - dust: the transfer element only.
-- `status` scans finalized blocks for those exact call bytes and classifies each customer as pending,
-  deposited, released, transferred-deposit-failed or anomaly (a second transfer, a failed transfer element, a
-  deposit without a transfer, a contract balance that did not rise by V_c). It also reports the pallet account's
-  drop against Σ T, and the Ledger keys left.
+- `build --label L --members <4 accounts> --threshold 3 --first-signer <member> [--status st.json]` packs the move
+  into a few `sudo(utility.batch_all([..]))` calls (T34), written as `batch-L-NN.json` and `batch-L-NN.call.hex`:
+  - per customer, in snapshot order: non-dust `sudo_as(pallet, transfer_keep_alive(c, T_c))` then `sudo_as(c,
+    Contracts::call(contract, V_c, storage_deposit_limit = S_c, deposit()))`; dust the transfer element only. A
+    customer's elements are never split across two batches;
+  - each batch stays within 90% of the max extrinsic weight (ref_time and proof_size) and of the max block length,
+    measured with the runtime's own `TransactionPaymentCallApi_query_call_info`;
+  - each batch file records its elements in order, its call hash, weight and length, and the first signer's
+    `Multisig::approve_as_multi(threshold, others, None, call_hash, 0)` with its decode link. The build refuses
+    unless the members with the threshold derive the chain's sudo key;
+  - `batch_all`, not `batch`: every element is a `sudo_as`, which returns Ok whatever its inner call does (the
+    result is only its `Sudo::SudoAsDone` event), so neither variant stops or undoes the batch because of one
+    customer. They differ only when a call the sudo key makes itself fails; then `batch_all` undoes the whole batch
+    and no element applies, which the read-back shows as "nothing moved" rather than a half-applied batch;
+  - with `--status`, only what the read-back shows as not moved is rebuilt: pending customers in full, and a
+    deposit-only element for a customer whose transfer landed and whose one deposit failed (the `retry` checks:
+    contract balance unchanged, free balance covers V + S + k·ED + L_c). A transfer that landed is never rebuilt.
+    The build refuses if any customer is an anomaly, or if the pallet account fell by more than this tool's
+    transfers sum to.
+- `status` scans finalized blocks from the snapshot block for this tool's calls, sent directly or as the call
+  inside `Multisig::as_multi` (matched by exact bytes). Per batch element it reads:
+  - its `Sudo::SudoAsDone` result (elements and results are matched in order; their counts must agree);
+  - for a successful transfer element, the extrinsic's `Balances::Transfer { from: pallet, to: c, amount }`;
+  - a deposit is "landed" when its element succeeded and the contract's `get_balance(c)` at the head rose by V_c
+    over the snapshot.
+  A batch with no element result at all was undone as a whole and is listed as reverted; nothing in it counts. It
+  then classifies each customer as pending, deposited, released, transferred-deposit-failed or anomaly (a second
+  transfer, a failed transfer element, a deposit without a transfer, a contract balance that did not rise by V_c),
+  and reports the pallet account's drop against Σ T and the Ledger keys left.
 - `retry --account c` writes ONE deposit-only call. It requires that c's transfer is final and its only deposit
   failed, that the contract balance is unchanged, and that c's free balance covers V + S + k·ED + L_c, with L_c
   read at the head. A locked customer is refused with a "stays released (balance locked)" reason. A transfer is
