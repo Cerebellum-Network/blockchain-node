@@ -129,6 +129,70 @@ benchmarks! {
 		);
 	}
 
+	set_cluster_manager {
+		let cluster_id = ClusterId::from([1; 20]);
+		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
+		let new_manager = account::<T::AccountId>("user", USER_SEED_2, 0u32);
+		let customer_deposit_contract = account::<T::AccountId>("customer-deposit-contract", 0, 0);
+		let balance = <T as pallet::Config>::Currency::minimum_balance() * 1_000_000u32.into();
+		let _ = <T as pallet::Config>::Currency::make_free_balance_be(&user, balance);
+		let _ = <T as pallet::Config>::Currency::make_free_balance_be(
+			&new_manager,
+			T::MinManagerFreeBalance::get() + balance,
+		);
+		config_cluster::<T>(user.clone(), cluster_id, customer_deposit_contract);
+		let _ = T::StakerCreator::bond_cluster(user.clone(), user.clone(), cluster_id);
+	}: _(RawOrigin::Signed(user.clone()), cluster_id, new_manager.clone())
+	verify {
+		assert_eq!(Clusters::<T>::try_get(cluster_id).unwrap().manager_id, new_manager);
+	}
+
+	nominate_cluster_reserve {
+		let cluster_id = ClusterId::from([1; 20]);
+		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
+		let new_reserve = account::<T::AccountId>("user", USER_SEED_2, 0u32);
+		let customer_deposit_contract = account::<T::AccountId>("customer-deposit-contract", 0, 0);
+		config_cluster::<T>(user.clone(), cluster_id, customer_deposit_contract);
+	}: _(RawOrigin::Signed(user.clone()), cluster_id, new_reserve.clone())
+	verify {
+		assert_eq!(ClusterReserveNominations::<T>::get(cluster_id).map(|(nominee, _)| nominee), Some(new_reserve));
+	}
+
+	claim_cluster_reserve {
+		let cluster_id = ClusterId::from([1; 20]);
+		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
+		let new_reserve = account::<T::AccountId>("user", USER_SEED_2, 0u32);
+		let customer_deposit_contract = account::<T::AccountId>("customer-deposit-contract", 0, 0);
+		let balance = <T as pallet::Config>::Currency::minimum_balance() * 1_000_000u32.into();
+		let _ = <T as pallet::Config>::Currency::make_free_balance_be(&user, balance);
+		config_cluster::<T>(user.clone(), cluster_id, customer_deposit_contract);
+		let _ = T::StakerCreator::bond_cluster(user.clone(), user.clone(), cluster_id);
+		DdcClusters::<T>::nominate_cluster_reserve(
+			RawOrigin::Signed(user.clone()).into(),
+			cluster_id,
+			new_reserve.clone(),
+		)?;
+	}: _(RawOrigin::Signed(new_reserve.clone()), cluster_id)
+	verify {
+		assert_eq!(Clusters::<T>::try_get(cluster_id).unwrap().reserve_id, new_reserve);
+	}
+
+	revoke_cluster_reserve_nomination {
+		let cluster_id = ClusterId::from([1; 20]);
+		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
+		let new_reserve = account::<T::AccountId>("user", USER_SEED_2, 0u32);
+		let customer_deposit_contract = account::<T::AccountId>("customer-deposit-contract", 0, 0);
+		config_cluster::<T>(user.clone(), cluster_id, customer_deposit_contract);
+		DdcClusters::<T>::nominate_cluster_reserve(
+			RawOrigin::Signed(user.clone()).into(),
+			cluster_id,
+			new_reserve,
+		)?;
+	}: _(RawOrigin::Signed(user.clone()), cluster_id)
+	verify {
+		assert!(!ClusterReserveNominations::<T>::contains_key(cluster_id));
+	}
+
 	impl_benchmark_test_suite!(
 		DdcClusters,
 		crate::mock::ExtBuilder.build(),

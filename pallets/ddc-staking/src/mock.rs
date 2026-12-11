@@ -12,7 +12,7 @@ use pallet_ddc_clusters::cluster::Cluster;
 use pallet_ddc_nodes::StorageNode;
 use polkadot_sdk::frame_support::{
 	construct_runtime, derive_impl,
-	traits::{ConstBool, ConstU32, ConstU64, Nothing},
+	traits::{ConstBool, ConstU128, ConstU32, ConstU64, Nothing},
 };
 use polkadot_sdk::frame_system::{
 	mocking::{MockBlock, MockUncheckedExtrinsic},
@@ -169,6 +169,17 @@ impl pallet_ddc_clusters::Config for Test {
 	type MinErasureCodingRequiredLimit = ConstU32<0>;
 	type MinErasureCodingTotalLimit = ConstU32<0>;
 	type MinReplicationTotalLimit = ConstU32<0>;
+	type BondController = pallet_ddc_staking::Pallet<Test>;
+	type GovQuery = NoClusterGovernance;
+	type MinManagerFreeBalance = ConstU128<10>;
+	type ReserveNominationTtl = ConstU64<10>;
+}
+
+pub struct NoClusterGovernance;
+impl ddc_primitives::traits::cluster_gov::ClusterGovQuery for NoClusterGovernance {
+	fn is_governance_ongoing(_cluster_id: &ClusterId) -> bool {
+		false
+	}
 }
 
 impl crate::pallet::Config for Test {

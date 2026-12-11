@@ -174,7 +174,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80064,
+	spec_version: 80065,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -1417,6 +1417,15 @@ impl pallet_ddc_clusters::Config for Runtime {
 	type MinErasureCodingRequiredLimit = ConstU32<0>;
 	type MinErasureCodingTotalLimit = ConstU32<0>;
 	type MinReplicationTotalLimit = ConstU32<0>;
+	type BondController = pallet_ddc_staking::Pallet<Runtime>;
+	type GovQuery = pallet_ddc_clusters_gov::Pallet<Runtime>;
+	type MinManagerFreeBalance = MinManagerFreeBalance;
+	type ReserveNominationTtl = ReserveNominationTtl;
+}
+
+parameter_types! {
+	pub const MinManagerFreeBalance: Balance = pallet_ddc_payouts::APPROX_GAS_FEE;
+	pub const ReserveNominationTtl: BlockNumber = 7 * DAYS;
 }
 
 parameter_types! {
@@ -1619,13 +1628,17 @@ impl<DdcOrigin: Get<T::RuntimeOrigin>, T: polkadot_sdk::frame_system::Config> Ge
 /// Root, or the DDC verification `DacAuthority` acting as Root, or a cluster manager.
 pub struct EnsureRootOrDacAuthorityForForcePayout;
 
-impl polkadot_sdk::frame_support::traits::EnsureOrigin<RuntimeOrigin> for EnsureRootOrDacAuthorityForForcePayout {
+impl polkadot_sdk::frame_support::traits::EnsureOrigin<RuntimeOrigin>
+	for EnsureRootOrDacAuthorityForForcePayout
+{
 	type Success = pallet_ddc_payouts::ForcePayoutOriginResult<AccountId>;
 
 	fn try_origin(origin: RuntimeOrigin) -> Result<Self::Success, RuntimeOrigin> {
 		pallet_ddc_verification::EnsureRootOrDacAuthority::<Runtime>::try_origin(origin)
 			.map(|()| pallet_ddc_payouts::ForcePayoutOriginResult::Root)
-			.or_else(pallet_ddc_payouts::EnsureRootOrClusterManagerForForcePayout::<Runtime>::try_origin)
+			.or_else(
+				pallet_ddc_payouts::EnsureRootOrClusterManagerForForcePayout::<Runtime>::try_origin,
+			)
 	}
 
 	#[cfg(feature = "runtime-benchmarks")]
@@ -1646,7 +1659,8 @@ impl pallet_ddc_verification::SessionInspectorKeys<AccountId> for DdcVerificatio
 		let mut validators: BTreeSet<AccountId> =
 			polkadot_sdk::pallet_session::Validators::<Runtime>::get().into_iter().collect();
 		let mut keys = BTreeSet::new();
-		for (validator, session_keys) in polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::get() {
+		for (validator, session_keys) in polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::get()
+		{
 			keys.insert(to_account(&session_keys.ddc_verification));
 			validators.insert(validator);
 		}
@@ -1665,7 +1679,9 @@ impl pallet_ddc_verification::SessionInspectorKeys<AccountId> for DdcVerificatio
 			.expect("all-zero session keys decode");
 		session_keys.ddc_verification =
 			polkadot_sdk::sp_core::sr25519::Public::from_raw(key.clone().into()).into();
-		polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::mutate(|queued| queued.push((key, session_keys)));
+		polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::mutate(|queued| {
+			queued.push((key, session_keys))
+		});
 	}
 }
 
@@ -2759,7 +2775,9 @@ mod tests {
 			assert_eq!(pallet_ddc_verification::Pallet::<Runtime>::min_whitelisted_inspectors(), 4);
 			let keys = |count: u8| {
 				BoundedBTreeSet::try_from(
-					(1..=count).map(|i| AccountId::from([i; 32])).collect::<polkadot_sdk::sp_std::collections::btree_set::BTreeSet<_>>(),
+					(1..=count)
+						.map(|i| AccountId::from([i; 32]))
+						.collect::<polkadot_sdk::sp_std::collections::btree_set::BTreeSet<_>>(),
 				)
 				.unwrap()
 			};
@@ -2787,7 +2805,6 @@ mod tests {
 		use polkadot_sdk::frame_support::traits::EnsureOrigin;
 		polkadot_sdk::sp_io::TestExternalities::default().execute_with(|| {
 			let authority = AccountId::from([1u8; 32]);
-			let other = AccountId::from([2u8; 32]);
 			assert_eq!(
 				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::root()).ok(),
 				Some(pallet_ddc_payouts::ForcePayoutOriginResult::Root)
@@ -2795,13 +2812,19 @@ mod tests {
 
 			pallet_ddc_verification::DacAuthority::<Runtime>::put(authority.clone());
 			assert_eq!(
-				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(authority.clone())).ok(),
+				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(
+					authority.clone()
+				))
+				.ok(),
 				Some(pallet_ddc_payouts::ForcePayoutOriginResult::Root)
 			);
 
 			pallet_ddc_verification::DacAuthority::<Runtime>::kill();
 			assert_ne!(
-				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(authority)).ok(),
+				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(
+					authority
+				))
+				.ok(),
 				Some(pallet_ddc_payouts::ForcePayoutOriginResult::Root)
 			);
 		});
@@ -2813,7 +2836,10 @@ mod tests {
 		polkadot_sdk::sp_io::TestExternalities::default().execute_with(|| {
 			let manager = AccountId::from([2u8; 32]);
 			assert_eq!(
-				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(manager.clone())).ok(),
+				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(
+					manager.clone()
+				))
+				.ok(),
 				Some(pallet_ddc_payouts::ForcePayoutOriginResult::ClusterManager(manager))
 			);
 		});

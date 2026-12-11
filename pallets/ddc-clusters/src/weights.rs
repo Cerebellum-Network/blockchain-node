@@ -31,6 +31,10 @@ pub trait WeightInfo {
 	fn join_cluster() -> Weight;
 	fn remove_node() -> Weight;
 	fn set_cluster_params() -> Weight;
+	fn set_cluster_manager() -> Weight;
+	fn nominate_cluster_reserve() -> Weight;
+	fn claim_cluster_reserve() -> Weight;
+	fn revoke_cluster_reserve_nomination() -> Weight;
 }
 
 /// Weights for pallet_ddc_clusters using the Substrate node and recommended hardware.
@@ -125,6 +129,46 @@ impl<T: polkadot_sdk::frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
+	// Storage: `DdcClusters::Clusters` (r:1 w:1)
+	// Storage: `DdcClustersGov::ClusterProposal` (r:1 w:0)
+	// Storage: `DdcClustersGov::ClusterReferendum` (r:1 w:0)
+	// Storage: `Referenda::ReferendumInfoFor` (r:1 w:0)
+	// Storage: `DdcStaking::ClusterLedger` (r:2 w:2)
+	// Storage: `DdcStaking::ClusterBonded` (r:1 w:1)
+	// Storage: `System::Account` (r:1 w:0)
+	// Storage: `Balances::Locks` (r:1 w:0)
+	fn set_cluster_manager() -> Weight {
+		Weight::from_parts(60_000_000_u64, 0)
+			.saturating_add(T::DbWeight::get().reads(9_u64))
+			.saturating_add(T::DbWeight::get().writes(4_u64))
+	}
+	// Storage: `DdcClusters::Clusters` (r:1 w:0)
+	// Storage: `DdcStaking::ClusterBonded` (r:1 w:0)
+	// Storage: `DdcClusters::ClusterReserveNominations` (r:0 w:1)
+	fn nominate_cluster_reserve() -> Weight {
+		Weight::from_parts(25_000_000_u64, 0)
+			.saturating_add(T::DbWeight::get().reads(2_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
+	// Storage: `DdcClusters::Clusters` (r:1 w:1)
+	// Storage: `DdcClusters::ClusterReserveNominations` (r:1 w:1)
+	// Storage: `DdcStaking::ClusterBonded` (r:2 w:2)
+	// Storage: `DdcStaking::ClusterLedger` (r:1 w:1)
+	// Storage: `Balances::Locks` (r:2 w:2)
+	// Storage: `Balances::Freezes` (r:2 w:0)
+	// Storage: `System::Account` (r:2 w:2)
+	fn claim_cluster_reserve() -> Weight {
+		Weight::from_parts(120_000_000_u64, 0)
+			.saturating_add(T::DbWeight::get().reads(11_u64))
+			.saturating_add(T::DbWeight::get().writes(9_u64))
+	}
+	// Storage: `DdcClusters::Clusters` (r:1 w:0)
+	// Storage: `DdcClusters::ClusterReserveNominations` (r:1 w:1)
+	fn revoke_cluster_reserve_nomination() -> Weight {
+		Weight::from_parts(25_000_000_u64, 0)
+			.saturating_add(T::DbWeight::get().reads(2_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
 }
 
 // For backwards compatibility and tests
@@ -216,6 +260,46 @@ impl WeightInfo for () {
 	fn set_cluster_params() -> Weight {
 		Weight::from_parts(28_660_000_u64, 0)
 			.saturating_add(RocksDbWeight::get().reads(1_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	// Storage: `DdcClusters::Clusters` (r:1 w:1)
+	// Storage: `DdcClustersGov::ClusterProposal` (r:1 w:0)
+	// Storage: `DdcClustersGov::ClusterReferendum` (r:1 w:0)
+	// Storage: `Referenda::ReferendumInfoFor` (r:1 w:0)
+	// Storage: `DdcStaking::ClusterLedger` (r:2 w:2)
+	// Storage: `DdcStaking::ClusterBonded` (r:1 w:1)
+	// Storage: `System::Account` (r:1 w:0)
+	// Storage: `Balances::Locks` (r:1 w:0)
+	fn set_cluster_manager() -> Weight {
+		Weight::from_parts(60_000_000_u64, 0)
+			.saturating_add(RocksDbWeight::get().reads(9_u64))
+			.saturating_add(RocksDbWeight::get().writes(4_u64))
+	}
+	// Storage: `DdcClusters::Clusters` (r:1 w:0)
+	// Storage: `DdcStaking::ClusterBonded` (r:1 w:0)
+	// Storage: `DdcClusters::ClusterReserveNominations` (r:0 w:1)
+	fn nominate_cluster_reserve() -> Weight {
+		Weight::from_parts(25_000_000_u64, 0)
+			.saturating_add(RocksDbWeight::get().reads(2_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
+	}
+	// Storage: `DdcClusters::Clusters` (r:1 w:1)
+	// Storage: `DdcClusters::ClusterReserveNominations` (r:1 w:1)
+	// Storage: `DdcStaking::ClusterBonded` (r:2 w:2)
+	// Storage: `DdcStaking::ClusterLedger` (r:1 w:1)
+	// Storage: `Balances::Locks` (r:2 w:2)
+	// Storage: `Balances::Freezes` (r:2 w:0)
+	// Storage: `System::Account` (r:2 w:2)
+	fn claim_cluster_reserve() -> Weight {
+		Weight::from_parts(120_000_000_u64, 0)
+			.saturating_add(RocksDbWeight::get().reads(11_u64))
+			.saturating_add(RocksDbWeight::get().writes(9_u64))
+	}
+	// Storage: `DdcClusters::Clusters` (r:1 w:0)
+	// Storage: `DdcClusters::ClusterReserveNominations` (r:1 w:1)
+	fn revoke_cluster_reserve_nomination() -> Weight {
+		Weight::from_parts(25_000_000_u64, 0)
+			.saturating_add(RocksDbWeight::get().reads(2_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 }
