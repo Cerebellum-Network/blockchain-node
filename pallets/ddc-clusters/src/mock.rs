@@ -5,7 +5,10 @@
 use polkadot_sdk::*;
 
 use ddc_primitives::{
-	traits::staking::{StakerCreator, StakingVisitor, StakingVisitorError},
+	traits::{
+		cluster_gov::ClusterGovQuery,
+		staking::{ClusterBondController, StakerCreator, StakingVisitor, StakingVisitorError},
+	},
 	ClusterId, NodePubKey,
 };
 use pallet_contracts as contracts;
@@ -208,6 +211,65 @@ impl crate::pallet::Config for Test {
 	type MinErasureCodingRequiredLimit = ConstU32<4>;
 	type MinErasureCodingTotalLimit = ConstU32<6>;
 	type MinReplicationTotalLimit = ConstU32<3>;
+	type BondController = TestBondController;
+	type GovQuery = TestGovQuery;
+	type MinManagerFreeBalance = MinManagerFreeBalance;
+	type ReserveNominationTtl = ConstU64<10>;
+}
+
+parameter_types! {
+	pub const MinManagerFreeBalance: Balance = 50;
+}
+
+std::thread_local! {
+	static GOVERNANCE_ONGOING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+	static BOND_CONTROLLERS: core::cell::RefCell<Vec<AccountId>> = const { core::cell::RefCell::new(Vec::new()) };
+	static BOND_STASHES: core::cell::RefCell<Vec<AccountId>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn set_governance_ongoing(ongoing: bool) {
+	GOVERNANCE_ONGOING.with(|cell| cell.set(ongoing));
+}
+
+pub fn set_bond(controller: AccountId, stash: AccountId) {
+	BOND_CONTROLLERS.with(|c| c.borrow_mut().push(controller));
+	BOND_STASHES.with(|c| c.borrow_mut().push(stash));
+}
+
+pub struct TestGovQuery;
+impl ClusterGovQuery for TestGovQuery {
+	fn is_governance_ongoing(_cluster_id: &ClusterId) -> bool {
+		GOVERNANCE_ONGOING.with(|cell| cell.get())
+	}
+}
+
+pub struct TestBondController;
+impl ClusterBondController<Test, Balance> for TestBondController {
+	fn rekey_cluster_controller(old: &AccountId, new: &AccountId) -> DispatchResult {
+		BOND_CONTROLLERS.with(|c| {
+			for controller in c.borrow_mut().iter_mut().filter(|controller| *controller == old) {
+				*controller = new.clone();
+			}
+		});
+		Ok(())
+	}
+	fn move_cluster_bond(
+		old: &AccountId,
+		new: &AccountId,
+	) -> Result<Balance, polkadot_sdk::sp_runtime::DispatchError> {
+		BOND_STASHES.with(|c| {
+			for stash in c.borrow_mut().iter_mut().filter(|stash| *stash == old) {
+				*stash = new.clone();
+			}
+		});
+		Ok(0)
+	}
+	fn controls_cluster_bond(account: &AccountId) -> bool {
+		BOND_CONTROLLERS.with(|c| c.borrow().contains(account))
+	}
+	fn backs_cluster_bond(account: &AccountId) -> bool {
+		BOND_STASHES.with(|c| c.borrow().contains(account))
+	}
 }
 
 pub(crate) type DdcStakingCall = crate::Call<Test>;

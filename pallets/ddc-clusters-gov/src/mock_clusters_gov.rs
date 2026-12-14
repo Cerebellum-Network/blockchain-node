@@ -270,9 +270,14 @@ impl pallet_ddc_clusters::Config for Test {
 	type MinErasureCodingRequiredLimit = ConstU32<0>;
 	type MinErasureCodingTotalLimit = ConstU32<0>;
 	type MinReplicationTotalLimit = ConstU32<0>;
+	type BondController = pallet_ddc_staking::Pallet<Test>;
+	type GovQuery = DdcClustersGov;
+	type MinManagerFreeBalance = MinManagerFreeBalance;
+	type ReserveNominationTtl = ConstU64<10>;
 }
 
 parameter_types! {
+	pub const MinManagerFreeBalance: Balance = DOLLARS;
 	pub const ClusterBondingAmount: Balance = DOLLARS;
 	pub const ClusterUnboningDelay: BlockNumber = MINUTES;
 }

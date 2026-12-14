@@ -1,0 +1,24 @@
+[package]
+name = "contract-deploy"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Encodes the customer-deposit contract deploy and the one-field ClusterGovParams update, and reads them back"
+
+# Standalone: not a member of the node workspace, with its own Cargo.lock.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+blake2 = "0.10"
+clap = { version = "4", features = ["derive"] }
+hex = "0.4"
+parity-scale-codec = "3"
+scale-info = "=2.11.6"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+subxt = "=0.43.1"
+tokio = { version = "1", features = ["macros", "rt-multi-thread"] }
+
+[dev-dependencies]
+subxt-signer = "0.43"
