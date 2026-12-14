@@ -3,8 +3,7 @@
   "id": "cere_devnet",
   "chainType": "Development",
   "bootNodes": [
-    "/ip4/157.90.248.60/tcp/30333/p2p/12D3KooWMaMKVzsFYsr4QVhNHmNBqr45vkDvwT69ocdMu3kLtJqS",
-    "/ip4/65.21.184.158/tcp/30333/p2p/12D3KooWPmcmaNdAniEE9C4hEvcabLybY2VyVPkGhuh6LXUbJiyS"
+    "/ip4/157.90.248.60/tcp/30333/p2p/12D3KooWMaMKVzsFYsr4QVhNHmNBqr45vkDvwT69ocdMu3kLtJqS"
   ],
   "telemetryEndpoints": [
     [

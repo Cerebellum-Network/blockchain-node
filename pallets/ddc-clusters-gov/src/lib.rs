@@ -20,7 +20,7 @@ use ddc_primitives::traits::staking::StakerCreator;
 use ddc_primitives::{
 	traits::{
 		cluster::{ClusterCreator, ClusterManager, ClusterProtocol, ClusterQuery},
-		cluster_gov::{DefaultVote, MemberCount, SeatsConsensus},
+		cluster_gov::{ClusterGovQuery, DefaultVote, MemberCount, SeatsConsensus},
 		node::NodeManager,
 		pallet::GetDdcOrigin,
 	},
@@ -179,6 +179,11 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type SubmissionDeposits<T: Config> =
 		StorageMap<_, Identity, ReferendumIndex, SubmissionDeposit<T::AccountId>, OptionQuery>;
+
+	/// The last referendum a cluster's governance submitted.
+	#[pallet::storage]
+	pub type ClusterReferendum<T: Config> =
+		StorageMap<_, Identity, ClusterId, ReferendumIndex, OptionQuery>;
 
 	#[pallet::event]
 	#[pallet::generate_deposit(pub(crate) fn deposit_event)]
@@ -712,6 +717,7 @@ pub mod pallet {
 
 			let referenda_index = polkadot_sdk::pallet_referenda::ReferendumCount::<T>::get() - 1;
 			Self::do_retain_submission_deposit(referenda_index, depositor, submission_deposit);
+			ClusterReferendum::<T>::insert(cluster_id, referenda_index);
 			let proposal_weight = post_info.actual_weight.unwrap_or(dispatch_weight);
 
 			Self::do_remove_proposal(cluster_id);
@@ -809,6 +815,18 @@ pub mod pallet {
 				amount,
 			});
 			Ok(())
+		}
+	}
+
+	impl<T: Config> ClusterGovQuery for Pallet<T> {
+		fn is_governance_ongoing(cluster_id: &ClusterId) -> bool {
+			ClusterProposal::<T>::contains_key(cluster_id)
+				|| ClusterReferendum::<T>::get(cluster_id).is_some_and(|index| {
+					matches!(
+						polkadot_sdk::pallet_referenda::ReferendumInfoFor::<T>::get(index),
+						Some(polkadot_sdk::pallet_referenda::ReferendumInfo::Ongoing(_))
+					)
+				})
 		}
 	}
 }
