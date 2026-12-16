@@ -40,6 +40,8 @@ readonly OLD_BACKUP_SUFFIX=".bak-upgrade-helper"
 readonly START_WAIT_SECS="${START_WAIT_SECS:-1800}"
 readonly POLL_SECS=10
 readonly STATUS_LOG_TEXT="peers), best: #"
+# Docker Engine API version from which docker-compose 1.x cannot recreate a container (Engine 26.0)
+readonly V1_BROKEN_FROM_API="1.45"
 readonly DDC_KEY_TYPE="cer!"
 readonly DDC_KEY_TYPE_HEX="63657221"
 # flags only clients up to 4.x accept: such a node is not one the helper upgrades
@@ -161,34 +163,73 @@ renamed_containers() {
 	service_containers | grep -E '^[0-9a-f]{12}_' || true
 }
 
+compose_v1_affected() {
+	# docker-compose 1.x crashes when it recreates a container on Docker Engine 26.0 or later (API 1.45 dropped
+	# ContainerConfig, KeyError 'ContainerConfig'), after it has already stopped the old container and renamed
+	# it to <id>_<name>. Older engines, and the Docker Compose plugin, recreate normally.
+	docker compose version >/dev/null 2>&1 && return 1
+	local api
+	api=$(docker version --format '{{.Server.APIVersion}}' 2>/dev/null) || return 0
+	[ "$(printf '%s\n%s\n' "$V1_BROKEN_FROM_API" "$api" | sort -V | head -1)" = "$V1_BROKEN_FROM_API" ]
+}
+
+compose_v1_probe() {
+	# what 'up' needs before any container is touched: the rendered files and the project network. It creates
+	# nothing for a service that has a container (also a stopped or renamed one) and starts nothing.
+	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up --no-start --no-recreate --no-deps "$SERVICE"
+}
+
 compose_v1_guard() {
-	# docker-compose 1.x crashes when it recreates a container on Docker Engine 26.0 or later (KeyError
-	# 'ContainerConfig'), after it has already stopped the old container and renamed it to <id>_<name>.
-	# With 1.x only, or with such a leftover, recreate_node removes the service's containers itself and
-	# compose creates a fresh one. That keeps the node's data and keys only if the data folder is a host
-	# folder and no Docker volume is mounted, so that is checked before anything is changed.
-	if docker compose version >/dev/null 2>&1 && [ -z "$(renamed_containers)" ]; then return 0; fi
+	# When docker-compose 1.x cannot recreate the node, or a failed recreate left <id>_<name>, recreate_node
+	# removes the service's containers itself and compose creates a fresh one. That keeps the node's data and
+	# keys only if the data folder is a host folder and no Docker volume is mounted, and it must not leave the
+	# node without a container, so both are checked before anything is changed.
+	compose_v1_affected || [ -n "$(renamed_containers)" ] || return 0
 	local c
 	for c in $(service_containers); do
 		[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "'"$DATA_DIR_IN_CONTAINER"'"}}{{.Type}}{{end}}{{end}}' "$c")" = "bind" ] ||
-			die "container $c does not mount a host folder at $DATA_DIR_IN_CONTAINER, so the helper cannot replace it safely. Install the Docker Compose plugin ('docker compose') and follow the full guide. Nothing was changed"
+			die "container $c does not mount a host folder at $DATA_DIR_IN_CONTAINER, so the helper cannot replace it safely. Install the Docker Compose plugin ('docker compose') and run again. Nothing was changed"
 		case " $(docker inspect --format '{{range .Mounts}}{{.Type}} {{end}}' "$c") " in *" volume "*|*" tmpfs "*)
-			die "container $c has a Docker volume, which the helper cannot carry over when it replaces the container. Install the Docker Compose plugin ('docker compose') and follow the full guide. Nothing was changed" ;;
+			die "container $c has a Docker volume, which the helper cannot carry over when it replaces the container. Install the Docker Compose plugin ('docker compose') and run again. Nothing was changed" ;;
 		esac
 	done
+	if compose_v1_affected; then
+		compose_v1_probe ||
+			die "docker-compose 1.x could not prepare the node's project (above), so it could not start the node again. Install the Docker Compose plugin ('docker compose') and run again. Nothing was changed"
+	fi
+}
+
+node_stopped_help() {
+	# the exact command that starts the node again once its container is gone
+	local cmd f
+	cmd="cd $(printf '%q' "$DIR") && sudo docker-compose -p $(printf '%q' "$PROJECT")"
+	for f in "${COMPOSE_FILES[@]}"; do cmd="$cmd -f $(printf '%q' "$f")"; done
+	cmd="$cmd --env-file $(printf '%q' "$ENV_FILE") up -d --no-deps $(printf '%q' "$SERVICE")"
+	printf '%s\n' "your node is stopped: its container was removed and no new one could be started (the error is above)." \
+		"Its data and keys are untouched in $DATA_HOST. To start it, fix that error, then run:" \
+		"  $cmd" \
+		"(with the Docker Compose plugin, the same command with 'docker compose')"
 }
 
 recreate_node() {
-	local c
-	if ! docker compose version >/dev/null 2>&1; then
-		say "docker-compose 1.x: removing the node's container before creating the new one (data and keys stay in $DATA_HOST)"
+	# 0: the node runs in a new container; 2: failed before anything was removed; 3: failed after the node's
+	# container was removed; 1: compose failed otherwise
+	local c removed=""
+	if compose_v1_affected; then
+		compose_v1_probe || return 2
+		say "docker-compose 1.x on this Docker Engine: removing the node's container before creating the new one (data and keys stay in $DATA_HOST)"
 		compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" rm -s -f "$SERVICE" || return 1
+		removed=1
 	fi
 	for c in $(renamed_containers); do
 		say "removing $c, left behind by a failed docker-compose 1.x recreate (data and keys stay in $DATA_HOST)"
 		docker rm -f "$c" >/dev/null || return 1
+		removed=1
 	done
-	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE" || return 1
+	if ! compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE"; then
+		[ -n "$removed" ] && return 3
+		return 1
+	fi
 	CONTAINER=$(docker ps --filter "label=$LABEL_PROJECT=$PROJECT" --filter "label=$LABEL_SERVICE=$SERVICE" --format '{{.Names}}' | head -1)
 	[ -n "$CONTAINER" ]
 }
@@ -553,7 +594,20 @@ upgrade() {
 	fi
 
 	step "Recreating the node"
-	recreate_node || die "recreating the node failed. Run '$0 rollback --dir $DIR' to go back"
+	local recreate_rc=0
+	recreate_node || recreate_rc=$?
+	case "$recreate_rc" in
+		0) ;;
+		2) cat "$WORK/env.before-this-run" > "$ENV_FILE"
+			die "docker-compose 1.x could not prepare the node's project (above). $ENV_FILE is restored and the node was not touched. Install the Docker Compose plugin ('docker compose') and run again" ;;
+		3) cat "$WORK/env.before-this-run" > "$ENV_FILE"
+			say "starting the node again with the settings from before this run"
+			if compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE"; then
+				die "the release could not be started (the error is above). Your node runs its previous version again and $ENV_FILE is restored. Contact us"
+			fi
+			die "$(node_stopped_help)" ;;
+		*) die "recreating the node failed. Run '$0 rollback --dir $DIR' to go back" ;;
+	esac
 	wait_for_node
 
 	step "Checking the node after the upgrade"
@@ -610,7 +664,15 @@ rollback() {
 		cat "$WORK/env.before-rollback" > "$ENV_FILE"
 		die "the check found a problem (FAIL above): going back now would not keep this node's data, keys or settings. Nothing was changed"
 	fi
-	recreate_node || die "recreating the node failed: run 'docker ps -a' and see the guide's troubleshooting section"
+	local recreate_rc=0
+	recreate_node || recreate_rc=$?
+	case "$recreate_rc" in
+		0) ;;
+		2) cat "$WORK/env.before-rollback" > "$ENV_FILE"
+			die "docker-compose 1.x could not prepare the node's project (above). Nothing was changed. Install the Docker Compose plugin ('docker compose') and run again" ;;
+		3) die "$(node_stopped_help)" ;;
+		*) die "recreating the node failed (the error is above). Run 'docker ps -a' to see the node's container, and contact us" ;;
+	esac
 	wait_for_node
 	step "Back on VERSION=$(env_value VERSION "$ENV_FILE")"
 }
