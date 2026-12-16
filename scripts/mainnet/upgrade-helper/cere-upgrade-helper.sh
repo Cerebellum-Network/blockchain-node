@@ -150,6 +150,49 @@ compose_clean() {
 	env "${unset_args[@]}" bash -c "$(declare -f compose die); compose \"\$@\"" compose "$@"
 }
 
+service_containers() {
+	# every container of the service, also one an earlier docker-compose 1.x renamed to <id>_<name>
+	docker ps -a --filter "label=$LABEL_PROJECT=$PROJECT" --filter "label=$LABEL_SERVICE=$SERVICE" --format "{{.Names}}"
+}
+
+renamed_containers() {
+	# what a docker-compose 1.x recreate leaves when it fails: the old container, stopped and renamed to
+	# <id>_<name>. Docker Compose (either version) then fails on a name conflict until it is removed.
+	service_containers | grep -E '^[0-9a-f]{12}_' || true
+}
+
+compose_v1_guard() {
+	# docker-compose 1.x crashes when it recreates a container on Docker Engine 26.0 or later (KeyError
+	# 'ContainerConfig'), after it has already stopped the old container and renamed it to <id>_<name>.
+	# With 1.x only, or with such a leftover, recreate_node removes the service's containers itself and
+	# compose creates a fresh one. That keeps the node's data and keys only if the data folder is a host
+	# folder and no Docker volume is mounted, so that is checked before anything is changed.
+	if docker compose version >/dev/null 2>&1 && [ -z "$(renamed_containers)" ]; then return 0; fi
+	local c
+	for c in $(service_containers); do
+		[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "'"$DATA_DIR_IN_CONTAINER"'"}}{{.Type}}{{end}}{{end}}' "$c")" = "bind" ] ||
+			die "container $c does not mount a host folder at $DATA_DIR_IN_CONTAINER, so the helper cannot replace it safely. Install the Docker Compose plugin ('docker compose') and follow the full guide. Nothing was changed"
+		case " $(docker inspect --format '{{range .Mounts}}{{.Type}} {{end}}' "$c") " in *" volume "*|*" tmpfs "*)
+			die "container $c has a Docker volume, which the helper cannot carry over when it replaces the container. Install the Docker Compose plugin ('docker compose') and follow the full guide. Nothing was changed" ;;
+		esac
+	done
+}
+
+recreate_node() {
+	local c
+	if ! docker compose version >/dev/null 2>&1; then
+		say "docker-compose 1.x: removing the node's container before creating the new one (data and keys stay in $DATA_HOST)"
+		compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" rm -s -f "$SERVICE" || return 1
+	fi
+	for c in $(renamed_containers); do
+		say "removing $c, left behind by a failed docker-compose 1.x recreate (data and keys stay in $DATA_HOST)"
+		docker rm -f "$c" >/dev/null || return 1
+	done
+	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE" || return 1
+	CONTAINER=$(docker ps --filter "label=$LABEL_PROJECT=$PROJECT" --filter "label=$LABEL_SERVICE=$SERVICE" --format '{{.Names}}' | head -1)
+	[ -n "$CONTAINER" ]
+}
+
 # ---------- detect ----------
 
 detect() {
@@ -478,6 +521,7 @@ upgrade() {
 	elif [ -f "$ENV_FILE$OLD_BACKUP_SUFFIX" ]; then say "  backup: keeping the one from your first upgrade run, renamed to $ENV_FILE$BACKUP_SUFFIX"
 	else say "  backup: $ENV_FILE$BACKUP_SUFFIX"; fi
 	confirm "Go ahead?"
+	compose_v1_guard
 
 	step "Pulling the release image (nothing is changed before it is on this host)"
 	docker pull "$IMAGE_REPO:$RELEASE_TAG" || die "could not pull $IMAGE_REPO:$RELEASE_TAG: nothing was changed"
@@ -509,8 +553,7 @@ upgrade() {
 	fi
 
 	step "Recreating the node"
-	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE" ||
-		die "recreating the node failed. Run '$0 rollback --dir $DIR' to go back"
+	recreate_node || die "recreating the node failed. Run '$0 rollback --dir $DIR' to go back"
 	wait_for_node
 
 	step "Checking the node after the upgrade"
@@ -548,6 +591,7 @@ rollback() {
 	[ -f "$ENV_FILE$BACKUP_SUFFIX" ] || die "no backup from an upgrade found next to $ENV_FILE"
 	say "restore $ENV_FILE from $ENV_FILE$BACKUP_SUFFIX and recreate $SERVICE"
 	confirm "Go back?"
+	compose_v1_guard
 	local check rc=0 recheck
 	check=$(check_script)
 	(umask 077 && cp "$ENV_FILE" "$WORK/env.before-rollback")
@@ -566,7 +610,7 @@ rollback() {
 		cat "$WORK/env.before-rollback" > "$ENV_FILE"
 		die "the check found a problem (FAIL above): going back now would not keep this node's data, keys or settings. Nothing was changed"
 	fi
-	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE"
+	recreate_node || die "recreating the node failed: run 'docker ps -a' and see the guide's troubleshooting section"
 	wait_for_node
 	step "Back on VERSION=$(env_value VERSION "$ENV_FILE")"
 }
