@@ -199,6 +199,26 @@ compose_v1_guard() {
 	fi
 }
 
+write_folder_lines() {
+	# the volume sources the compose file takes from variables, written into the env file from the folders the
+	# node mounted, so that compose (which gets them from the env file only) mounts the same folders
+	local v host
+	for v in "$DATA_VAR:$DATA_HOST" "$SPEC_VAR:$SPEC_HOST"; do
+		host="${v#*:}"; v="${v%%:*}"
+		[ -n "$v" ] && [ -n "$host" ] && [ -z "$(env_value "$v" "$ENV_FILE")" ] && set_env_line "$v" "$host" "$ENV_FILE"
+	done
+	return 0
+}
+
+folder_lines_ok() {
+	# the env file gives every variable volume source the folder the node mounted
+	local v host
+	for v in "$DATA_VAR:$DATA_HOST" "$SPEC_VAR:$SPEC_HOST"; do
+		host="${v#*:}"; v="${v%%:*}"
+		[ -z "$v" ] || [ "$(env_value "$v" "$ENV_FILE")" = "$host" ] || return 1
+	done
+}
+
 node_stopped_help() {
 	# the exact command that starts the node again once its container is gone
 	local cmd f
@@ -209,6 +229,29 @@ node_stopped_help() {
 		"Its data and keys are untouched in $DATA_HOST. To start it, fix that error, then run:" \
 		"  $cmd" \
 		"(with the Docker Compose plugin, the same command with 'docker compose')"
+	[ -n "$DATA_VAR" ] && printf '%s\n' "Before you run it, check that $ENV_FILE has the line $DATA_VAR=$DATA_HOST"
+	[ -n "$SPEC_VAR" ] && [ -n "$SPEC_HOST" ] && printf '%s\n' "and the line $SPEC_VAR=$SPEC_HOST"
+	return 0
+}
+
+start_previous_node() {
+	# after a failed recreate that removed the node's container: the env file from before this run plus the
+	# folder lines, checked, then up; 0 only when the node runs the previous image on the same data folder
+	local c
+	cat "$WORK/env.before-this-run" > "$ENV_FILE"
+	write_folder_lines
+	folder_lines_ok || { say "$ENV_FILE does not give the node's folders, so the helper does not start it"; return 1; }
+	say "starting the node again with the settings from before this run"
+	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE" || return 1
+	c=$(docker ps --filter "label=$LABEL_PROJECT=$PROJECT" --filter "label=$LABEL_SERVICE=$SERVICE" --format '{{.Names}}' | head -1)
+	[ -n "$c" ] || return 1
+	if [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "'"$DATA_DIR_IN_CONTAINER"'"}}{{.Source}}{{end}}{{end}}' "$c")" != "$DATA_HOST" ]; then
+		say "the started container does not mount $DATA_HOST at $DATA_DIR_IN_CONTAINER: stopping it"
+		docker stop "$c" >/dev/null || true
+		return 1
+	fi
+	[ "$(docker inspect --format '{{.State.Running}} {{.Config.Image}}' "$c")" = "true $IMAGE_REPO:$VERSION_NOW" ] || return 1
+	CONTAINER="$c"
 }
 
 recreate_node() {
@@ -600,10 +643,8 @@ upgrade() {
 		0) ;;
 		2) cat "$WORK/env.before-this-run" > "$ENV_FILE"
 			die "docker-compose 1.x could not prepare the node's project (above). $ENV_FILE is restored and the node was not touched. Install the Docker Compose plugin ('docker compose') and run again" ;;
-		3) cat "$WORK/env.before-this-run" > "$ENV_FILE"
-			say "starting the node again with the settings from before this run"
-			if compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE"; then
-				die "the release could not be started (the error is above). Your node runs its previous version again and $ENV_FILE is restored. Contact us"
+		3) if start_previous_node; then
+				die "the release could not be started (the error is above). Your node runs its previous version again ($IMAGE_REPO:$VERSION_NOW, container $CONTAINER) and $ENV_FILE is restored, with the lines for the node's folders. Contact us"
 			fi
 			die "$(node_stopped_help)" ;;
 		*) die "recreating the node failed. Run '$0 rollback --dir $DIR' to go back" ;;
