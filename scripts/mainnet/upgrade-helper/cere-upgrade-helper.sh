@@ -20,9 +20,9 @@ RELEASE_TAG="8.8.0"
 # the digest the release tag must resolve to: the helper stops if the pulled image is anything else
 RELEASE_DIGEST="sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485"
 EXPECT_VERSION="8.8.0-a99e253e199"
-CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh"
+CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98502f12ca0437dadbcc380d0941980c965a6417/scripts/mainnet/upgrade-check.sh"
 # S2: the only check script the helper runs is the one with this SHA-256 (upgrade-check.sh at the commit above)
-CHECK_SCRIPT_SHA256="a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c"
+CHECK_SCRIPT_SHA256="7cb2c37b9475224f6c66a475cb4c21bd03d6ed6c34403a9772478989eca6f52a"
 readonly EARLIER_GUIDE_ENV_FILE="configs/.env.mainnet"
 readonly DEFAULT_ENV_FILE=".env"
 readonly DATA_DIR_IN_CONTAINER="/data"
@@ -57,7 +57,8 @@ readonly PROGRESS_SECS=60
 RELEASE_SPEC_VERSION="81000"
 readonly NODE_RPC_PORT_IN_CONTAINER="9944/tcp"
 # K5a: every upgraded node reports to the public telemetry under a node name
-readonly TELEMETRY_ARG="--telemetry-url 'wss://telemetry.polkadot.io/submit/ 0'"
+readonly TELEMETRY_URL="wss://telemetry.polkadot.io/submit/"
+readonly TELEMETRY_ARG="--telemetry-url '$TELEMETRY_URL 0'"
 readonly NODE_NAME_LOG_PREFIX="Node name: "
 # K5c: storage prefix of Session::NextKeys (twox128("Session") ++ twox128("NextKeys"))
 readonly NEXT_KEYS_PREFIX="0xcec5070d609dd3497f72bde07fc96ba04c014e6bf8b8c2c011e7290b85696bb3"
@@ -507,7 +508,7 @@ Run '$0 rollback --dir $DIR' to go back" ;;
 upgrade() {
 	detect
 	show
-	local check pre_out min_block peer_id custom="" new_custom="" other_fails
+	local check pre_out min_block peer_id custom="" new_custom="" custom_changed="" other_fails
 	check=$(check_script)
 
 	# K5c: with --stash the helper reads the validator's current session keys from chain itself
@@ -553,7 +554,7 @@ upgrade() {
 		say "peer id before the upgrade: unknown (no answer from the node's RPC, no startup line in its logs); the check after the upgrade cannot compare it"
 	fi
 
-	local extra="" node_name="" telemetry_note="" custom_db
+	local extra="" node_name="" telemetry_plan="" base_custom custom_db
 	# what the settings file already passes: after an interrupted run it can hold this helper's own additions while the
 	# node still runs the old command, so only flags it does not have yet are added (a flag given twice stops the node)
 	custom=$(env_value CUSTOM_PARAMETERS "$ENV_FILE")
@@ -567,19 +568,28 @@ upgrade() {
 	elif [ "$(printf '%s' "$DATABASE_FLAG" | tr 'A-Z' 'a-z')" != "$DATABASE" ] && [ "$DATABASE_FLAG" != "auto" ]; then
 		die "the node's --database $DATABASE_FLAG does not match the $DATABASE database on disk: follow the full guide, section 'Before you start'"
 	fi
-	# K5a: telemetry, and a node name if the node has none (its current name, so it is not renamed)
-	if printf '%s' "$COMMAND" | tr ' ' '\n' | grep -qx -- "--no-telemetry"; then
-		telemetry_note="the node runs with --no-telemetry, so it does not report to telemetry; the helper leaves that as it is (remove --no-telemetry from the command to show the node there)"
-	elif ! printf '%s' "$COMMAND" | grep -qF -- "--telemetry-url"; then
-		if [ -n "$CUSTOM_IN_COMPOSE" ]; then printf '%s' "$custom" | grep -qF -- "--telemetry-url" || extra="$extra $TELEMETRY_ARG"
-		else telemetry_note="the compose file does not pass CUSTOM_PARAMETERS: add $TELEMETRY_ARG to the node's command yourself to show it on telemetry"; fi
+	# K5a: every upgraded node reports to telemetry.polkadot.io (another telemetry URL is kept beside it, --no-telemetry
+	# is removed), and keeps a node name if it has none (its current name, so it is not renamed)
+	if printf '%s' "$BLOCK" | sed 's/"/ /g' | tr ' ' '\n' | grep -qx -- "--no-telemetry"; then
+		die "the compose command of $SERVICE has --no-telemetry, and a node upgraded with this helper must report to telemetry: remove --no-telemetry from the command in $COMPOSE_FILE_PATH, then run the helper again. Nothing was changed"
+	fi
+	base_custom="$custom"
+	if [ -n "$CUSTOM_IN_COMPOSE" ]; then
+		base_custom=$(drop_no_telemetry "$custom")
+		[ "$base_custom" != "$custom" ] && telemetry_plan="--no-telemetry is removed, "
+	fi
+	if ! printf '%s\n%s' "$BLOCK" "$base_custom" | grep -qF -- "$TELEMETRY_URL"; then
+		[ -n "$CUSTOM_IN_COMPOSE" ] || die "the node does not send telemetry to $TELEMETRY_URL, and the compose file does not pass \${CUSTOM_PARAMETERS} for the helper to add it: add $TELEMETRY_ARG to the node's command in $COMPOSE_FILE_PATH (and remove --no-telemetry if it is there), then run the helper again. Nothing was changed"
+		extra="$extra $TELEMETRY_ARG"
+		telemetry_plan="$telemetry_plan$TELEMETRY_ARG is added, "
 	fi
 	if [ -z "$(flag_value --name "$COMMAND")" ] && [ -n "$CUSTOM_IN_COMPOSE" ] && [ -z "$(flag_value --name "$custom")" ]; then
 		node_name=$(docker logs "$CONTAINER" 2>&1 | sed -n "s/.*$NODE_NAME_LOG_PREFIX\([^ ]*\).*/\1/p" | head -1)
 		[ -n "$node_name" ] && extra="$extra --name $node_name"
 	fi
-	if [ -n "$extra" ]; then
-		new_custom=$(printf '%s%s' "$custom" "$extra" | sed 's/^ *//')
+	if [ -n "$extra" ] || [ "$base_custom" != "$custom" ]; then
+		new_custom=$(printf '%s%s' "$base_custom" "$extra" | sed 's/^ *//')
+		custom_changed=1
 	fi
 
 	# volume sources the compose file takes from variables: from the running container, never the shell
@@ -595,9 +605,9 @@ upgrade() {
 
 	step "Planned changes"
 	say "  $ENV_FILE: VERSION=$VERSION_NOW  ->  VERSION=$RELEASE_TAG (the image's digest is checked after the download)"
-	[ -n "$new_custom" ] && say "  $ENV_FILE: CUSTOM_PARAMETERS=$custom  ->  CUSTOM_PARAMETERS=$new_custom" | redact
+	[ -n "$custom_changed" ] && say "  $ENV_FILE: CUSTOM_PARAMETERS=$custom  ->  CUSTOM_PARAMETERS=$new_custom" | redact
+	[ -n "$telemetry_plan" ] && say "  telemetry (required): ${telemetry_plan%, }, so the node reports to telemetry.polkadot.io"
 	[ -n "$node_name" ] && say "  the node keeps its current name on telemetry: $node_name"
-	[ -n "$telemetry_note" ] && say "  NOTE: $telemetry_note"
 	local f
 	for f in "${fills[@]+"${fills[@]}"}"; do say "  $ENV_FILE: add $f (the folder the running node uses)"; done
 	say "  then: recreate $SERVICE with the release image (the node restarts once)"
@@ -624,7 +634,7 @@ upgrade() {
 
 	step "Changing the settings"
 	set_env_line VERSION "$RELEASE_TAG" "$ENV_FILE"
-	[ -n "$new_custom" ] && set_env_line CUSTOM_PARAMETERS "$new_custom" "$ENV_FILE"
+	[ -n "$custom_changed" ] && set_env_line CUSTOM_PARAMETERS "$new_custom" "$ENV_FILE"
 	for f in "${fills[@]+"${fills[@]}"}"; do set_env_line "${f%%=*}" "${f#*=}" "$ENV_FILE"; done
 
 	step "Checking what a recreate would do"
@@ -656,7 +666,10 @@ upgrade() {
 	while IFS= read -r a; do [ -n "$a" ] && post_args+=("$a"); done < <(node_rpc_args)
 	[ -n "$peer_id" ] && post_args+=(--peer-id "$peer_id")
 	[ -n "$SESSION_KEYS" ] && post_args+=(--session-keys "$SESSION_KEYS")
-	if bash "$check" "${post_args[@]}"; then
+	local post_rc=0
+	bash "$check" "${post_args[@]}" || post_rc=1
+	telemetry_post_check || post_rc=1
+	if [ "$post_rc" -eq 0 ]; then
 		watch_node
 		step "Done: the node runs the release"
 	else
@@ -669,6 +682,24 @@ upgrade() {
 		say "To go back to your previous version: $0 rollback --dir $DIR"
 		exit 1
 	fi
+}
+
+drop_no_telemetry() {
+	# the settings without the --no-telemetry flag
+	local out="$1" prev=""
+	while [ "$out" != "$prev" ]; do prev="$out"; out=$(printf '%s' "$out" | sed -E 's/(^| )--no-telemetry( |$)/\1/'); done
+	printf '%s' "$out" | sed 's/^ *//; s/ *$//'
+}
+
+telemetry_post_check() {
+	local cmd
+	cmd=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER" 2>/dev/null || true)
+	if printf '%s' "$cmd" | grep -qF -- "$TELEMETRY_URL" && ! printf '%s' "$cmd" | tr ' ' '\n' | grep -qx -- "--no-telemetry"; then
+		printf 'OK    telemetry: the node reports to %s\n' "$TELEMETRY_URL"
+		return 0
+	fi
+	printf 'FAIL  telemetry: the node does not report to %s (its command lacks the URL or has --no-telemetry)\n' "$TELEMETRY_URL"
+	return 1
 }
 
 adopt_old_backup() {
