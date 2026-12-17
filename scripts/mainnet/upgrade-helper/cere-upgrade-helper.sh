@@ -554,7 +554,7 @@ upgrade() {
 		say "peer id before the upgrade: unknown (no answer from the node's RPC, no startup line in its logs); the check after the upgrade cannot compare it"
 	fi
 
-	local extra="" node_name="" telemetry_plan="" base_custom custom_db
+	local extra="" node_name="" telemetry_plan="" base_custom block_nc custom_db
 	# what the settings file already passes: after an interrupted run it can hold this helper's own additions while the
 	# node still runs the old command, so only flags it does not have yet are added (a flag given twice stops the node)
 	custom=$(env_value CUSTOM_PARAMETERS "$ENV_FILE")
@@ -570,15 +570,17 @@ upgrade() {
 	fi
 	# K5a: every upgraded node reports to telemetry.polkadot.io (another telemetry URL is kept beside it, --no-telemetry
 	# is removed), and keeps a node name if it has none (its current name, so it is not renamed)
-	if printf '%s' "$BLOCK" | sed 's/"/ /g' | tr ' ' '\n' | grep -qx -- "--no-telemetry"; then
+	block_nc=$(printf '%s\n' "$BLOCK" | grep -v '^[[:space:]]*#' || true)
+	if has_no_telemetry "$block_nc"; then
 		die "the compose command of $SERVICE has --no-telemetry, and a node upgraded with this helper must report to telemetry: remove --no-telemetry from the command in $COMPOSE_FILE_PATH, then run the helper again. Nothing was changed"
 	fi
 	base_custom="$custom"
 	if [ -n "$CUSTOM_IN_COMPOSE" ]; then
 		base_custom=$(drop_no_telemetry "$custom")
 		[ "$base_custom" != "$custom" ] && telemetry_plan="--no-telemetry is removed, "
+		has_no_telemetry "$base_custom" && die "CUSTOM_PARAMETERS in $ENV_FILE has --no-telemetry inside quotes, where the helper does not remove it, and a node upgraded with this helper must report to telemetry: remove --no-telemetry from that line, then run the helper again. Nothing was changed"
 	fi
-	if ! printf '%s\n%s' "$BLOCK" "$base_custom" | grep -qF -- "$TELEMETRY_URL"; then
+	if ! printf '%s\n%s' "$block_nc" "$base_custom" | grep -qF -- "$TELEMETRY_URL"; then
 		[ -n "$CUSTOM_IN_COMPOSE" ] || die "the node does not send telemetry to $TELEMETRY_URL, and the compose file does not pass \${CUSTOM_PARAMETERS} for the helper to add it: add $TELEMETRY_ARG to the node's command in $COMPOSE_FILE_PATH (and remove --no-telemetry if it is there), then run the helper again. Nothing was changed"
 		extra="$extra $TELEMETRY_ARG"
 		telemetry_plan="$telemetry_plan$TELEMETRY_ARG is added, "
@@ -666,19 +668,27 @@ upgrade() {
 	while IFS= read -r a; do [ -n "$a" ] && post_args+=("$a"); done < <(node_rpc_args)
 	[ -n "$peer_id" ] && post_args+=(--peer-id "$peer_id")
 	[ -n "$SESSION_KEYS" ] && post_args+=(--session-keys "$SESSION_KEYS")
-	local post_rc=0
+	local post_rc=0 tele_rc=0
 	bash "$check" "${post_args[@]}" || post_rc=1
-	telemetry_post_check || post_rc=1
-	if [ "$post_rc" -eq 0 ]; then
+	telemetry_post_check || tele_rc=1
+	if [ "$post_rc" -eq 0 ] && [ "$tele_rc" -eq 0 ]; then
 		watch_node
 		step "Done: the node runs the release"
 	else
-		say ""
-		say "The check above reported a FAIL. If the node is still catching up, run the same check again in a few minutes:"
-		local rerun_path
-		rerun_path=$(rerun_check_path)
-		say "  bash $rerun_path ${post_args[*]}"
-		say "  (that copy is in your directory: first check that sha256sum $rerun_path prints $CHECK_SCRIPT_SHA256)"
+		if [ "$post_rc" -ne 0 ]; then
+			say ""
+			say "The check above reported a FAIL. If the node is still catching up, run the same check again in a few minutes:"
+			local rerun_path
+			rerun_path=$(rerun_check_path)
+			say "  bash $rerun_path ${post_args[*]}"
+			say "  (that copy is in your directory: first check that sha256sum $rerun_path prints $CHECK_SCRIPT_SHA256)"
+		fi
+		if [ "$tele_rc" -ne 0 ]; then
+			say ""
+			say "Telemetry is NOT on: the node now runs 8.8.0, but it does not report to telemetry, which is required."
+			say "  Remove --no-telemetry from wherever the node's command gets it ($COMPOSE_FILE_PATH, $ENV_FILE or a variable they use),"
+			say "  make sure the command passes $TELEMETRY_ARG, then run '$0 upgrade' again."
+		fi
 		say "To go back to your previous version: $0 rollback --dir $DIR"
 		exit 1
 	fi
@@ -691,14 +701,21 @@ drop_no_telemetry() {
 	printf '%s' "$out" | sed 's/^ *//; s/ *$//'
 }
 
+has_no_telemetry() {
+	# TEXT -> true if it holds a --no-telemetry word (quotes and any whitespace separate words)
+	printf '%s' "$1" | tr "\"'" '  ' | tr '[:space:]' '\n' | grep -qx -- "--no-telemetry"
+}
+
 telemetry_post_check() {
-	local cmd
+	local cmd found=""
 	cmd=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER" 2>/dev/null || true)
-	if printf '%s' "$cmd" | grep -qF -- "$TELEMETRY_URL" && ! printf '%s' "$cmd" | tr ' ' '\n' | grep -qx -- "--no-telemetry"; then
+	if printf '%s' "$cmd" | grep -qF -- "$TELEMETRY_URL" && ! has_no_telemetry "$cmd"; then
 		printf 'OK    telemetry: the node reports to %s\n' "$TELEMETRY_URL"
 		return 0
 	fi
-	printf 'FAIL  telemetry: the node does not report to %s (its command lacks the URL or has --no-telemetry)\n' "$TELEMETRY_URL"
+	has_no_telemetry "$cmd" && found="--no-telemetry"
+	printf '%s' "$cmd" | grep -qF -- "$TELEMETRY_URL" || found="${found:+$found and }no --telemetry-url for $TELEMETRY_URL"
+	printf 'FAIL  telemetry: the node does not report to %s: its command has %s\n' "$TELEMETRY_URL" "$found"
 	return 1
 }
 
