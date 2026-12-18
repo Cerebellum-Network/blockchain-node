@@ -20,9 +20,9 @@ RELEASE_TAG="8.8.0"
 # the digest the release tag must resolve to: the helper stops if the pulled image is anything else
 RELEASE_DIGEST="sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485"
 EXPECT_VERSION="8.8.0-a99e253e199"
-CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh"
+CHECK_SCRIPT_URL="https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98502f12ca0437dadbcc380d0941980c965a6417/scripts/mainnet/upgrade-check.sh"
 # S2: the only check script the helper runs is the one with this SHA-256 (upgrade-check.sh at the commit above)
-CHECK_SCRIPT_SHA256="a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c"
+CHECK_SCRIPT_SHA256="7cb2c37b9475224f6c66a475cb4c21bd03d6ed6c34403a9772478989eca6f52a"
 readonly EARLIER_GUIDE_ENV_FILE="configs/.env.mainnet"
 readonly DEFAULT_ENV_FILE=".env"
 readonly DATA_DIR_IN_CONTAINER="/data"
@@ -40,6 +40,8 @@ readonly OLD_BACKUP_SUFFIX=".bak-upgrade-helper"
 readonly START_WAIT_SECS="${START_WAIT_SECS:-1800}"
 readonly POLL_SECS=10
 readonly STATUS_LOG_TEXT="peers), best: #"
+# Docker Engine API version from which docker-compose 1.x cannot recreate a container (Engine 26.0)
+readonly V1_BROKEN_FROM_API="1.45"
 readonly DDC_KEY_TYPE="cer!"
 readonly DDC_KEY_TYPE_HEX="63657221"
 # flags only clients up to 4.x accept: such a node is not one the helper upgrades
@@ -55,7 +57,8 @@ readonly PROGRESS_SECS=60
 RELEASE_SPEC_VERSION="81000"
 readonly NODE_RPC_PORT_IN_CONTAINER="9944/tcp"
 # K5a: every upgraded node reports to the public telemetry under a node name
-readonly TELEMETRY_ARG="--telemetry-url 'wss://telemetry.polkadot.io/submit/ 0'"
+readonly TELEMETRY_URL="wss://telemetry.polkadot.io/submit/"
+readonly TELEMETRY_ARG="--telemetry-url '$TELEMETRY_URL 0'"
 readonly NODE_NAME_LOG_PREFIX="Node name: "
 # K5c: storage prefix of Session::NextKeys (twox128("Session") ++ twox128("NextKeys"))
 readonly NEXT_KEYS_PREFIX="0xcec5070d609dd3497f72bde07fc96ba04c014e6bf8b8c2c011e7290b85696bb3"
@@ -148,6 +151,131 @@ compose_clean() {
 	local unset_args=() v
 	for v in $SERVICE_VARS; do unset_args+=(-u "$v"); done
 	env "${unset_args[@]}" bash -c "$(declare -f compose die); compose \"\$@\"" compose "$@"
+}
+
+service_containers() {
+	# every container of the service, also one an earlier docker-compose 1.x renamed to <id>_<name>
+	docker ps -a --filter "label=$LABEL_PROJECT=$PROJECT" --filter "label=$LABEL_SERVICE=$SERVICE" --format "{{.Names}}"
+}
+
+renamed_containers() {
+	# what a docker-compose 1.x recreate leaves when it fails: the old container, stopped and renamed to
+	# <id>_<name>. Docker Compose (either version) then fails on a name conflict until it is removed.
+	service_containers | grep -E '^[0-9a-f]{12}_' || true
+}
+
+compose_v1_affected() {
+	# docker-compose 1.x crashes when it recreates a container on Docker Engine 26.0 or later (API 1.45 dropped
+	# ContainerConfig, KeyError 'ContainerConfig'), after it has already stopped the old container and renamed
+	# it to <id>_<name>. Older engines, and the Docker Compose plugin, recreate normally.
+	docker compose version >/dev/null 2>&1 && return 1
+	local api
+	api=$(docker version --format '{{.Server.APIVersion}}' 2>/dev/null) || return 0
+	[ "$(printf '%s\n%s\n' "$V1_BROKEN_FROM_API" "$api" | sort -V | head -1)" = "$V1_BROKEN_FROM_API" ]
+}
+
+compose_v1_probe() {
+	# what 'up' needs before any container is touched: the rendered files and the project network. It creates
+	# nothing for a service that has a container (also a stopped or renamed one) and starts nothing.
+	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up --no-start --no-recreate --no-deps "$SERVICE"
+}
+
+compose_v1_guard() {
+	# When docker-compose 1.x cannot recreate the node, or a failed recreate left <id>_<name>, recreate_node
+	# removes the service's containers itself and compose creates a fresh one. That keeps the node's data and
+	# keys only if the data folder is a host folder and no Docker volume is mounted, and it must not leave the
+	# node without a container, so both are checked before anything is changed.
+	compose_v1_affected || [ -n "$(renamed_containers)" ] || return 0
+	local c
+	for c in $(service_containers); do
+		[ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "'"$DATA_DIR_IN_CONTAINER"'"}}{{.Type}}{{end}}{{end}}' "$c")" = "bind" ] ||
+			die "container $c does not mount a host folder at $DATA_DIR_IN_CONTAINER, so the helper cannot replace it safely. Install the Docker Compose plugin ('docker compose') and run again. Nothing was changed"
+		case " $(docker inspect --format '{{range .Mounts}}{{.Type}} {{end}}' "$c") " in *" volume "*|*" tmpfs "*)
+			die "container $c has a Docker volume, which the helper cannot carry over when it replaces the container. Install the Docker Compose plugin ('docker compose') and run again. Nothing was changed" ;;
+		esac
+	done
+	if compose_v1_affected; then
+		compose_v1_probe ||
+			die "docker-compose 1.x could not prepare the node's project (above), so it could not start the node again. Install the Docker Compose plugin ('docker compose') and run again. Nothing was changed"
+	fi
+}
+
+write_folder_lines() {
+	# the volume sources the compose file takes from variables, written into the env file from the folders the
+	# node mounted, so that compose (which gets them from the env file only) mounts the same folders
+	local v host
+	for v in "$DATA_VAR:$DATA_HOST" "$SPEC_VAR:$SPEC_HOST"; do
+		host="${v#*:}"; v="${v%%:*}"
+		[ -n "$v" ] && [ -n "$host" ] && [ -z "$(env_value "$v" "$ENV_FILE")" ] && set_env_line "$v" "$host" "$ENV_FILE"
+	done
+	return 0
+}
+
+folder_lines_ok() {
+	# the env file gives every variable volume source the folder the node mounted
+	local v host
+	for v in "$DATA_VAR:$DATA_HOST" "$SPEC_VAR:$SPEC_HOST"; do
+		host="${v#*:}"; v="${v%%:*}"
+		[ -z "$v" ] || [ "$(env_value "$v" "$ENV_FILE")" = "$host" ] || return 1
+	done
+}
+
+node_stopped_help() {
+	# the exact command that starts the node again once its container is gone
+	local cmd f
+	cmd="cd $(printf '%q' "$DIR") && sudo docker-compose -p $(printf '%q' "$PROJECT")"
+	for f in "${COMPOSE_FILES[@]}"; do cmd="$cmd -f $(printf '%q' "$f")"; done
+	cmd="$cmd --env-file $(printf '%q' "$ENV_FILE") up -d --no-deps $(printf '%q' "$SERVICE")"
+	printf '%s\n' "your node is stopped: its container was removed and no new one could be started (the error is above)." \
+		"Its data and keys are untouched in $DATA_HOST. To start it, fix that error, then run:" \
+		"  $cmd" \
+		"(with the Docker Compose plugin, the same command with 'docker compose')"
+	[ -n "$DATA_VAR" ] && printf '%s\n' "Before you run it, check that $ENV_FILE has the line $DATA_VAR=$DATA_HOST"
+	[ -n "$SPEC_VAR" ] && [ -n "$SPEC_HOST" ] && printf '%s\n' "and the line $SPEC_VAR=$SPEC_HOST"
+	return 0
+}
+
+start_previous_node() {
+	# after a failed recreate that removed the node's container: the env file from before this run plus the
+	# folder lines, checked, then up; 0 only when the node runs the previous image on the same data folder
+	local c
+	cat "$WORK/env.before-this-run" > "$ENV_FILE"
+	write_folder_lines
+	folder_lines_ok || { say "$ENV_FILE does not give the node's folders, so the helper does not start it"; return 1; }
+	say "starting the node again with the settings from before this run"
+	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE" || return 1
+	c=$(docker ps --filter "label=$LABEL_PROJECT=$PROJECT" --filter "label=$LABEL_SERVICE=$SERVICE" --format '{{.Names}}' | head -1)
+	[ -n "$c" ] || return 1
+	if [ "$(docker inspect --format '{{range .Mounts}}{{if eq .Destination "'"$DATA_DIR_IN_CONTAINER"'"}}{{.Source}}{{end}}{{end}}' "$c")" != "$DATA_HOST" ]; then
+		say "the started container does not mount $DATA_HOST at $DATA_DIR_IN_CONTAINER: stopping it"
+		docker stop "$c" >/dev/null || true
+		return 1
+	fi
+	[ "$(docker inspect --format '{{.State.Running}} {{.Config.Image}}' "$c")" = "true $IMAGE_REPO:$VERSION_NOW" ] || return 1
+	CONTAINER="$c"
+}
+
+recreate_node() {
+	# 0: the node runs in a new container; 2: failed before anything was removed; 3: failed after the node's
+	# container was removed; 1: compose failed otherwise
+	local c removed=""
+	if compose_v1_affected; then
+		compose_v1_probe || return 2
+		say "docker-compose 1.x on this Docker Engine: removing the node's container before creating the new one (data and keys stay in $DATA_HOST)"
+		compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" rm -s -f "$SERVICE" || return 1
+		removed=1
+	fi
+	for c in $(renamed_containers); do
+		say "removing $c, left behind by a failed docker-compose 1.x recreate (data and keys stay in $DATA_HOST)"
+		docker rm -f "$c" >/dev/null || return 1
+		removed=1
+	done
+	if ! compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE"; then
+		[ -n "$removed" ] && return 3
+		return 1
+	fi
+	CONTAINER=$(docker ps --filter "label=$LABEL_PROJECT=$PROJECT" --filter "label=$LABEL_SERVICE=$SERVICE" --format '{{.Names}}' | head -1)
+	[ -n "$CONTAINER" ]
 }
 
 # ---------- detect ----------
@@ -380,7 +508,7 @@ Run '$0 rollback --dir $DIR' to go back" ;;
 upgrade() {
 	detect
 	show
-	local check pre_out min_block peer_id custom="" new_custom="" other_fails
+	local check pre_out min_block peer_id custom="" new_custom="" custom_changed="" other_fails
 	check=$(check_script)
 
 	# K5c: with --stash the helper reads the validator's current session keys from chain itself
@@ -426,7 +554,7 @@ upgrade() {
 		say "peer id before the upgrade: unknown (no answer from the node's RPC, no startup line in its logs); the check after the upgrade cannot compare it"
 	fi
 
-	local extra="" node_name="" telemetry_note="" custom_db
+	local extra="" node_name="" telemetry_plan="" base_custom block_nc custom_db
 	# what the settings file already passes: after an interrupted run it can hold this helper's own additions while the
 	# node still runs the old command, so only flags it does not have yet are added (a flag given twice stops the node)
 	custom=$(env_value CUSTOM_PARAMETERS "$ENV_FILE")
@@ -440,19 +568,30 @@ upgrade() {
 	elif [ "$(printf '%s' "$DATABASE_FLAG" | tr 'A-Z' 'a-z')" != "$DATABASE" ] && [ "$DATABASE_FLAG" != "auto" ]; then
 		die "the node's --database $DATABASE_FLAG does not match the $DATABASE database on disk: follow the full guide, section 'Before you start'"
 	fi
-	# K5a: telemetry, and a node name if the node has none (its current name, so it is not renamed)
-	if printf '%s' "$COMMAND" | tr ' ' '\n' | grep -qx -- "--no-telemetry"; then
-		telemetry_note="the node runs with --no-telemetry, so it does not report to telemetry; the helper leaves that as it is (remove --no-telemetry from the command to show the node there)"
-	elif ! printf '%s' "$COMMAND" | grep -qF -- "--telemetry-url"; then
-		if [ -n "$CUSTOM_IN_COMPOSE" ]; then printf '%s' "$custom" | grep -qF -- "--telemetry-url" || extra="$extra $TELEMETRY_ARG"
-		else telemetry_note="the compose file does not pass CUSTOM_PARAMETERS: add $TELEMETRY_ARG to the node's command yourself to show it on telemetry"; fi
+	# K5a: every upgraded node reports to telemetry.polkadot.io (another telemetry URL is kept beside it, --no-telemetry
+	# is removed), and keeps a node name if it has none (its current name, so it is not renamed)
+	block_nc=$(printf '%s\n' "$BLOCK" | grep -v '^[[:space:]]*#' || true)
+	if has_no_telemetry "$block_nc"; then
+		die "the compose command of $SERVICE has --no-telemetry, and a node upgraded with this helper must report to telemetry: remove --no-telemetry from the command in $COMPOSE_FILE_PATH, then run the helper again. Nothing was changed"
+	fi
+	base_custom="$custom"
+	if [ -n "$CUSTOM_IN_COMPOSE" ]; then
+		base_custom=$(drop_no_telemetry "$custom")
+		[ "$base_custom" != "$custom" ] && telemetry_plan="--no-telemetry is removed, "
+		has_no_telemetry "$base_custom" && die "CUSTOM_PARAMETERS in $ENV_FILE has --no-telemetry inside quotes, where the helper does not remove it, and a node upgraded with this helper must report to telemetry: remove --no-telemetry from that line, then run the helper again. Nothing was changed"
+	fi
+	if ! printf '%s\n%s' "$block_nc" "$base_custom" | grep -qF -- "$TELEMETRY_URL"; then
+		[ -n "$CUSTOM_IN_COMPOSE" ] || die "the node does not send telemetry to $TELEMETRY_URL, and the compose file does not pass \${CUSTOM_PARAMETERS} for the helper to add it: add $TELEMETRY_ARG to the node's command in $COMPOSE_FILE_PATH (and remove --no-telemetry if it is there), then run the helper again. Nothing was changed"
+		extra="$extra $TELEMETRY_ARG"
+		telemetry_plan="$telemetry_plan$TELEMETRY_ARG is added, "
 	fi
 	if [ -z "$(flag_value --name "$COMMAND")" ] && [ -n "$CUSTOM_IN_COMPOSE" ] && [ -z "$(flag_value --name "$custom")" ]; then
 		node_name=$(docker logs "$CONTAINER" 2>&1 | sed -n "s/.*$NODE_NAME_LOG_PREFIX\([^ ]*\).*/\1/p" | head -1)
 		[ -n "$node_name" ] && extra="$extra --name $node_name"
 	fi
-	if [ -n "$extra" ]; then
-		new_custom=$(printf '%s%s' "$custom" "$extra" | sed 's/^ *//')
+	if [ -n "$extra" ] || [ "$base_custom" != "$custom" ]; then
+		new_custom=$(printf '%s%s' "$base_custom" "$extra" | sed 's/^ *//')
+		custom_changed=1
 	fi
 
 	# volume sources the compose file takes from variables: from the running container, never the shell
@@ -468,9 +607,9 @@ upgrade() {
 
 	step "Planned changes"
 	say "  $ENV_FILE: VERSION=$VERSION_NOW  ->  VERSION=$RELEASE_TAG (the image's digest is checked after the download)"
-	[ -n "$new_custom" ] && say "  $ENV_FILE: CUSTOM_PARAMETERS=$custom  ->  CUSTOM_PARAMETERS=$new_custom" | redact
+	[ -n "$custom_changed" ] && say "  $ENV_FILE: CUSTOM_PARAMETERS=$custom  ->  CUSTOM_PARAMETERS=$new_custom" | redact
+	[ -n "$telemetry_plan" ] && say "  telemetry (required): ${telemetry_plan%, }, so the node reports to telemetry.polkadot.io"
 	[ -n "$node_name" ] && say "  the node keeps its current name on telemetry: $node_name"
-	[ -n "$telemetry_note" ] && say "  NOTE: $telemetry_note"
 	local f
 	for f in "${fills[@]+"${fills[@]}"}"; do say "  $ENV_FILE: add $f (the folder the running node uses)"; done
 	say "  then: recreate $SERVICE with the release image (the node restarts once)"
@@ -478,6 +617,7 @@ upgrade() {
 	elif [ -f "$ENV_FILE$OLD_BACKUP_SUFFIX" ]; then say "  backup: keeping the one from your first upgrade run, renamed to $ENV_FILE$BACKUP_SUFFIX"
 	else say "  backup: $ENV_FILE$BACKUP_SUFFIX"; fi
 	confirm "Go ahead?"
+	compose_v1_guard
 
 	step "Pulling the release image (nothing is changed before it is on this host)"
 	docker pull "$IMAGE_REPO:$RELEASE_TAG" || die "could not pull $IMAGE_REPO:$RELEASE_TAG: nothing was changed"
@@ -496,7 +636,7 @@ upgrade() {
 
 	step "Changing the settings"
 	set_env_line VERSION "$RELEASE_TAG" "$ENV_FILE"
-	[ -n "$new_custom" ] && set_env_line CUSTOM_PARAMETERS "$new_custom" "$ENV_FILE"
+	[ -n "$custom_changed" ] && set_env_line CUSTOM_PARAMETERS "$new_custom" "$ENV_FILE"
 	for f in "${fills[@]+"${fills[@]}"}"; do set_env_line "${f%%=*}" "${f#*=}" "$ENV_FILE"; done
 
 	step "Checking what a recreate would do"
@@ -509,8 +649,18 @@ upgrade() {
 	fi
 
 	step "Recreating the node"
-	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE" ||
-		die "recreating the node failed. Run '$0 rollback --dir $DIR' to go back"
+	local recreate_rc=0
+	recreate_node || recreate_rc=$?
+	case "$recreate_rc" in
+		0) ;;
+		2) cat "$WORK/env.before-this-run" > "$ENV_FILE"
+			die "docker-compose 1.x could not prepare the node's project (above). $ENV_FILE is restored and the node was not touched. Install the Docker Compose plugin ('docker compose') and run again" ;;
+		3) if start_previous_node; then
+				die "the release could not be started (the error is above). Your node runs its previous version again ($IMAGE_REPO:$VERSION_NOW, container $CONTAINER) and $ENV_FILE is restored, with the lines for the node's folders. Contact us"
+			fi
+			die "$(node_stopped_help)" ;;
+		*) die "recreating the node failed. Run '$0 rollback --dir $DIR' to go back" ;;
+	esac
 	wait_for_node
 
 	step "Checking the node after the upgrade"
@@ -518,19 +668,55 @@ upgrade() {
 	while IFS= read -r a; do [ -n "$a" ] && post_args+=("$a"); done < <(node_rpc_args)
 	[ -n "$peer_id" ] && post_args+=(--peer-id "$peer_id")
 	[ -n "$SESSION_KEYS" ] && post_args+=(--session-keys "$SESSION_KEYS")
-	if bash "$check" "${post_args[@]}"; then
+	local post_rc=0 tele_rc=0
+	bash "$check" "${post_args[@]}" || post_rc=1
+	telemetry_post_check || tele_rc=1
+	if [ "$post_rc" -eq 0 ] && [ "$tele_rc" -eq 0 ]; then
 		watch_node
 		step "Done: the node runs the release"
 	else
-		say ""
-		say "The check above reported a FAIL. If the node is still catching up, run the same check again in a few minutes:"
-		local rerun_path
-		rerun_path=$(rerun_check_path)
-		say "  bash $rerun_path ${post_args[*]}"
-		say "  (that copy is in your directory: first check that sha256sum $rerun_path prints $CHECK_SCRIPT_SHA256)"
+		if [ "$post_rc" -ne 0 ]; then
+			say ""
+			say "The check above reported a FAIL. If the node is still catching up, run the same check again in a few minutes:"
+			local rerun_path
+			rerun_path=$(rerun_check_path)
+			say "  bash $rerun_path ${post_args[*]}"
+			say "  (that copy is in your directory: first check that sha256sum $rerun_path prints $CHECK_SCRIPT_SHA256)"
+		fi
+		if [ "$tele_rc" -ne 0 ]; then
+			say ""
+			say "Telemetry is NOT on: the node now runs 8.8.0, but it does not report to telemetry, which is required."
+			say "  Remove --no-telemetry from wherever the node's command gets it ($COMPOSE_FILE_PATH, $ENV_FILE or a variable they use),"
+			say "  make sure the command passes $TELEMETRY_ARG, then run '$0 upgrade' again."
+		fi
 		say "To go back to your previous version: $0 rollback --dir $DIR"
 		exit 1
 	fi
+}
+
+drop_no_telemetry() {
+	# the settings without the --no-telemetry flag
+	local out="$1" prev=""
+	while [ "$out" != "$prev" ]; do prev="$out"; out=$(printf '%s' "$out" | sed -E 's/(^| )--no-telemetry( |$)/\1/'); done
+	printf '%s' "$out" | sed 's/^ *//; s/ *$//'
+}
+
+has_no_telemetry() {
+	# TEXT -> true if it holds a --no-telemetry word (quotes and any whitespace separate words)
+	printf '%s' "$1" | tr "\"'" '  ' | tr '[:space:]' '\n' | grep -qx -- "--no-telemetry"
+}
+
+telemetry_post_check() {
+	local cmd found=""
+	cmd=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER" 2>/dev/null || true)
+	if printf '%s' "$cmd" | grep -qF -- "$TELEMETRY_URL" && ! has_no_telemetry "$cmd"; then
+		printf 'OK    telemetry: the node reports to %s\n' "$TELEMETRY_URL"
+		return 0
+	fi
+	has_no_telemetry "$cmd" && found="--no-telemetry"
+	printf '%s' "$cmd" | grep -qF -- "$TELEMETRY_URL" || found="${found:+$found and }no --telemetry-url for $TELEMETRY_URL"
+	printf 'FAIL  telemetry: the node does not report to %s: its command has %s\n' "$TELEMETRY_URL" "$found"
+	return 1
 }
 
 adopt_old_backup() {
@@ -548,6 +734,7 @@ rollback() {
 	[ -f "$ENV_FILE$BACKUP_SUFFIX" ] || die "no backup from an upgrade found next to $ENV_FILE"
 	say "restore $ENV_FILE from $ENV_FILE$BACKUP_SUFFIX and recreate $SERVICE"
 	confirm "Go back?"
+	compose_v1_guard
 	local check rc=0 recheck
 	check=$(check_script)
 	(umask 077 && cp "$ENV_FILE" "$WORK/env.before-rollback")
@@ -566,7 +753,15 @@ rollback() {
 		cat "$WORK/env.before-rollback" > "$ENV_FILE"
 		die "the check found a problem (FAIL above): going back now would not keep this node's data, keys or settings. Nothing was changed"
 	fi
-	compose_clean -p "$PROJECT" "${COMPOSE_ARGS[@]}" "${ENV_ARGS[@]}" up -d --no-deps "$SERVICE"
+	local recreate_rc=0
+	recreate_node || recreate_rc=$?
+	case "$recreate_rc" in
+		0) ;;
+		2) cat "$WORK/env.before-rollback" > "$ENV_FILE"
+			die "docker-compose 1.x could not prepare the node's project (above). Nothing was changed. Install the Docker Compose plugin ('docker compose') and run again" ;;
+		3) die "$(node_stopped_help)" ;;
+		*) die "recreating the node failed (the error is above). Run 'docker ps -a' to see the node's container, and contact us" ;;
+	esac
 	wait_for_node
 	step "Back on VERSION=$(env_value VERSION "$ENV_FILE")"
 }

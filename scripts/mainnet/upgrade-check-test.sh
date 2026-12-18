@@ -8,7 +8,7 @@ readonly PASSWORD=Zz9-not-a-real-password
 # sorts away from its flag: after "--x" in C, before "--node-key" where punctuation is ignored
 readonly KEY_FIRST=0000000000000000000000000000000000000000000000000000000000000001
 
-for f in command_words secret_words mask_words command_drift env_file_value compose_service_block expand_vars compose_command database_passed; do
+for f in command_words secret_words mask_words command_drift env_file_value compose_service_block expand_vars compose_command database_passed drop_removed_no_telemetry; do
 	def=$(awk -v f="$f() {" '$0 == f { p = 1 } p { print } p && $0 == "}" { exit }' "$SCRIPT")
 	[ -n "$def" ] || { echo "FAIL: $f not found in $SCRIPT"; exit 1; }
 	eval "$def"
@@ -102,6 +102,13 @@ f=$(compose_file line '    command: bash -c "/usr/local/bin/cere --base-path /da
 expect "one line: form" line "$(compose_command "$f" node | cut -f1)"
 expect "one line: --database from CUSTOM_PARAMETERS" pass "$(db "$f" "$(env_file s1 '--database rocksdb')")"
 expect "one line: no --database" fail "$(db "$f" "$(env_file s2 '')")"
+
+# a recreate may drop --no-telemetry; nothing else changes the comparison
+nt() { command_words "$(drop_removed_no_telemetry "$1" "$2")"; }
+expect "--no-telemetry dropped by the recreate" "$(command_words "--a --b")" "$(nt "--a --no-telemetry --b" "--a --b")"
+expect "--no-telemetry at the end, dropped" "$(command_words "--a")" "$(nt "--a --no-telemetry" "--a")"
+expect "--no-telemetry kept by the recreate" "$(command_words "--a --no-telemetry")" "$(nt "--a --no-telemetry" "--a --no-telemetry")"
+expect "a longer flag is not --no-telemetry" "$(command_words "--a --no-telemetry-x")" "$(nt "--a --no-telemetry-x" "--a")"
 
 [ "$failures" -eq 0 ] && echo "all passed"
 [ "$failures" -eq 0 ]
