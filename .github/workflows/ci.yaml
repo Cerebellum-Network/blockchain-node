@@ -131,6 +131,60 @@ jobs:
           timeout --preserve-status 30s ./target/release/cere --dev
 
 
+  # The customer-deposit contract is its own workspace with its own Cargo.lock,
+  # so the root jobs do not cover it.
+  build-contracts:
+    name: Build ink! contracts
+    needs: format
+    runs-on: ubuntu-24.04
+    defaults:
+      run:
+        working-directory: contracts/customer-deposit
+    steps:
+      - uses: actions/checkout@v4
+      - name: Configure git authentication header
+        run: |
+          header_b64="$(printf 'x-access-token:%s' '${{ secrets.GH_READ_TOKEN }}' | base64 | tr -d '\n')"
+          echo "::add-mask::${header_b64}"
+          {
+            echo "GIT_CONFIG_COUNT=2"
+            echo "GIT_CONFIG_KEY_1=http.https://github.com/.extraheader"
+            echo "GIT_CONFIG_VALUE_1=AUTHORIZATION: basic ${header_b64}"
+          } >> "$GITHUB_ENV"
+      - name: Ensure HOME is set
+        run: |
+          if [ -z "${HOME:-}" ]; then
+            echo "HOME=${RUNNER_TEMP}" >> "$GITHUB_ENV"
+          fi
+      - name: Install toolchain
+        uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: 1.91.0
+          targets: wasm32-unknown-unknown
+          components: rust-src, clippy, rustfmt
+      - name: Rust Cache
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: contracts/customer-deposit
+          shared-key: "contracts-build"
+          cache-on-failure: true
+      - name: Install cargo-contract
+        run: cargo install cargo-contract --version 4.1.3 --locked
+      - name: Build
+        run: cargo contract build --release
+      - name: Tests
+        run: cargo test --locked
+      - name: Clippy
+        run: cargo clippy --locked --no-deps --all-targets -- -D warnings
+      - name: Format
+        run: cargo fmt -- --check
+      - name: ABI matches the deployed contract
+        run: python3 abi_check.py target/ink/customer_deposit.json abi.expected.json
+      - name: ddc-primitives rev matches the runtime's
+        run: ./check-ddc-primitives-rev.sh Cargo.lock ../../Cargo.lock
+      - name: Record the code hash
+        run: echo "customer-deposit code hash $(jq -r .source.hash target/ink/customer_deposit.json)" >> "$GITHUB_STEP_SUMMARY"
+
   clippy:
     name: Run Clippy
     needs: format
