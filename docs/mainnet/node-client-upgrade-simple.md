@@ -1,8 +1,10 @@
 <!--
 MAINTAINER NOTES. Short version of node-client-upgrade.md for operators who set up their node with Cere's
 earlier validator guide (nodes-installation-scripts). The full guide stays the reference; every case the
-helper refuses sends the reader there. The deadline is filled from the owner's Notion edit (2026-12-07):
-December 18, 2026. Placeholder, as in the full guide: <SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 45bb16f6, which added the helper; merge with a merge commit so it stays in dev history.
+helper refuses sends the reader there. Kept in line with the published Notion page: deadlines December 18
+and 21, 2026; chill on December 22; Mainnet upgrade on December 24. Placeholder, as in the full guide:
+<SUPPORT_CHANNEL> (P9). The helper URL is pinned to commit 1d2b90b9 (PR #887, telemetry required), which
+pins the check script at 98502f12; both are in dev history through #887's merge commit.
 -->
 
 # [Quick guide] Upgrade your Cere Mainnet node to 8.8.0
@@ -18,6 +20,9 @@ themselves, and finds the node container that was started from that folder. If y
 way, use the [full guide](node-client-upgrade.md).
 
 Do it before: **December 18, 2026**
+
+Final deadline: **December 21, 2026**. Validators still on an older client are removed from the active set on
+December 22, 2026, before the Mainnet upgrade on December 24, 2026.
 
 ## Why
 
@@ -48,16 +53,16 @@ point. Upgrading now changes nothing on chain and keeps your keys and data.
 > of your settings file, which contains `NODE_KEY` and is readable only by its owner.**
 
 > 💡 The helper and the check it runs are open source, in Cere's public `blockchain-node` repository:
-> [the helper at commit `45bb16f6`](https://github.com/Cerebellum-Network/blockchain-node/blob/45bb16f6f447eae71aec0c4da98d44ab651c1c44/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `8833aef1`](https://github.com/Cerebellum-Network/blockchain-node/blob/8833aef15faf1f28164ad1630234a674f6978cf1/scripts/mainnet/upgrade-check.sh).
+> [the helper at commit `1d2b90b9`](https://github.com/Cerebellum-Network/blockchain-node/blob/1d2b90b958b150634856daa3e042194214db438e/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh) and [the check script at commit `98502f12`](https://github.com/Cerebellum-Network/blockchain-node/blob/98502f12ca0437dadbcc380d0941980c965a6417/scripts/mainnet/upgrade-check.sh).
 > You can read every line before you run them.
 
 To confirm that your download is exactly that helper:
 
 ```sh
-sha256sum cere-upgrade-helper.sh   # must print 17df783d9b55e81b293d43a014d334c2ba08eaa5f04e0008974d195e4e6b0966
+sha256sum cere-upgrade-helper.sh   # must print 788a37db2c9074789834d6044ef65f71013dd85c4637292c4b1fedb3c4e34f1b
 ```
 
-The helper only runs a check script with the SHA-256 `a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c`. It verifies that before using it.
+The helper only runs a check script with the SHA-256 `7cb2c37b9475224f6c66a475cb4c21bd03d6ed6c34403a9772478989eca6f52a`. It verifies that before using it.
 Overrides from your shell environment are ignored unless you pass `--dev`, which is meant for testing only.
 
 **What it sends.** It never sends a key, a seed, a secret phrase, a token or the contents of your `.env` off the
@@ -72,8 +77,8 @@ version and name lines), the amount of memory and the number of CPU cores. It do
 keys, wallets or other files in your home directory.
 
 **What it writes.**
-- Your settings file: `VERSION`; `CUSTOM_PARAMETERS` with `--database` and telemetry; and the data and chain-spec
-  folder lines.
+- Your settings file: `VERSION`; `CUSTOM_PARAMETERS` with `--database` and telemetry, without `--no-telemetry`; and
+  the data and chain-spec folder lines.
 - One backup, `…backup-before-upgrade`, readable only by its owner (mode 600).
 - A verified copy of the check script next to the helper.
 - Temporary files, removed when it exits.
@@ -101,12 +106,12 @@ On the server where your blockchain node is running, go to the folder your `dock
 ```sh
 # ssh -o ServerAliveInterval=30 user@server.ip
 cd ~/cere-network   # or ~/cere-mainnet depending on where the folder your docker-compose.yaml is in
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/45bb16f6f447eae71aec0c4da98d44ab651c1c44/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/1d2b90b958b150634856daa3e042194214db438e/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum cere-upgrade-helper.sh` (on macOS
-`shasum -a 256 cere-upgrade-helper.sh`) must print `17df783d9b55e81b293d43a014d334c2ba08eaa5f04e0008974d195e4e6b0966`. The helper in turn only
-runs a check script with the SHA-256 `a21958a8dcaec926f06f181be9d9e697242e3b98532973e3da2504d976c7c99c`.
+`shasum -a 256 cere-upgrade-helper.sh`) must print `788a37db2c9074789834d6044ef65f71013dd85c4637292c4b1fedb3c4e34f1b`. The helper in turn only
+runs a check script with the SHA-256 `7cb2c37b9475224f6c66a475cb4c21bd03d6ed6c34403a9772478989eca6f52a`.
 
 If the download fails, check the server's internet access; if it still fails, contact us at
 `<SUPPORT_CHANNEL>`.
@@ -156,12 +161,13 @@ The helper:
 2. shows exactly what it will change and asks you to confirm;
 3. downloads the 8.8.0 image (it changes nothing until that succeeds);
 4. saves copies of your settings files;
-5. sets the new version and the database setting the new client needs, turns on telemetry if your node
-   does not report to it yet (your node keeps its name), and records your node's data and chain-spec
-   folders in the settings file if they are not there yet;
+5. sets the new version and the database setting the new client needs, turns on telemetry, which is
+   required (it removes `--no-telemetry` and adds the telemetry setting if your node does not report to it
+   yet; your node keeps its name), and records your node's data and chain-spec folders in the settings file
+   if they are not there yet;
 6. checks that restarting would keep the same data folder, the same keys, every setting and the same
-   command line (only the database and telemetry settings may be added), using every compose file your
-   node was started with. **If not, it puts your settings file back and stops without touching the
+   command line (only the database and telemetry settings may be added, and `--no-telemetry` removed),
+   using every compose file your node was started with. **If not, it puts your settings file back and stops without touching the
    node.** Then go to the [full guide](node-client-upgrade.md), section **"Upgrade: Docker"**, or contact us;
 7. restarts your node on 8.8.0;
 8. waits for it to start and checks it;
@@ -174,8 +180,7 @@ section **"What you need"**).
 
 ## Step 4: read the result
 
-- `Done: the node runs the release` means you are finished. Unless your node runs with `--no-telemetry`
-  (the helper tells you if it does), it now also shows on [telemetry](https://telemetry.polkadot.io/#list/0x81443836a9a24caaa23f1241897d1235717535711d1d3fe24eae4fdc942c092c):
+- `Done: the node runs the release` means you are finished. It now also shows on [telemetry](https://telemetry.polkadot.io/#list/0x81443836a9a24caaa23f1241897d1235717535711d1d3fe24eae4fdc942c092c):
   choose the chain **Cere Mainnet Beta** at the top and look for your node's name. It shows the client
   version (`8.8.0`) and whether the node is in sync.
 - What telemetry makes public: your node's name; its client and version; its operating system and
@@ -183,8 +188,8 @@ section **"What you need"**).
   cores, Linux kernel and distribution, and whether it runs in a virtual machine); the node's hardware
   benchmark scores; its peer count and best and finalized block; and a rough location derived from your
   server's IP address, which the telemetry server sees. It never sends secret keys.
-- To keep your node off telemetry, add `--no-telemetry` to its command. Cere then cannot see your node's
-  version or state during the upgrade, so we may need to ask you for them.
+- Telemetry is required for every Mainnet node upgraded with this guide: Cere uses it to see each node's
+  version and state during the upgrade. Do not add `--no-telemetry`.
 - If the check reports `FAIL` because the node is still catching up, wait a few minutes and run the
   check command the helper printed again. If it still fails, see the [full guide](node-client-upgrade.md), section **"After the
   restart"**.
