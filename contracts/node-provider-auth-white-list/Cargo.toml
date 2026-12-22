@@ -3,9 +3,9 @@ name = "node_provider_auth_white_list"
 version = "5.1.0"
 authors = ["Cere Network <contact@cere.io>"]
 edition = "2021"
-description = "Node provider authorization for a DDC cluster, based on a list of node keys the admin approves"
 license = "Apache-2.0"
 publish = false
+description = "Node provider authorization for a DDC cluster, based on a list of node keys the admin approves"
 
 [dependencies]
 base64ct = { version = "=1.6.0" } # the version of `base64ct` should be pinned for ink-related requirements
