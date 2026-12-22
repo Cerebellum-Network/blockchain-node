@@ -1,8 +1,10 @@
 <!--
 MAINTAINER NOTES. Short version of session-key-update.md (guide #2) for operators who set up their node
 with Cere's earlier validator guide. The full guide stays the reference. Placeholders, as in the full
-guide: <SUPPORT_CHANNEL> (P4); P1 (81000) and P3 (the Apps link) are filled. The helper URL is pinned to commit 45bb16f6,
-which added the helper; merge with a merge commit so it stays in dev history. The link to session-key-update.md resolves (#844 is merged).
+guide: <SUPPORT_CHANNEL> (P4); P1 (81000) and P3 (the Apps link) are filled. The helper URL is pinned to commit 1d2b90b9,
+the same helper and checksum as the 8.8.0 upgrade guides (PR #887); its insert-key code is unchanged since 45bb16f6. The upgrade
+runtime is spec 81001; the "81000 or higher" check and the helper's own check (81000) both hold for it. The link to
+session-key-update.md resolves (#844 is merged).
 -->
 
 # Add your new Cere Mainnet session key (short version)
@@ -17,6 +19,11 @@ names differ from server to server; the helper finds your node from the files. O
 The Mainnet upgrade added a fifth session key, used for DDC verification. Your validator has a
 placeholder for it that cannot sign anything. This replaces it with a real key that your node holds.
 Your other four keys stay exactly as they are.
+
+## When
+
+After Mainnet's runtime upgrade, planned for **Monday, December 28, 2026**. Before it, the helper refuses and the
+chain does not accept a fifth key.
 
 ## Before you start
 
@@ -33,8 +40,8 @@ into your node's keystore, where every session key lives. `insert-key` does not 
 backup of it.**
 
 The helper is open source, in Cere's public `blockchain-node` repository:
-[the helper at commit `45bb16f6`](https://github.com/Cerebellum-Network/blockchain-node/blob/45bb16f6f447eae71aec0c4da98d44ab651c1c44/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh). To confirm your copy is exactly that one,
-`sha256sum cere-upgrade-helper.sh` must print `17df783d9b55e81b293d43a014d334c2ba08eaa5f04e0008974d195e4e6b0966`.
+[the helper at commit `1d2b90b9`](https://github.com/Cerebellum-Network/blockchain-node/blob/1d2b90b958b150634856daa3e042194214db438e/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh). To confirm your copy is exactly that one,
+`sha256sum cere-upgrade-helper.sh` must print `788a37db2c9074789834d6044ef65f71013dd85c4637292c4b1fedb3c4e34f1b`.
 
 When it creates your new key, the helper generates the key and puts it into your node's keystore inside a short-lived
 container that has **no network and no log driver**. It uses your node's own image and binary, and the container sees
@@ -54,11 +61,11 @@ On the server, in the folder your `docker-compose.yaml` is in (for example `~/ce
 
 ```sh
 cd ~/cere-network                         # the folder your docker-compose.yaml is in
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/45bb16f6f447eae71aec0c4da98d44ab651c1c44/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/1d2b90b958b150634856daa3e042194214db438e/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
 sudo bash cere-upgrade-helper.sh insert-key --stash <your stash address>   # refuses before the runtime upgrade
 ```
 
-If you download it again, `sha256sum cere-upgrade-helper.sh` must print `17df783d9b55e81b293d43a014d334c2ba08eaa5f04e0008974d195e4e6b0966`.
+If you download it again, `sha256sum cere-upgrade-helper.sh` must print `788a37db2c9074789834d6044ef65f71013dd85c4637292c4b1fedb3c4e34f1b`.
 
 The helper creates a new key, puts it into your node's keystore and checks that the key file is there.
 It then reads your stash's four current keys from the chain through your node's own RPC (on this
@@ -106,9 +113,9 @@ Look at `session` → `nextKeys` for your stash again. The fifth value must now 
 the other four unchanged. Sessions last 4 hours. The new key is queued at the next session change and
 used from the one after it, so it is in use within about 8 hours of your transaction (at least 4).
 
-This key lets your validator take part in DDC verification. It does so only once Cere has added your
-validator to the list of validators allowed to do it. Cere does this after you set the key; you do
-not need to submit anything else. If you want to know when, ask us at `<SUPPORT_CHANNEL>`.
+This key lets your validator take part in DDC verification. It does so only once your validator is on
+the list of validators allowed to do it, which Cere sets. You do not need to submit anything else. To
+ask about the list, contact us at `<SUPPORT_CHANNEL>`.
 
 ## If something goes wrong
 

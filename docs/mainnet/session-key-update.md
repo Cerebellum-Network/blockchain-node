@@ -5,7 +5,8 @@ This page is a TEMPLATE for guide #2, sent to validators after the Mainnet runti
 <PLACEHOLDER> below must be replaced before it is published. For each one: what goes there, who or
 what produces it, why the guide needs it, and what must exist first.
 
-P1 <E_SPEC_VERSION> — FILLED: 81000 (owner ruling M2: the Mainnet release runtime's spec block).
+P1 <E_SPEC_VERSION> — FILLED: 81000 (owner ruling M2: the Mainnet release runtime's spec block). The upgrade runtime
+   is spec 81001 (transaction_version 28); "81000 or higher" holds for it, and so does the helper's own check (81000).
    What:    the runtime spec_version of the upgrade that adds the fifth session key, as
             `state_getRuntimeVersion` reports it after the upgrade.
    Who:     the runtime version bump of the release runtime (BN-10).
@@ -37,13 +38,18 @@ P4 <SUPPORT_CHANNEL>
 P5 <SEND_DATE>
    What:    the date (UTC) the guide goes out.
    Who:     the owner.
-   Why:     it is sent once the upgrade is enacted and the post-upgrade checks pass, after Cere's own
-            validators have set their keys. set_keys is not included while a multi-block migration
+   Why:     it is sent once the upgrade is enacted (planned Monday 2026-12-28) and the post-upgrade checks
+            pass, after Cere's own validators have set their keys. Order after the upgrade: the runtime
+            upgrade call, then the Sudo call that sets up DDC on Mainnet, then Cere's 8 validators' setKeys,
+            then the inspector whitelist, last. set_keys is not included while a multi-block migration
             runs; the upgrade that adds the key runs none, and any later one is announced with its
             window.
    Needs:   P1.
 
-Facts the text relies on (runtime at the polkadot-sdk =2512.3.2 pin, code-read):
+Facts the text relies on (runtime at the polkadot-sdk =2512.3.2 pin, code-read at the 81001 runtime,
+release/mainnet-81000 c2d19562; the call and field names also read from that runtime's metadata:
+session.setKeys(keys, proof) with keys grandpa, babe, imOnline, authorityDiscovery, ddcVerification;
+session.nextKeys; proxy.proxy(real, forceProxyType, call); Session and Proxy keep pallet indices 10 and 25):
 - SessionKeys = grandpa, babe, im_online, authority_discovery, ddc_verification, in that order
   (runtime/cere/src/lib.rs, `pub struct SessionKeys`).
 - The upgrade gives every validator the placeholder ddc_verification key "cer!" (0x63657221) followed
@@ -76,7 +82,7 @@ PREREQUISITES FOR PUBLISHING THIS GUIDE, IN ORDER
 
 Audience: everyone who runs a Cere Mainnet validator. RPC and archive nodes need do nothing.
 
-Sent: **<SEND_DATE>** <!-- P5 -->
+Sent: **<SEND_DATE>** <!-- P5 -->, after Mainnet's runtime upgrade, planned for **Monday, December 28, 2026**.
 
 ## Why this step is needed
 
