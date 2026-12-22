@@ -76,6 +76,11 @@ pub fn create_stash_controller_node<T: Config>(
 			p2p_port: 15000u16,
 		}),
 	)?;
+	DdcStaking::<T>::nominate_stash(
+		RawOrigin::Signed(stash.clone()).into(),
+		node.clone(),
+		Some(stash.clone()),
+	)?;
 	let amount = T::Currency::minimum_balance() * (balance_factor / 10).max(1).into();
 	DdcStaking::<T>::bond(
 		RawOrigin::Signed(stash.clone()).into(),
@@ -152,6 +157,11 @@ pub fn create_stash_controller_node_with_balance<T: Config>(
 		cluster_protocol_params,
 	)?;
 
+	DdcStaking::<T>::nominate_stash(
+		RawOrigin::Signed(stash.clone()).into(),
+		node_pub.clone(),
+		Some(stash.clone()),
+	)?;
 	DdcStaking::<T>::bond(
 		RawOrigin::Signed(stash.clone()).into(),
 		controller_lookup,
