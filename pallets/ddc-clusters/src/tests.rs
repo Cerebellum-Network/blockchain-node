@@ -7,7 +7,11 @@ use ddc_primitives::{
 	StorageNodeParams,
 };
 use hex_literal::hex;
-use polkadot_sdk::frame_support::{assert_noop, assert_ok};
+use polkadot_sdk::frame_support::{
+	assert_noop, assert_ok,
+	dispatch::{GetDispatchInfo, WithPostDispatchInfo},
+	weights::Weight,
+};
 use polkadot_sdk::frame_system::Config;
 use polkadot_sdk::sp_runtime::{traits::Hash, Perquintill};
 
@@ -159,7 +163,7 @@ fn add_join_and_delete_node_works() {
 				cluster_id,
 				NodePubKey::StoragePubKey(node_pub_key.clone()),
 			),
-			Error::<Test>::ClusterDoesNotExist
+			Error::<Test>::ClusterDoesNotExist.with_weight(join_cluster_base_weight())
 		);
 
 		// Creating 1 cluster should work fine
@@ -198,7 +202,7 @@ fn add_join_and_delete_node_works() {
 				cluster_id,
 				NodePubKey::StoragePubKey(node_pub_key.clone()),
 			),
-			Error::<Test>::NodeIsNotAuthorized
+			Error::<Test>::NodeIsNotAuthorized.with_weight(join_cluster_base_weight())
 		);
 
 		// Set an incorrect address for auth contract
@@ -240,7 +244,7 @@ fn add_join_and_delete_node_works() {
 				cluster_id,
 				NodePubKey::StoragePubKey(node_pub_key.clone()),
 			),
-			Error::<Test>::AttemptToAddNonExistentNode
+			Error::<Test>::AttemptToAddNonExistentNode.with_weight(join_cluster_base_weight())
 		);
 
 		let storage_node_params = StorageNodeParams {
@@ -265,7 +269,7 @@ fn add_join_and_delete_node_works() {
 				cluster_id,
 				NodePubKey::StoragePubKey(node_pub_key.clone()),
 			),
-			Error::<Test>::OnlyNodeProvider
+			Error::<Test>::OnlyNodeProvider.with_weight(join_cluster_base_weight())
 		);
 
 		// Set the correct address for auth contract
@@ -293,7 +297,8 @@ fn add_join_and_delete_node_works() {
 				RuntimeOrigin::signed(cluster_manager_id.clone()),
 				cluster_id,
 				NodePubKey::StoragePubKey(node_pub_key2.clone()),
-			),
+			)
+			.map_err(|e| e.error),
 			Error::<Test>::NodeIsNotAuthorized
 		);
 
@@ -339,7 +344,8 @@ fn add_join_and_delete_node_works() {
 				RuntimeOrigin::signed(cluster_manager_id.clone()),
 				cluster_id,
 				NodePubKey::StoragePubKey(node_pub_key.clone()),
-			),
+			)
+			.map_err(|e| e.error),
 			Error::<Test>::AttemptToAddAlreadyAssignedNode
 		);
 
@@ -416,12 +422,7 @@ fn add_join_and_delete_node_works() {
 		pub const CTOR_SELECTOR: [u8; 4] = hex!("9bae9d5e");
 
 		fn encode_constructor() -> Vec<u8> {
-			let mut call_data = CTOR_SELECTOR.to_vec();
-			let x = 0_u128;
-			for _ in 0..9 {
-				x.encode_to(&mut call_data);
-			}
-			call_data
+			CTOR_SELECTOR.to_vec()
 		}
 
 		fn deploy_contract() -> AccountId {
@@ -1197,4 +1198,397 @@ fn a_reserve_nomination_can_be_revoked_only_by_the_reserve_or_the_nominee() {
 			.into(),
 		);
 	});
+}
+
+fn join_cluster_base_weight() -> Weight {
+	<() as crate::weights::WeightInfo>::join_cluster()
+}
+
+fn deploy_auth_contract(wasm: &[u8]) -> AccountId {
+	let deployer = key(10);
+	let _ = Balances::deposit_creating(&deployer, 1_000_000_000_000);
+	assert_ok!(Contracts::instantiate_with_code(
+		RuntimeOrigin::signed(deployer.clone()),
+		0,
+		Weight::from_parts(100_000_000_000, 0).set_proof_size(u64::MAX),
+		Some(Compact(100)),
+		wasm.to_vec(),
+		vec![],
+		vec![],
+	));
+	Contracts::contract_address(&deployer, &<Test as Config>::Hashing::hash(wasm), &[], &[])
+}
+
+fn cluster_with_auth_contract(auth_contract: AccountId) -> (ClusterId, AccountId, NodePubKey) {
+	let cluster_id = ClusterId::from([7; 20]);
+	let cluster_manager_id = key(11);
+	let node_provider = key(12);
+	let node_pub_key = NodePubKey::StoragePubKey(key(13));
+	let _ = Balances::deposit_creating(&node_provider, 1_000_000_000_000);
+
+	assert_ok!(DdcClusters::create_cluster(
+		RuntimeOrigin::signed(cluster_manager_id),
+		cluster_id,
+		key(14),
+		ClusterParams {
+			node_provider_auth_contract: Some(auth_contract),
+			erasure_coding_required: 4,
+			erasure_coding_total: 6,
+			replication_total: 3,
+		},
+		ClusterProtocolParams {
+			treasury_share: Perquintill::from_float(0.05),
+			validators_share: Perquintill::from_float(0.01),
+			cluster_reserve_share: Perquintill::from_float(0.02),
+			storage_bond_size: 100,
+			storage_chill_delay: 50,
+			storage_unbonding_delay: 50,
+			cost_per_mb_stored: 10,
+			cost_per_mb_streamed: 10,
+			cost_per_put_request: 10,
+			cost_per_get_request: 10,
+			cost_per_gpu_unit: 0,
+			cost_per_cpu_unit: 0,
+			cost_per_ram_unit: 0,
+			customer_deposit_contract: key(15),
+		}
+	));
+	assert_ok!(DdcClusters::bond_cluster(&cluster_id));
+	assert_ok!(DdcNodes::create_node(
+		RuntimeOrigin::signed(node_provider.clone()),
+		node_pub_key.clone(),
+		NodeParams::StorageParams(StorageNodeParams {
+			mode: StorageNodeMode::Storage,
+			host: vec![1u8; 255],
+			http_port: 35000u16,
+			grpc_port: 25000u16,
+			p2p_port: 15000u16,
+		}),
+	));
+
+	(cluster_id, node_provider, node_pub_key)
+}
+
+#[test]
+fn join_cluster_declares_the_auth_contract_call_limit() {
+	let declared = Call::<Test>::join_cluster {
+		cluster_id: ClusterId::from([7; 20]),
+		node_pub_key: NodePubKey::StoragePubKey(key(13)),
+	}
+	.get_dispatch_info()
+	.call_weight;
+
+	assert_eq!(declared, join_cluster_base_weight().saturating_add(EXTENSION_CALL_GAS_LIMIT));
+}
+
+#[test]
+fn join_cluster_charges_contract_execution() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		let wasm = include_bytes!("./test_data/node_provider_auth_allows_all.wasm");
+		let (cluster_id, node_provider, node_pub_key) =
+			cluster_with_auth_contract(deploy_auth_contract(wasm));
+
+		let post_info = DdcClusters::join_cluster(
+			RuntimeOrigin::signed(node_provider),
+			cluster_id,
+			node_pub_key.clone(),
+		)
+		.unwrap();
+
+		let charged = post_info.actual_weight.unwrap();
+		assert!(charged.ref_time() > join_cluster_base_weight().ref_time());
+		assert!(charged.all_lt(join_cluster_base_weight().saturating_add(EXTENSION_CALL_GAS_LIMIT)));
+		assert!(<DdcClusters as ClusterManager<AccountId, BlockNumberFor<Test>>>::contains_node(
+			&cluster_id,
+			&node_pub_key,
+			None
+		));
+	})
+}
+
+#[test]
+fn join_cluster_charges_at_most_the_limit_for_a_contract_that_does_not_return() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		let wasm = include_bytes!("./test_data/node_provider_auth_long_running.wasm");
+		let (cluster_id, node_provider, node_pub_key) =
+			cluster_with_auth_contract(deploy_auth_contract(wasm));
+
+		let error = DdcClusters::join_cluster(
+			RuntimeOrigin::signed(node_provider),
+			cluster_id,
+			node_pub_key.clone(),
+		)
+		.unwrap_err();
+
+		assert_eq!(error.error, Error::<Test>::NodeAuthContractCallFailed.into());
+		let charged = error.post_info.actual_weight.unwrap();
+		let declared = join_cluster_base_weight().saturating_add(EXTENSION_CALL_GAS_LIMIT);
+		assert!(charged.all_lte(declared));
+		assert!(charged.ref_time() >= declared.ref_time() / 10 * 9);
+		assert!(!<DdcClusters as ClusterManager<AccountId, BlockNumberFor<Test>>>::contains_node(
+			&cluster_id,
+			&node_pub_key,
+			None
+		));
+	})
+}
+
+#[test]
+fn auth_query_is_read_only() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		let wasm = include_bytes!("./test_data/node_provider_auth_writes_storage.wasm");
+		let (cluster_id, node_provider, node_pub_key) =
+			cluster_with_auth_contract(deploy_auth_contract(wasm));
+		DepositPerItem::set(1);
+
+		assert_noop!(
+			DdcClusters::join_cluster(
+				RuntimeOrigin::signed(node_provider),
+				cluster_id,
+				node_pub_key.clone(),
+			)
+			.map_err(|e| e.error),
+			Error::<Test>::NodeAuthContractCallFailed
+		);
+	})
+}
+
+const WHITE_LIST_GAS_LIMIT: Weight = Weight::from_parts(100_000_000_000, 1024 * 1024);
+
+fn deploy_white_list(admin: &AccountId) -> AccountId {
+	let wasm = include_bytes!("./test_data/node_provider_auth_white_list.wasm");
+	let constructor = hex!("9bae9d5e").to_vec();
+	let _ = Balances::deposit_creating(admin, 1_000_000_000_000);
+	assert_ok!(Contracts::instantiate_with_code(
+		RuntimeOrigin::signed(admin.clone()),
+		0,
+		WHITE_LIST_GAS_LIMIT,
+		None,
+		wasm.to_vec(),
+		constructor.clone(),
+		vec![],
+	));
+	Contracts::contract_address(admin, &<Test as Config>::Hashing::hash(wasm), &constructor, &[])
+}
+
+fn call_white_list(
+	caller: &AccountId,
+	contract: &AccountId,
+	data: Vec<u8>,
+) -> polkadot_sdk::pallet_contracts::ExecReturnValue {
+	Contracts::bare_call(
+		caller.clone(),
+		contract.clone(),
+		0,
+		WHITE_LIST_GAS_LIMIT,
+		None,
+		data,
+		polkadot_sdk::pallet_contracts::DebugInfo::Skip,
+		polkadot_sdk::pallet_contracts::CollectEvents::Skip,
+		polkadot_sdk::pallet_contracts::Determinism::Enforced,
+	)
+	.result
+	.unwrap()
+}
+
+fn white_list_message(selector: [u8; 4], node_pub_key: &NodePubKey) -> Vec<u8> {
+	(selector, node_pub_key.encode()[1..].to_vec()).encode()
+}
+
+const ADD_NODE_PUB_KEY: [u8; 4] = hex!("7a04093d");
+const REMOVE_NODE_PUB_KEY: [u8; 4] = hex!("ed3668b6");
+const HAS_NODE_PUB_KEY: [u8; 4] = hex!("9b868ecf");
+const GET_ADMIN: [u8; 4] = hex!("57b8a8a7");
+
+#[test]
+fn a_node_listed_by_the_white_list_admin_joins_the_cluster() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		let admin = key(20);
+		let contract = deploy_white_list(&admin);
+		let (cluster_id, node_provider, node_pub_key) =
+			cluster_with_auth_contract(contract.clone());
+
+		let added =
+			call_white_list(&admin, &contract, white_list_message(ADD_NODE_PUB_KEY, &node_pub_key));
+		assert!(!added.did_revert());
+		assert_eq!(added.data, Ok::<Result<(), u8>, u8>(Ok(())).encode());
+
+		let post_info = DdcClusters::join_cluster(
+			RuntimeOrigin::signed(node_provider),
+			cluster_id,
+			node_pub_key.clone(),
+		)
+		.unwrap();
+
+		assert!(<DdcClusters as ClusterManager<AccountId, BlockNumberFor<Test>>>::contains_node(
+			&cluster_id,
+			&node_pub_key,
+			None
+		));
+		let contract_gas =
+			post_info.actual_weight.unwrap().saturating_sub(join_cluster_base_weight());
+		println!(
+			"white list is_authorized gas_consumed: ref_time {}, proof_size {}",
+			contract_gas.ref_time(),
+			contract_gas.proof_size()
+		);
+		assert!(contract_gas.ref_time() > 0);
+		assert!(contract_gas.ref_time().saturating_mul(100) <= EXTENSION_CALL_GAS_LIMIT.ref_time());
+		assert!(
+			contract_gas.proof_size().saturating_mul(10) <= EXTENSION_CALL_GAS_LIMIT.proof_size()
+		);
+	})
+}
+
+#[test]
+fn a_node_the_white_list_does_not_hold_cannot_join_the_cluster() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		let admin = key(20);
+		let contract = deploy_white_list(&admin);
+		let (cluster_id, node_provider, node_pub_key) =
+			cluster_with_auth_contract(contract.clone());
+		let other_node = NodePubKey::StoragePubKey(key(21));
+		call_white_list(&admin, &contract, white_list_message(ADD_NODE_PUB_KEY, &other_node));
+
+		assert_noop!(
+			DdcClusters::join_cluster(
+				RuntimeOrigin::signed(node_provider),
+				cluster_id,
+				node_pub_key.clone(),
+			)
+			.map_err(|e| e.error),
+			Error::<Test>::NodeIsNotAuthorized
+		);
+	})
+}
+
+#[test]
+fn a_node_removed_from_the_white_list_can_no_longer_join_the_cluster() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		let admin = key(20);
+		let contract = deploy_white_list(&admin);
+		let (cluster_id, node_provider, node_pub_key) =
+			cluster_with_auth_contract(contract.clone());
+		call_white_list(&admin, &contract, white_list_message(ADD_NODE_PUB_KEY, &node_pub_key));
+
+		let removed = call_white_list(
+			&admin,
+			&contract,
+			white_list_message(REMOVE_NODE_PUB_KEY, &node_pub_key),
+		);
+		assert!(!removed.did_revert());
+
+		assert_noop!(
+			DdcClusters::join_cluster(
+				RuntimeOrigin::signed(node_provider),
+				cluster_id,
+				node_pub_key.clone(),
+			)
+			.map_err(|e| e.error),
+			Error::<Test>::NodeIsNotAuthorized
+		);
+	})
+}
+
+#[test]
+fn only_the_white_list_admin_changes_the_list() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		let admin = key(20);
+		let contract = deploy_white_list(&admin);
+		let (cluster_id, node_provider, node_pub_key) =
+			cluster_with_auth_contract(contract.clone());
+
+		let admin_answer = call_white_list(&node_provider, &contract, GET_ADMIN.to_vec());
+		assert_eq!(admin_answer.data, Ok::<AccountId, u8>(admin.clone()).encode());
+
+		let refused = call_white_list(
+			&node_provider,
+			&contract,
+			white_list_message(ADD_NODE_PUB_KEY, &node_pub_key),
+		);
+		assert!(refused.did_revert());
+		let only_admin: Result<Result<(), u8>, u8> = Ok(Err(0));
+		assert_eq!(refused.data, only_admin.encode());
+
+		let listed =
+			call_white_list(&admin, &contract, white_list_message(HAS_NODE_PUB_KEY, &node_pub_key));
+		assert_eq!(listed.data, Ok::<bool, u8>(false).encode());
+		assert_noop!(
+			DdcClusters::join_cluster(
+				RuntimeOrigin::signed(node_provider),
+				cluster_id,
+				node_pub_key.clone(),
+			)
+			.map_err(|e| e.error),
+			Error::<Test>::NodeIsNotAuthorized
+		);
+	})
+}
+
+#[test]
+fn an_auth_contract_answering_with_an_error_does_not_authorize() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		let wasm = include_bytes!("./test_data/node_provider_auth_answers_error.wasm");
+		let (cluster_id, node_provider, node_pub_key) =
+			cluster_with_auth_contract(deploy_auth_contract(wasm));
+
+		assert_noop!(
+			DdcClusters::join_cluster(
+				RuntimeOrigin::signed(node_provider),
+				cluster_id,
+				node_pub_key.clone(),
+			)
+			.map_err(|e| e.error),
+			Error::<Test>::NodeIsNotAuthorized
+		);
+	})
+}
+
+#[test]
+fn an_auth_contract_call_that_reverts_does_not_authorize() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		let wasm = include_bytes!("./test_data/node_provider_auth_reverts.wasm");
+		let (cluster_id, node_provider, node_pub_key) =
+			cluster_with_auth_contract(deploy_auth_contract(wasm));
+
+		assert_noop!(
+			DdcClusters::join_cluster(
+				RuntimeOrigin::signed(node_provider),
+				cluster_id,
+				node_pub_key.clone(),
+			)
+			.map_err(|e| e.error),
+			Error::<Test>::NodeIsNotAuthorized
+		);
+	})
+}
+
+#[test]
+fn an_auth_contract_answering_with_an_error_without_reverting_does_not_authorize() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		let wasm =
+			include_bytes!("./test_data/node_provider_auth_answers_error_without_revert.wasm");
+		let (cluster_id, node_provider, node_pub_key) =
+			cluster_with_auth_contract(deploy_auth_contract(wasm));
+
+		assert_noop!(
+			DdcClusters::join_cluster(
+				RuntimeOrigin::signed(node_provider),
+				cluster_id,
+				node_pub_key.clone(),
+			)
+			.map_err(|e| e.error),
+			Error::<Test>::NodeIsNotAuthorized
+		);
+	})
 }

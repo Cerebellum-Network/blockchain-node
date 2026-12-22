@@ -174,7 +174,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80066,
+	spec_version: 80067,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -2855,5 +2855,21 @@ mod tests {
 			If the limit is too strong, maybe consider increase the limit.",
 			size,
 		);
+	}
+
+	#[test]
+	fn a_cluster_join_fits_in_a_block() {
+		use polkadot_sdk::frame_support::dispatch::GetDispatchInfo;
+
+		let call = RuntimeCall::DdcClusters(pallet_ddc_clusters::Call::join_cluster {
+			cluster_id: Default::default(),
+			node_pub_key: ddc_primitives::NodePubKey::StoragePubKey(AccountId::new([0; 32])),
+		});
+		let max_extrinsic = RuntimeBlockWeights::get()
+			.get(DispatchClass::Normal)
+			.max_extrinsic
+			.expect("the normal class has a per-extrinsic limit");
+
+		assert!(call.get_dispatch_info().call_weight.all_lte(max_extrinsic));
 	}
 }

@@ -53,7 +53,7 @@ construct_runtime!(
 );
 
 parameter_types! {
-	pub const DepositPerItem: Balance = 0;
+	pub static DepositPerItem: Balance = 0;
 	pub const DepositPerByte: Balance = 0;
 	pub const SignedClaimHandicap: BlockNumber = 2;
 	pub const TombstoneDeposit: Balance = 16;
