@@ -123,7 +123,7 @@ jobs:
           esac
           [[ -z "$base" || "$base" =~ ^0+$ ]] && out true true true
           git cat-file -e "${base}^{commit}" 2>/dev/null || out true true true
-          files=$(git diff --name-only "$base" HEAD) || out true true true
+          files=$(git diff --no-renames --name-only "$base" HEAD) || out true true true
           echo "$files"
           [[ -z "$files" ]] && out false false false
           # A change to this workflow runs every job it defines.
