@@ -1551,3 +1551,44 @@ fn an_auth_contract_answering_with_an_error_does_not_authorize() {
 		);
 	})
 }
+
+#[test]
+fn an_auth_contract_call_that_reverts_does_not_authorize() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		let wasm = include_bytes!("./test_data/node_provider_auth_reverts.wasm");
+		let (cluster_id, node_provider, node_pub_key) =
+			cluster_with_auth_contract(deploy_auth_contract(wasm));
+
+		assert_noop!(
+			DdcClusters::join_cluster(
+				RuntimeOrigin::signed(node_provider),
+				cluster_id,
+				node_pub_key.clone(),
+			)
+			.map_err(|e| e.error),
+			Error::<Test>::NodeIsNotAuthorized
+		);
+	})
+}
+
+#[test]
+fn an_auth_contract_answering_with_an_error_without_reverting_does_not_authorize() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+		let wasm =
+			include_bytes!("./test_data/node_provider_auth_answers_error_without_revert.wasm");
+		let (cluster_id, node_provider, node_pub_key) =
+			cluster_with_auth_contract(deploy_auth_contract(wasm));
+
+		assert_noop!(
+			DdcClusters::join_cluster(
+				RuntimeOrigin::signed(node_provider),
+				cluster_id,
+				node_pub_key.clone(),
+			)
+			.map_err(|e| e.error),
+			Error::<Test>::NodeIsNotAuthorized
+		);
+	})
+}
