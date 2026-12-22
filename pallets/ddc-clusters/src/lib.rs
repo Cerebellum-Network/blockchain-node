@@ -42,6 +42,7 @@ pub use pallet::*;
 use pallet_ddc_nodes::{NodeRepository, NodeTrait};
 use polkadot_sdk::frame_support::{
 	assert_ok,
+	dispatch::{DispatchResultWithPostInfo, WithPostDispatchInfo},
 	pallet_prelude::*,
 	traits::{Currency, LockableCurrency, WithdrawReasons},
 };
@@ -55,7 +56,9 @@ use polkadot_sdk::sp_std::prelude::*;
 
 use crate::{
 	cluster::Cluster,
-	node_provider_auth::{NodeProviderAuthContract, NodeProviderAuthContractError},
+	node_provider_auth::{
+		NodeProviderAuthContract, NodeProviderAuthContractError, EXTENSION_CALL_GAS_LIMIT,
+	},
 };
 
 pub mod cluster;
@@ -444,53 +447,44 @@ pub mod pallet {
 			Ok(())
 		}
 
+		/// Declares the auth contract call's gas limit on top of the benchmarked weight, and
+		/// charges the gas the call actually consumed.
 		#[pallet::call_index(5)]
-		#[pallet::weight(<T as pallet::Config>::WeightInfo::join_cluster())]
+		#[pallet::weight(
+			<T as pallet::Config>::WeightInfo::join_cluster().saturating_add(EXTENSION_CALL_GAS_LIMIT)
+		)]
 		pub fn join_cluster(
 			origin: OriginFor<T>,
 			cluster_id: ClusterId,
 			node_pub_key: NodePubKey,
-		) -> DispatchResult {
+		) -> DispatchResultWithPostInfo {
 			let caller_id = ensure_signed(origin)?;
+			let base_weight = <T as pallet::Config>::WeightInfo::join_cluster();
 
-			// Cluster with a given id exists and has an auth smart contract.
-			let cluster =
-				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
-			let node_provider_auth_contract_address = cluster
-				.props
-				.node_provider_auth_contract
-				.clone()
-				.ok_or(Error::<T>::NodeIsNotAuthorized)?;
-
-			// Node with this public key exists and belongs to the caller.
-			let node = T::NodeRepository::get(node_pub_key.clone())
-				.map_err(|_| Error::<T>::AttemptToAddNonExistentNode)?;
-			ensure!(*node.get_provider_id() == caller_id, Error::<T>::OnlyNodeProvider);
-
-			// Sufficient funds are locked at the DDC Staking module.
-			let has_activated_stake =
-				T::StakingVisitor::has_activated_stake(&node_pub_key, &cluster_id)
-					.map_err(Into::<Error<T>>::into)?;
-			ensure!(has_activated_stake, Error::<T>::NodeHasNoActivatedStake);
-
-			// Candidate is not planning to pause operations any time soon.
-			let has_chilling_attempt = T::StakingVisitor::has_chilling_attempt(&node_pub_key)
-				.map_err(Into::<Error<T>>::into)?;
-			ensure!(!has_chilling_attempt, Error::<T>::NodeChillingIsProhibited);
+			let (cluster, node, auth_contract_address) =
+				Self::check_join_cluster(&caller_id, cluster_id, &node_pub_key)
+					.map_err(|error| error.with_weight(base_weight))?;
 
 			// Cluster auth smart contract allows joining.
 			let auth_contract =
-				NodeProviderAuthContract::<T>::new(node_provider_auth_contract_address, caller_id);
-			let is_authorized = auth_contract
-				.is_authorized(
-					node.get_provider_id().to_owned(),
-					node.get_pub_key(),
-					node.get_type(),
-				)
-				.map_err(Into::<Error<T>>::into)?;
-			ensure!(is_authorized, Error::<T>::NodeIsNotAuthorized);
+				NodeProviderAuthContract::<T>::new(auth_contract_address, caller_id);
+
+			let (is_authorized, gas_consumed) = auth_contract.is_authorized(
+				node.get_provider_id().to_owned(),
+				node.get_pub_key(),
+				node.get_type(),
+			);
+			let actual_weight =
+				base_weight.saturating_add(gas_consumed.min(EXTENSION_CALL_GAS_LIMIT));
+
+			let is_authorized = is_authorized
+				.map_err(|error| Error::<T>::from(error).with_weight(actual_weight))?;
+			ensure!(is_authorized, Error::<T>::NodeIsNotAuthorized.with_weight(actual_weight));
 
 			Self::do_join_cluster(cluster, node_pub_key)
+				.map_err(|error| error.with_weight(actual_weight))?;
+
+			Ok(Some(actual_weight).into())
 		}
 
 		/// Hands the cluster to a new manager. The cluster bond's controller moves with it.
@@ -787,6 +781,43 @@ pub mod pallet {
 			ClustersNodesStats::<T>::insert(cluster.cluster_id, current_stats);
 
 			Ok(())
+		}
+
+		/// Everything `join_cluster` checks before it calls the cluster's auth contract. Returns the
+		/// cluster, the node and the auth contract's address.
+		#[allow(clippy::type_complexity)]
+		fn check_join_cluster(
+			caller_id: &T::AccountId,
+			cluster_id: ClusterId,
+			node_pub_key: &NodePubKey,
+		) -> Result<(Cluster<T::AccountId>, pallet_ddc_nodes::Node<T>, T::AccountId), DispatchError>
+		{
+			// Cluster with a given id exists and has an auth smart contract.
+			let cluster =
+				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
+			let node_provider_auth_contract_address = cluster
+				.props
+				.node_provider_auth_contract
+				.clone()
+				.ok_or(Error::<T>::NodeIsNotAuthorized)?;
+
+			// Node with this public key exists and belongs to the caller.
+			let node = T::NodeRepository::get(node_pub_key.clone())
+				.map_err(|_| Error::<T>::AttemptToAddNonExistentNode)?;
+			ensure!(node.get_provider_id() == caller_id, Error::<T>::OnlyNodeProvider);
+
+			// Sufficient funds are locked at the DDC Staking module.
+			let has_activated_stake =
+				T::StakingVisitor::has_activated_stake(node_pub_key, &cluster_id)
+					.map_err(Into::<Error<T>>::into)?;
+			ensure!(has_activated_stake, Error::<T>::NodeHasNoActivatedStake);
+
+			// Candidate is not planning to pause operations any time soon.
+			let has_chilling_attempt = T::StakingVisitor::has_chilling_attempt(node_pub_key)
+				.map_err(Into::<Error<T>>::into)?;
+			ensure!(!has_chilling_attempt, Error::<T>::NodeChillingIsProhibited);
+
+			Ok((cluster, node, node_provider_auth_contract_address))
 		}
 
 		fn do_join_cluster(

@@ -6,6 +6,7 @@ use polkadot_sdk::frame_support::weights::Weight;
 use polkadot_sdk::sp_core::crypto::UncheckedFrom;
 #[cfg(any(feature = "runtime-benchmarks", test))]
 use polkadot_sdk::sp_runtime::traits::Hash;
+use polkadot_sdk::sp_runtime::traits::Zero;
 use polkadot_sdk::sp_std::prelude::Vec;
 #[cfg(any(feature = "runtime-benchmarks", test))]
 use polkadot_sdk::sp_std::vec;
@@ -17,10 +18,13 @@ use crate::Config;
 /// https://use.ink/macros-attributes/selector/.
 const INK_SELECTOR_IS_AUTHORIZED: [u8; 4] = [0x96, 0xb0, 0x45, 0x3e];
 
-/// The maximum amount of weight that the cluster extension contract call is allowed to consume.
-/// See also https://github.com/paritytech/substrate/blob/a3ed0119c45cdd0d571ad34e5b3ee7518c8cef8d/frame/contracts/rpc/src/lib.rs#L63.
-const EXTENSION_CALL_GAS_LIMIT: Weight =
-	Weight::from_parts(5_000_000_000_000, 0).set_proof_size(u64::MAX);
+/// The maximum weight the cluster's auth contract call may consume. `join_cluster` declares it on
+/// top of its benchmarked weight and charges only what the call used.
+pub const EXTENSION_CALL_GAS_LIMIT: Weight = Weight::from_parts(50_000_000_000, 1024 * 1024);
+
+/// The weight the test and benchmark helpers give to deploying and configuring a contract.
+#[cfg(any(feature = "runtime-benchmarks", test))]
+const DEPLOY_GAS_LIMIT: Weight = Weight::from_parts(5_000_000_000_000, 0).set_proof_size(u64::MAX);
 
 pub struct NodeProviderAuthContract<T: Config> {
 	pub contract_id: T::AccountId,
@@ -31,12 +35,15 @@ impl<T: Config> NodeProviderAuthContract<T>
 where
 	T::AccountId: UncheckedFrom<T::Hash> + AsRef<[u8]>,
 {
+	/// Asks the contract whether the node may join. Returns the answer and the weight the call
+	/// consumed, which is reported whether or not the call succeeded. The query must not write:
+	/// a call that needs a storage deposit fails.
 	pub fn is_authorized(
 		&self,
 		node_provider_id: T::AccountId,
 		node_pub_key: NodePubKey,
 		node_type: NodeType,
-	) -> Result<bool, NodeProviderAuthContractError> {
+	) -> (Result<bool, NodeProviderAuthContractError>, Weight) {
 		let call_data = {
 			// is_authorized(node_provider: AccountId, node: Vec<u8>, node_variant: u8) -> bool
 			let args: ([u8; 4], T::AccountId, Vec<u8>, u8) = (
@@ -49,24 +56,24 @@ where
 			args.encode()
 		};
 
-		let is_authorized = polkadot_sdk::pallet_contracts::Pallet::<T>::bare_call(
+		let outcome = polkadot_sdk::pallet_contracts::Pallet::<T>::bare_call(
 			self.caller_id.clone(),
 			self.contract_id.clone(),
 			Default::default(),
 			EXTENSION_CALL_GAS_LIMIT,
-			None,
+			Some(Zero::zero()),
 			call_data,
 			polkadot_sdk::pallet_contracts::DebugInfo::Skip,
 			polkadot_sdk::pallet_contracts::CollectEvents::Skip,
 			polkadot_sdk::pallet_contracts::Determinism::Enforced,
-		)
-		.result
-		.map_err(|_| NodeProviderAuthContractError::ContractCallFailed)?
-		.data
-		.get(1)
-		.is_some_and(|x| *x == 1);
+		);
 
-		Ok(is_authorized)
+		let is_authorized = outcome
+			.result
+			.map(|output| output.data.get(1).is_some_and(|x| *x == 1))
+			.map_err(|_| NodeProviderAuthContractError::ContractCallFailed);
+
+		(is_authorized, outcome.gas_consumed)
 	}
 
 	#[allow(dead_code)] //FIXME: remove this after fixing benchmark
@@ -105,7 +112,7 @@ where
 		let contract_id = polkadot_sdk::pallet_contracts::Pallet::<T>::bare_instantiate(
 			caller_id.clone(),
 			Default::default(),
-			EXTENSION_CALL_GAS_LIMIT,
+			DEPLOY_GAS_LIMIT,
 			None,
 			polkadot_sdk::pallet_contracts::Code::Existing(code_hash),
 			contract_args,
@@ -139,7 +146,7 @@ where
 			self.caller_id.clone(),
 			self.contract_id.clone(),
 			Default::default(),
-			EXTENSION_CALL_GAS_LIMIT,
+			DEPLOY_GAS_LIMIT,
 			None,
 			call_data,
 			polkadot_sdk::pallet_contracts::DebugInfo::Skip,

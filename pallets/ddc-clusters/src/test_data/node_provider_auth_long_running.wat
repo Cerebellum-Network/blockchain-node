@@ -1,0 +1,9 @@
+(module
+	(import "env" "memory" (memory 1 1))
+	(func (export "deploy"))
+	(func (export "call")
+		(loop $continue
+			(br $continue)
+		)
+	)
+)
