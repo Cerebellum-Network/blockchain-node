@@ -1,4 +1,4 @@
-use codec::Encode;
+use codec::{DecodeAll, Encode};
 use ddc_primitives::{NodePubKey, NodeType};
 #[cfg(any(feature = "runtime-benchmarks", test))]
 use hex_literal::hex;
@@ -68,9 +68,14 @@ where
 			polkadot_sdk::pallet_contracts::Determinism::Enforced,
 		);
 
+		// An ink! message answers `Result<bool, LangError>`. Only `Ok(true)` from a call that did
+		// not revert authorizes the node.
 		let is_authorized = outcome
 			.result
-			.map(|output| output.data.get(1).is_some_and(|x| *x == 1))
+			.map(|output| {
+				!output.did_revert()
+					&& matches!(Result::<bool, u8>::decode_all(&mut &output.data[..]), Ok(Ok(true)))
+			})
 			.map_err(|_| NodeProviderAuthContractError::ContractCallFailed);
 
 		(is_authorized, outcome.gas_consumed)
@@ -85,12 +90,7 @@ where
 		pub const CTOR_SELECTOR: [u8; 4] = hex!("9bae9d5e");
 
 		fn encode_constructor() -> Vec<u8> {
-			let mut call_data = CTOR_SELECTOR.to_vec();
-			let x = 0_u128;
-			for _ in 0..9 {
-				x.encode_to(&mut call_data);
-			}
-			call_data
+			CTOR_SELECTOR.to_vec()
 		}
 
 		// Load the contract code.
