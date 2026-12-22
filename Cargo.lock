@@ -10242,7 +10242,7 @@ dependencies = [
 [[package]]
 name = "pallet-ddc-payouts"
 version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=staging#48207686cb6884f1f0cdd50d577eff8b6c5c57c9"
+source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=staging#0a8d1507056d6985900b565eeaea578e4016a378"
 dependencies = [
  "array-bytes 6.2.3",
  "byte-unit",
@@ -10288,7 +10288,7 @@ dependencies = [
 [[package]]
 name = "pallet-ddc-verification"
 version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=staging#9d6944357e27615ea687177b0a787062e6eb4564"
+source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=staging#f3d112ef63557bff9c1d6d00bda53a5589f0fac4"
 dependencies = [
  "array-bytes 6.2.3",
  "base64ct",
