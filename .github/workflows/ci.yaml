@@ -299,7 +299,17 @@ jobs:
             echo "HOME=${RUNNER_TEMP}" >> "$GITHUB_ENV"
           fi
       - name: Install linux dependencies
-        run: sudo apt update && sudo apt install -y clang libclang-dev libssl-dev llvm libudev-dev protobuf-compiler make pkg-config
+        run: |
+          # The runner is persistent and already has these packages. Only call
+          # apt for a missing one: an apt process left hanging on the host holds
+          # its lock, and apt fails at once on "Could not get lock".
+          missing=""
+          for pkg in clang libclang-dev libssl-dev llvm libudev-dev protobuf-compiler make pkg-config; do
+            dpkg -s "$pkg" >/dev/null 2>&1 || missing="$missing $pkg"
+          done
+          if [ -n "$missing" ]; then
+            sudo apt update && sudo apt install -y $missing
+          fi
       - name: Install toolchain
         uses: dtolnay/rust-toolchain@master
         with:
