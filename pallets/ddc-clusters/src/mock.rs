@@ -53,7 +53,7 @@ construct_runtime!(
 );
 
 parameter_types! {
-	pub const DepositPerItem: Balance = 0;
+	pub static DepositPerItem: Balance = 0;
 	pub const DepositPerByte: Balance = 0;
 	pub const SignedClaimHandicap: BlockNumber = 2;
 	pub const TombstoneDeposit: Balance = 16;
@@ -198,6 +198,7 @@ impl polkadot_sdk::pallet_timestamp::Config for Test {
 impl pallet_ddc_nodes::Config for Test {
 	type RuntimeEvent = RuntimeEvent;
 	type StakingVisitor = TestStakingVisitor;
+	type OnNodeDeleted = ();
 	type WeightInfo = ();
 }
 
