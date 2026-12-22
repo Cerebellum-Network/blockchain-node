@@ -1833,6 +1833,49 @@ fn only_the_nominated_stash_can_set_node_to_a_node() {
 }
 
 #[test]
+fn a_genesis_bond_uses_up_its_nomination() {
+	let (clusters, nodes, clusters_bonds, nodes_bondes) = build_default_setup();
+	ExtBuilder.build_and_execute(clusters, nodes, clusters_bonds, nodes_bondes.clone(), || {
+		for (stash, _, node, _, _) in &nodes_bondes {
+			assert_eq!(Nodes::<Test>::get(node).as_ref(), Some(stash));
+			assert_eq!(NominatedStash::<Test>::get(node), None);
+		}
+	})
+}
+
+#[test]
+fn set_node_without_a_bond_fails() {
+	let (clusters, nodes, clusters_bonds, nodes_bondes) = setup_with_node_5();
+	ExtBuilder.build_and_execute(clusters, nodes, clusters_bonds, nodes_bondes, || {
+		System::set_block_number(1);
+
+		assert_ok!(nominate_for_node_5(USER_KEY_4, USER_KEY_3));
+		assert_noop!(
+			DdcStaking::set_node(RuntimeOrigin::signed(AccountId::from(USER_KEY_3)), node_5()),
+			Error::<Test>::NotStash
+		);
+	})
+}
+
+#[test]
+fn a_nomination_recorded_under_another_provider_does_not_count_for_set_node() {
+	let (clusters, nodes, clusters_bonds, nodes_bondes) = setup_with_node_5();
+	ExtBuilder.build_and_execute(clusters, nodes, clusters_bonds, nodes_bondes, || {
+		System::set_block_number(1);
+		chill_out_of_cluster(NODE_CONTROLLER_1);
+		NominatedStash::<Test>::insert(
+			node_5(),
+			(AccountId::from(USER_KEY_1), AccountId::from(NODE_STASH_1)),
+		);
+
+		assert_noop!(
+			DdcStaking::set_node(RuntimeOrigin::signed(AccountId::from(NODE_STASH_1)), node_5()),
+			Error::<Test>::StashNotNominated
+		);
+	})
+}
+
+#[test]
 fn stash_controller_and_provider_may_all_differ() {
 	let (clusters, nodes, clusters_bonds, nodes_bondes) = setup_with_node_5();
 	ExtBuilder.build_and_execute(clusters, nodes, clusters_bonds, nodes_bondes, || {

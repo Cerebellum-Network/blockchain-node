@@ -145,13 +145,15 @@ impl<T: polkadot_sdk::frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	// Proof: `DdcStaking::Storages` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	// Storage: `DdcStaking::LeavingStorages` (r:1 w:0)
 	// Proof: `DdcStaking::LeavingStorages` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	// Storage: `DdcStaking::Bonded` (r:1 w:0)
+	// Proof: `DdcStaking::Bonded` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	// Storage: `DdcNodes::StorageNodes` (r:1 w:0)
 	// Proof: `DdcNodes::StorageNodes` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	// Storage: `DdcStaking::NominatedStash` (r:1 w:1)
 	// Proof: `DdcStaking::NominatedStash` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn set_node() -> Weight {
 		Weight::from_parts(25_480_000_u64, 0)
-			.saturating_add(T::DbWeight::get().reads(6_u64))
+			.saturating_add(T::DbWeight::get().reads(7_u64))
 			.saturating_add(T::DbWeight::get().writes(4_u64))
 	}
 	// Storage: `DdcStaking::Ledger` (r:1 w:1)
@@ -331,13 +333,15 @@ impl WeightInfo for () {
 	// Proof: `DdcStaking::Storages` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	// Storage: `DdcStaking::LeavingStorages` (r:1 w:0)
 	// Proof: `DdcStaking::LeavingStorages` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	// Storage: `DdcStaking::Bonded` (r:1 w:0)
+	// Proof: `DdcStaking::Bonded` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	// Storage: `DdcNodes::StorageNodes` (r:1 w:0)
 	// Proof: `DdcNodes::StorageNodes` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	// Storage: `DdcStaking::NominatedStash` (r:1 w:1)
 	// Proof: `DdcStaking::NominatedStash` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn set_node() -> Weight {
 		Weight::from_parts(25_480_000_u64, 0)
-			.saturating_add(RocksDbWeight::get().reads(6_u64))
+			.saturating_add(RocksDbWeight::get().reads(7_u64))
 			.saturating_add(RocksDbWeight::get().writes(4_u64))
 	}
 	// Storage: `DdcStaking::Ledger` (r:1 w:1)

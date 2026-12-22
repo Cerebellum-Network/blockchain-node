@@ -787,7 +787,7 @@ pub mod pallet {
 
 		/// (Re-)set the DDC node of a node operator stash account. Requires to chill first.
 		///
-		/// The dispatch origin for this call must be _Signed_ by the stash, not the controller.
+		/// The dispatch origin for this call must be _Signed_ by a bonded stash, not the controller.
 		#[pallet::call_index(6)]
 		#[pallet::weight(T::WeightInfo::set_node())]
 		pub fn set_node(origin: OriginFor<T>, new_node: NodePubKey) -> DispatchResult {
@@ -810,6 +810,8 @@ pub mod pallet {
 			// Ensure that provider is not about leaving the cluster as it may cause the removal
 			// of an unexpected node after unbonding.
 			ensure!(!<LeavingStorages<T>>::contains_key(&stash), Error::<T>::NodeIsLeaving);
+
+			ensure!(<Bonded<T>>::contains_key(&stash), Error::<T>::NotStash);
 
 			Self::ensure_stash_nominated(&new_node, &stash)?;
 
