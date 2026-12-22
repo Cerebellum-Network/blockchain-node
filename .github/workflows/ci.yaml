@@ -91,9 +91,55 @@ jobs:
                     echo "✅ Manual vulnerability patterns check completed"
 
   # Split cargo check into parallel jobs for faster execution
+  # Decides which heavy jobs this push needs. Only paths known not to be built
+  # can skip a job; anything else, and any doubt, runs everything.
+  changes:
+    name: Detect changes
+    runs-on: ubuntu-24.04
+    outputs:
+      code: ${{ steps.detect.outputs.code }}
+      deposit: ${{ steps.detect.outputs.deposit }}
+      auth: ${{ steps.detect.outputs.auth }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - id: detect
+        name: Classify changed paths
+        shell: bash
+        env:
+          BEFORE: ${{ github.event.before }}
+        run: |
+          set -uo pipefail
+          out() { printf 'code=%s\ndeposit=%s\nauth=%s\n' "$1" "$2" "$3" | tee -a "$GITHUB_OUTPUT"; exit 0; }
+          # dev, staging and master compare with their previous tip. A branch
+          # whose name contains "staging" promotes to staging and compares with
+          # origin/staging; any other branch compares with origin/dev.
+          case "$GITHUB_EVENT_NAME:$GITHUB_REF_NAME" in
+            push:dev|push:staging|push:master) base="$BEFORE" ;;
+            push:*staging*) base=$(git merge-base HEAD origin/staging 2>/dev/null) || out true true true ;;
+            push:*) base=$(git merge-base HEAD origin/dev 2>/dev/null) || out true true true ;;
+            *) out true true true ;;
+          esac
+          [[ -z "$base" || "$base" =~ ^0+$ ]] && out true true true
+          git cat-file -e "${base}^{commit}" 2>/dev/null || out true true true
+          files=$(git diff --no-renames --name-only "$base" HEAD) || out true true true
+          echo "$files"
+          [[ -z "$files" ]] && out false false false
+          # A change to this workflow runs every job it defines.
+          grep -qx '.github/workflows/ci.yaml' <<<"$files" && out true true true
+          NONCODE='^(docs/|\.github/|\.vscode/|\.devcontainer/|\.maintain/|scripts/|tools/|zombienet/)|(^|/)[^/]*\.md$|^(LICENSE|CHANGELOG\.md|\.editorconfig|\.gitguardian\.yaml|\.secrets\.baseline|\.gitignore|\.dockerignore|\.envrc|dprint\.json|docker-compose\.yml|Dockerfile[^/]*|github-checks\.sh|shell\.nix)$'
+          TOOLCHAIN='^(rust-toolchain\.toml|\.cargo/)'
+          code=false; deposit=false; auth=false
+          grep -qvE "$NONCODE" <<<"$files" && code=true
+          grep -qE "^contracts/customer-deposit/|^Cargo\.lock$|$TOOLCHAIN" <<<"$files" && deposit=true
+          grep -qE "^contracts/node-provider-auth-white-list/|^pallets/ddc-clusters/src/test_data/|$TOOLCHAIN" <<<"$files" && auth=true
+          out "$code" "$deposit" "$auth"
+
   check-runtime:
     name: Check Runtime
-    needs: format
+    needs: [format, changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -135,7 +181,8 @@ jobs:
   # so the root jobs do not cover it.
   build-contracts:
     name: Build ink! contracts
-    needs: format
+    needs: [format, changes]
+    if: needs.changes.outputs.deposit == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -189,7 +236,8 @@ jobs:
   # built code from test_data, which must be the code this job builds.
   build-node-provider-auth-contract:
     name: Build node provider auth contract
-    needs: format
+    needs: [format, changes]
+    if: needs.changes.outputs.auth == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
@@ -230,7 +278,8 @@ jobs:
 
   clippy:
     name: Run Clippy
-    needs: format
+    needs: [format, changes]
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -271,7 +320,8 @@ jobs:
 
   tests:
     name: Run tests
-    needs: format
+    needs: [format, changes]
+    if: needs.changes.outputs.code == 'true'
     # The type of runner that the job will run on
     runs-on: ["self-hosted", "cere-network-memory-large"]
     steps:
@@ -337,3 +387,15 @@ jobs:
         with:
           name: tarpaulin coverage
           path: ./tarpaulin-report.xml
+
+  # One check that passes only when every job above succeeded or was skipped.
+  ci-ok:
+    name: CI result
+    if: always()
+    needs: [format, security-audit, changes, check-runtime, build-contracts, build-node-provider-auth-contract, clippy, tests]
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Every job succeeded or was skipped
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+        run: jq -e 'to_entries | all(.value.result == "success" or .value.result == "skipped")' <<<"$NEEDS"
