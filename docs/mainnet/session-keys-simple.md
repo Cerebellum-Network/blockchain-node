@@ -20,10 +20,16 @@ The Mainnet upgrade added a fifth session key, used for DDC verification. Your v
 placeholder for it that cannot sign anything. This replaces it with a real key that your node holds.
 Your other four keys stay exactly as they are.
 
-## When
+## Who does this, and when
 
-After Mainnet's runtime upgrade, planned for **Monday, December 28, 2026**. Before it, the helper refuses and the
-chain does not accept a fifth key.
+At first, only Cere's own 8 validators take part in DDC verification, so only they create this key now.
+They do it after Mainnet's runtime upgrade, planned for **Monday, December 28, 2026**, once Cere has set
+up DDC on Mainnet. Before the upgrade, the helper refuses and the chain does not accept a fifth key.
+
+**Every other validator: nothing to do for this key on December 28.** The upgrade gives your validator
+a placeholder fifth key. With it, your validator keeps producing blocks and keeps its place in the
+active set. Cere adds more validators to DDC verification later and will tell you when to follow this
+guide.
 
 ## Before you start
 
@@ -113,9 +119,8 @@ Look at `session` → `nextKeys` for your stash again. The fifth value must now 
 the other four unchanged. Sessions last 4 hours. The new key is queued at the next session change and
 used from the one after it, so it is in use within about 8 hours of your transaction (at least 4).
 
-This key lets your validator take part in DDC verification. It does so only once your validator is on
-the list of validators allowed to do it, which Cere sets. You do not need to submit anything else. To
-ask about the list, contact us at `<SUPPORT_CHANNEL>`.
+This key lets your validator take part in DDC verification once Cere adds it to the list of validators
+allowed to do it. You do not need to submit anything else.
 
 ## If something goes wrong
 

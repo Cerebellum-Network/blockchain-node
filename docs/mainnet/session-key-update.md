@@ -55,7 +55,14 @@ session.nextKeys; proxy.proxy(real, forceProxyType, call); Session and Proxy kee
 - The upgrade gives every validator the placeholder ddc_verification key "cer!" (0x63657221) followed
   by bytes 4..32 of its stash account (`transform_session_keys`). Nobody holds its secret. The
   runtime's key map ships empty (owner ruling L4), so this includes Cere's own validators: they follow
-  this guide too, first.
+  this guide too, first. The migration (`session_keys::UpgradeSessionKeys`) writes it into NextKeys and
+  QueuedKeys for every stash, with a KeyOwner entry for it.
+- A validator that never calls set_keys keeps the placeholder. Session keys do not gate the staking
+  election, and its BABE, GRANDPA, ImOnline and AuthorityDiscovery keys are untouched, so it keeps
+  producing blocks and stays in the set. It is not an inspector: the ddc-verification inspector set
+  is the session's validators that are on InspectorWhitelist, and the whitelist starts with Cere's 8
+  validators only. Its node's ddc-verification OCW finds no inspector key and stops each pass with
+  an error log line ("Unexpected number of session verification keys"); nothing is submitted.
 - The key type is "cer!" (ddc-primitives DAC_VERIFICATION_KEY_TYPE), sr25519.
 - set_keys is signed by the STASH: ValidatorIdOf = ConvertInto. A call signed by any other account
   fails with DuplicatedKey, because the four copied keys are registered (KeyOwner) to the stash
@@ -80,7 +87,11 @@ PREREQUISITES FOR PUBLISHING THIS GUIDE, IN ORDER
 
 # Cere Mainnet: add your DDC verification session key
 
-Audience: everyone who runs a Cere Mainnet validator. RPC and archive nodes need do nothing.
+Audience: Cere Mainnet validators that take part in DDC verification. At first, that is only Cere's own
+8 validators: they follow this guide after the upgrade, once Cere has set up DDC on Mainnet. Every other
+validator has nothing to do for this key on the upgrade day: it keeps the placeholder key the upgrade
+gives it (see below), and Cere tells it when to follow this guide. RPC and archive nodes need do
+nothing.
 
 Sent: **<SEND_DATE>** <!-- P5 -->, after Mainnet's runtime upgrade, planned for **Monday, December 28, 2026**.
 
@@ -88,8 +99,10 @@ Sent: **<SEND_DATE>** <!-- P5 -->, after Mainnet's runtime upgrade, planned for 
 
 The runtime upgrade added a fifth session key, used by the DDC verification pallet. Your validator was
 given a placeholder for it. Nobody holds the secret of a placeholder, so it cannot sign anything. Your
-validator keeps producing blocks and voting on finality with its other four keys, which have not
-changed. This step replaces the placeholder with a real key that your node holds.
+validator keeps producing blocks, voting on finality and its place in the active set with its other
+four keys, which have not changed. This step replaces the placeholder with a real key that your node
+holds, so that your validator can take part in DDC verification once Cere adds it to the list of
+validators allowed to do it.
 
 Before you start, check that the chain runs the new runtime: `specVersion` in Polkadot.js Apps (top
 left) must be **81000 or higher** <!-- P1 -->. Before that, this procedure does not work.
