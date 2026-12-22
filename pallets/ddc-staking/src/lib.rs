@@ -230,6 +230,11 @@ pub mod pallet {
 	pub type ClusterLedger<T: Config> =
 		StorageMap<_, Blake2_128Concat, T::AccountId, StakingLedger<T::AccountId, BalanceOf<T>, T>>;
 
+	/// Map from DDC node ID to its provider and the stash the provider nominated to bond it.
+	#[pallet::storage]
+	pub type NominatedStash<T: Config> =
+		StorageMap<_, Blake2_128Concat, NodePubKey, (T::AccountId, T::AccountId)>;
+
 	#[pallet::genesis_config]
 	pub struct GenesisConfig<T: Config> {
 		#[allow(clippy::type_complexity)]
@@ -253,6 +258,9 @@ pub mod pallet {
 					T::Currency::free_balance(stash) >= balance,
 					"Stash do not have enough balance to participate in storage network."
 				);
+				let provider = T::NodeManager::get_node_provider_id(node)
+					.expect("Genesis storage node must exist before it is bonded.");
+				NominatedStash::<T>::insert(node, (provider, stash.clone()));
 				assert_ok!(Pallet::<T>::bond(
 					T::RuntimeOrigin::from(Some(stash.clone()).into()),
 					T::Lookup::unlookup(controller.clone()),
@@ -382,6 +390,10 @@ pub mod pallet {
 		BondTransferFailed,
 		/// The old reserve's bonded funds are also frozen by another lock, so they cannot move.
 		BondFundsLockedElsewhere,
+		/// Origin of the call is not the provider of the node.
+		NotNodeProvider,
+		/// The node's provider did not nominate this stash for the node.
+		StashNotNominated,
 	}
 
 	#[pallet::call]
@@ -424,12 +436,12 @@ pub mod pallet {
 				Err(Error::<T>::AlreadyPaired)?
 			}
 
-			// Checks that the node is registered in the network
-			ensure!(T::NodeManager::exists(&node), Error::<T>::NodeIsNotFound);
+			Self::ensure_stash_nominated(&node, &stash)?;
 
 			polkadot_sdk::frame_system::Pallet::<T>::inc_consumers(&stash)
 				.map_err(|_| Error::<T>::BadState)?;
 
+			NominatedStash::<T>::remove(&node);
 			Nodes::<T>::insert(&node, &stash);
 			Providers::<T>::insert(&stash, &node);
 
@@ -799,6 +811,9 @@ pub mod pallet {
 			// of an unexpected node after unbonding.
 			ensure!(!<LeavingStorages<T>>::contains_key(&stash), Error::<T>::NodeIsLeaving);
 
+			Self::ensure_stash_nominated(&new_node, &stash)?;
+
+			NominatedStash::<T>::remove(&new_node);
 			<Nodes<T>>::insert(new_node.clone(), stash.clone());
 			<Providers<T>>::insert(stash, new_node);
 
@@ -967,6 +982,31 @@ pub mod pallet {
 
 			Ok(())
 		}
+
+		/// Nominate the stash that may bond `node`, or remove the nomination with `None`.
+		///
+		/// The dispatch origin for this call must be _Signed_ by the provider of the node.
+		/// `bond` and `set_node` pair a stash with the node only while the node's current
+		/// provider nominates that stash, and each uses the nomination up.
+		#[pallet::call_index(11)]
+		#[pallet::weight(T::WeightInfo::nominate_stash())]
+		pub fn nominate_stash(
+			origin: OriginFor<T>,
+			node: NodePubKey,
+			stash: Option<T::AccountId>,
+		) -> DispatchResult {
+			let caller = ensure_signed(origin)?;
+			let provider = T::NodeManager::get_node_provider_id(&node)
+				.map_err(|_| Error::<T>::NodeIsNotFound)?;
+			ensure!(provider == caller, Error::<T>::NotNodeProvider);
+
+			match stash {
+				Some(stash) => NominatedStash::<T>::insert(&node, (provider, stash)),
+				None => NominatedStash::<T>::remove(&node),
+			}
+
+			Ok(())
+		}
 	}
 
 	impl<T: Config> Pallet<T> {
@@ -1076,6 +1116,17 @@ pub mod pallet {
 		/// Returns true if `who` was removed from `Storages`, otherwise false.
 		pub fn do_remove_storage(who: &T::AccountId) -> bool {
 			Storages::<T>::take(who).is_some()
+		}
+
+		/// Ensure the current provider of `node` nominated `stash` for it.
+		fn ensure_stash_nominated(node: &NodePubKey, stash: &T::AccountId) -> DispatchResult {
+			let provider = T::NodeManager::get_node_provider_id(node)
+				.map_err(|_| Error::<T>::NodeIsNotFound)?;
+			ensure!(
+				NominatedStash::<T>::get(node) == Some((provider, stash.clone())),
+				Error::<T>::StashNotNominated
+			);
+			Ok(())
 		}
 
 		/// Reset the chilling block for a controller.
@@ -1201,6 +1252,16 @@ pub mod pallet {
 
 		fn backs_cluster_bond(account: &T::AccountId) -> bool {
 			<ClusterBonded<T>>::contains_key(account)
+		}
+	}
+
+	impl<T: Config> pallet_ddc_nodes::OnNodeDeleted for Pallet<T> {
+		fn on_node_deleted(node_pub_key: &NodePubKey) {
+			NominatedStash::<T>::remove(node_pub_key);
+		}
+
+		fn on_node_deleted_weight() -> Weight {
+			T::DbWeight::get().writes(1)
 		}
 	}
 

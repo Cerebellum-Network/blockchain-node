@@ -58,6 +58,7 @@ benchmarks! {
 				p2p_port: 15000u16,
 			})
 		)?;
+		DdcStaking::<T>::nominate_stash(RawOrigin::Signed(stash.clone()).into(), node.clone(), Some(stash.clone()))?;
 		let amount = T::Currency::minimum_balance() * 10u32.into();
 		whitelist_account!(stash);
 	}: _(RawOrigin::Signed(stash.clone()), controller_lookup, node.clone(), amount)
@@ -141,10 +142,43 @@ benchmarks! {
 	set_node {
 		let (stash, _, _) = create_stash_controller_node::<T>(USER_SEED, 100)?;
 		let new_node = NodePubKey::StoragePubKey(StorageNodePubKey::new([1; 32]));
+		T::NodeManager::create_node(
+			new_node.clone(),
+			stash.clone(),
+			NodeParams::StorageParams(StorageNodeParams {
+				mode: StorageNodeMode::Storage,
+				host: vec![1u8; 255],
+				http_port: 35000u16,
+				grpc_port: 25000u16,
+				p2p_port: 15000u16,
+			})
+		)?;
+		DdcStaking::<T>::nominate_stash(RawOrigin::Signed(stash.clone()).into(), new_node.clone(), Some(stash.clone()))?;
 		whitelist_account!(stash);
 	}: _(RawOrigin::Signed(stash), new_node.clone())
 	verify {
 		assert!(Nodes::<T>::contains_key(&new_node));
+	}
+
+	nominate_stash {
+		let provider = create_funded_user::<T>("provider", USER_SEED, 100);
+		let stash = create_funded_user::<T>("stash", USER_SEED, 100);
+		let node = NodePubKey::StoragePubKey(StorageNodePubKey::new([0; 32]));
+		T::NodeManager::create_node(
+			node.clone(),
+			provider.clone(),
+			NodeParams::StorageParams(StorageNodeParams {
+				mode: StorageNodeMode::Storage,
+				host: vec![1u8; 255],
+				http_port: 35000u16,
+				grpc_port: 25000u16,
+				p2p_port: 15000u16,
+			})
+		)?;
+		whitelist_account!(provider);
+	}: _(RawOrigin::Signed(provider.clone()), node.clone(), Some(stash.clone()))
+	verify {
+		assert_eq!(NominatedStash::<T>::get(&node), Some((provider, stash)));
 	}
 
 	fast_chill {
