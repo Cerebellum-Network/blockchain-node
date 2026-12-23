@@ -4529,8 +4529,8 @@ dependencies = [
 
 [[package]]
 name = "ddc-api"
-version = "7.3.3"
-source = "git+https://github.com/Cerebellum-Network/ddc-api.git?branch=dev#1fced74cf1c4675e69c80cc81209e76b971f9b93"
+version = "8.8.0"
+source = "git+https://github.com/Cerebellum-Network/ddc-api.git?branch=dev#86777e637410f0b83a07263fdf581b0ce58a1fa4"
 dependencies = [
  "blake2 0.10.6",
  "blake3",
@@ -4551,8 +4551,8 @@ dependencies = [
 
 [[package]]
 name = "ddc-dac-host"
-version = "0.1.1"
-source = "git+https://github.com/Cerebellum-Network/ddc-dac-host.git?branch=dev#83081bb4f4b388560ee9012d097a944b2bdf39a2"
+version = "8.8.0"
+source = "git+https://github.com/Cerebellum-Network/ddc-dac-host.git?branch=dev#7b8e02cf052679b66c632d2b1c4c989a1696d17f"
 dependencies = [
  "ddc-api",
  "log",
@@ -4566,8 +4566,8 @@ dependencies = [
 
 [[package]]
 name = "ddc-primitives"
-version = "7.3.4"
-source = "git+https://github.com/Cerebellum-Network/ddc-primitives.git?branch=dev#54216ebc41f79efeb10696939eba1b03952993de"
+version = "8.8.0"
+source = "git+https://github.com/Cerebellum-Network/ddc-primitives.git?branch=dev#1f11f3a750c92662d84e2a71e699eb6e1e9255df"
 dependencies = [
  "blake2 0.10.6",
  "hex",
@@ -10241,8 +10241,8 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-payouts"
-version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=dev#4dd9a12b6e60e1e6dba77465fec0fb7e7eab85ec"
+version = "8.8.0"
+source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=dev#7cf314b1a6b8b4830f21a3a8f663cdcfe0681bef"
 dependencies = [
  "array-bytes 6.2.3",
  "byte-unit",
@@ -10287,8 +10287,8 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-verification"
-version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=dev#227d78809099254d10c0e3f0a93e77c02cf3d2f9"
+version = "8.8.0"
+source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=dev#fff00a57841f1a36b28f499d395dc41cf9c5fd3c"
 dependencies = [
  "array-bytes 6.2.3",
  "base64ct",
