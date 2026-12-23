@@ -1129,7 +1129,7 @@ where
 			polkadot_sdk::pallet_transaction_payment::ChargeTransactionPayment::<Runtime>::from(
 				tip,
 			),
-			// frame_metadata_hash_extension commented out — coupled to hyperbridge for now.
+			polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash::<Runtime>::new(false),
 			polkadot_sdk::frame_system::WeightReclaim::<Runtime>::new(),
 		);
 		let raw_payload = SignedPayload::new(call, tx_ext)
@@ -2143,7 +2143,7 @@ pub type TxExtension = (
 	polkadot_sdk::frame_system::CheckNonce<Runtime>,
 	polkadot_sdk::frame_system::CheckWeight<Runtime>,
 	polkadot_sdk::pallet_transaction_payment::ChargeTransactionPayment<Runtime>,
-	// polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
+	polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
 	polkadot_sdk::frame_system::WeightReclaim<Runtime>,
 );
 
@@ -2160,10 +2160,7 @@ parameter_types! {
 	pub const MaxPoolsToMigrate: u32 = 250;
 }
 
-type Migrations = (
-	pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>,
-	pallet_ddc_staking::migrations::remove_unbonded_node_pairs::RemoveUnbondedNodePairs<Runtime>,
-);
+type Migrations = ();
 
 /// Executive: handles dispatch to the various modules.
 pub type Executive = polkadot_sdk::frame_executive::Executive<
