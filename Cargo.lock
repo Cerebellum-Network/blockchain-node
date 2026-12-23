@@ -4529,8 +4529,8 @@ dependencies = [
 
 [[package]]
 name = "ddc-api"
-version = "7.3.3"
-source = "git+https://github.com/Cerebellum-Network/ddc-api.git?branch=staging#25b08bfef522e0d8dfabd01b8a0626b3912f2453"
+version = "8.8.0"
+source = "git+https://github.com/Cerebellum-Network/ddc-api.git?branch=staging#571d534bc909cc27d25b0f32df6d04c16b40cd10"
 dependencies = [
  "blake2 0.10.6",
  "blake3",
@@ -4551,8 +4551,8 @@ dependencies = [
 
 [[package]]
 name = "ddc-dac-host"
-version = "0.1.1"
-source = "git+https://github.com/Cerebellum-Network/ddc-dac-host.git?branch=staging#6bc4229f46bf352246714bc890ca5b4d75d1c34b"
+version = "8.8.0"
+source = "git+https://github.com/Cerebellum-Network/ddc-dac-host.git?branch=staging#071e9460fbf54c72229b40262011a164380cbee4"
 dependencies = [
  "ddc-api",
  "log",
@@ -4566,8 +4566,8 @@ dependencies = [
 
 [[package]]
 name = "ddc-primitives"
-version = "7.3.4"
-source = "git+https://github.com/Cerebellum-Network/ddc-primitives.git?branch=staging#65705690bea81d4c661ba725ef5c09c89b89cf93"
+version = "8.8.0"
+source = "git+https://github.com/Cerebellum-Network/ddc-primitives.git?branch=staging#f417fd9ba0e87754e68ada494cbc3eecea75155e"
 dependencies = [
  "blake2 0.10.6",
  "hex",
@@ -10241,8 +10241,8 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-payouts"
-version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=staging#0a8d1507056d6985900b565eeaea578e4016a378"
+version = "8.8.0"
+source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=staging#7d0bc624547ea9cb391cd78e6fc577dd1aabbab1"
 dependencies = [
  "array-bytes 6.2.3",
  "byte-unit",
@@ -10287,8 +10287,8 @@ dependencies = [
 
 [[package]]
 name = "pallet-ddc-verification"
-version = "8.0.2"
-source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=staging#f3d112ef63557bff9c1d6d00bda53a5589f0fac4"
+version = "8.8.0"
+source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=staging#7615e9e89621befeba6d4f669803d57c78caa089"
 dependencies = [
  "array-bytes 6.2.3",
  "base64ct",

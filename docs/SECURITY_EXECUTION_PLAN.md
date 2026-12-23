@@ -228,7 +228,7 @@ timeout-minutes: 60
     "strict": true,
     "contexts": [
       "Check Lints",
-      "Check Runtime", 
+      "Cargo check", 
       "Run Clippy",
       "Run tests",
       "Security Audit"
