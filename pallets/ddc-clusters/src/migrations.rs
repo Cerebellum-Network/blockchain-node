@@ -1271,6 +1271,7 @@ pub mod v7 {
 ///   v2's `unit_per_*` are CERE planck and v7's costs are atto-USD (Root sets real prices later); and
 ///   `customer_deposit_contract` is the zero account (set later by Root);
 /// - ClustersNodes already have the v7 layout; they are checked, not rewritten.
+///
 /// Nothing is written unless every entry of all three maps decodes with all of its bytes consumed.
 pub mod v2_v7 {
 	use ddc_primitives::{ClusterNodeState, ClusterProtocolParams};
@@ -1288,6 +1289,12 @@ pub mod v2_v7 {
 	pub const UNSET_COST: u128 = 0;
 
 	type OldParams<T> = v3::ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>;
+	#[cfg(feature = "try-runtime")]
+	type Snapshot<T> = (
+		Vec<(ClusterId, v2::Cluster<<T as polkadot_sdk::frame_system::Config>::AccountId>)>,
+		Vec<(ClusterId, OldParams<T>)>,
+		u64,
+	);
 	type NewParams<T> = ClusterProtocolParams<
 		BalanceOf<T>,
 		BlockNumberFor<T>,
@@ -1429,11 +1436,8 @@ pub mod v2_v7 {
 
 		#[cfg(feature = "try-runtime")]
 		fn post_upgrade(state: Vec<u8>) -> Result<(), polkadot_sdk::sp_runtime::DispatchError> {
-			let before: Option<(
-				Vec<(ClusterId, v2::Cluster<T::AccountId>)>,
-				Vec<(ClusterId, OldParams<T>)>,
-				u64,
-			)> = Decode::decode(&mut &state[..]).map_err(|_| "pre_upgrade state does not decode")?;
+			let before: Option<Snapshot<T>> =
+				Decode::decode(&mut &state[..]).map_err(|_| "pre_upgrade state does not decode")?;
 			let Some((clusters, params, nodes)) = before else {
 				return Ok(());
 			};

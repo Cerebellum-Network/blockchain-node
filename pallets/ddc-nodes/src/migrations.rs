@@ -980,7 +980,7 @@ pub mod v0_v3 {
 		fn a_v0_node_reads_as_deleted_before_the_migration_and_as_a_cluster_member_after() {
 			ExtBuilder.build_and_execute(|| {
 				let old = devnet_node();
-				store(&[old.clone()]);
+				store(core::slice::from_ref(&old));
 				let key = NodePubKey::StoragePubKey(old.pub_key.clone());
 
 				assert!(!<Pallet<Test> as NodeManager<AccountId32>>::exists(&key));
