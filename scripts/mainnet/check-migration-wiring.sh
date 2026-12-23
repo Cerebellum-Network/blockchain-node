@@ -13,7 +13,9 @@ readonly RELEASE_MARKERS='session_keys::|mainnet_switch::|legacy_billing::|hold_
 readonly RELEASE_TUPLE='session_keys::UpgradeSessionKeys<session_keys::DdcVerificationKeyMap>
 mainnet_switch::MainnetSwitch
 pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>
-mainnet_switch::InitNewPallets'
+mainnet_switch::InitNewPallets
+pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>
+pallet_ddc_staking::migrations::remove_unbonded_node_pairs::RemoveUnbondedNodePairs<Runtime>'
 readonly FORBIDDEN_IN_RELEASE='Unreleased|pallet_ddc_payouts::migrations::|migrations::UpgradeSessionKeys'
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
