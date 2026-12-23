@@ -25,11 +25,12 @@ use polkadot_sdk::frame_support::{
 	traits::{
 		fungibles::{self, Dust, Unbalanced},
 		tokens::{DepositConsequence, Fortitude, Preservation, Provenance, WithdrawConsequence},
-		Get,
+		EitherOfDiverse, Get,
 	},
 	weights::WeightToFee,
 };
 use polkadot_sdk::frame_system::EnsureRoot;
+use polkadot_sdk::pallet_collective::EnsureMembers;
 use polkadot_sdk::sp_core::H256;
 use polkadot_sdk::sp_runtime::{DispatchError, DispatchResult, Weight};
 
@@ -41,14 +42,15 @@ parameter_types! {
 	pub const HostStateMachine: StateMachine = StateMachine::Substrate(*b"cere");
 }
 
-// Hyperbridge parachain on Kusama (paraId 4009) — the Gargantua v2 testnet
-// coprocessor. The `cere` runtime ships from the `staging` branch, which
-// deploys to testnet (not mainnet), so it targets the Kusama-based Hyperbridge
-// testnet rather than Nexus on Polkadot (paraId 3367).
+// Coprocessor is the trusted state-machine that pallet-ismp uses both for
+// addressing outgoing requests and for gating the withdrawal-source check on
+// incoming coprocessor-originated messages. For cere mainnet this is the
+// Hyperbridge parachain on Polkadot (paraId 3367); preserved from the runtime
+// baseline that predates the polkadot-sdk umbrella swap.
 pub struct Coprocessor;
 impl Get<Option<StateMachine>> for Coprocessor {
 	fn get() -> Option<StateMachine> {
-		Some(StateMachine::Kusama(4009))
+		Some(StateMachine::Polkadot(3367))
 	}
 }
 
@@ -63,7 +65,8 @@ impl WeightToFee for IsmpWeightToFee {
 }
 
 impl pallet_ismp::Config for Runtime {
-	type AdminOrigin = EnsureRoot<AccountId>;
+	type AdminOrigin =
+		EitherOfDiverse<EnsureRoot<AccountId>, EnsureMembers<AccountId, TechCommCollective, 3>>;
 	type HostStateMachine = HostStateMachine;
 	type Coprocessor = Coprocessor;
 	type TimestampProvider = Timestamp;
@@ -85,7 +88,8 @@ impl pallet_ismp::Config for Runtime {
 impl ismp_grandpa::Config for Runtime {
 	type IsmpHost = pallet_ismp::Pallet<Runtime>;
 	type WeightInfo = crate::weights::ismp_grandpa::WeightInfo<Runtime>;
-	type RootOrigin = EnsureRoot<AccountId>;
+	type RootOrigin =
+		EitherOfDiverse<EnsureRoot<AccountId>, EnsureMembers<AccountId, TechCommCollective, 3>>;
 }
 
 parameter_types! {
@@ -107,7 +111,8 @@ impl pallet_hyper_fungible_token::Config for Runtime {
 	type Assets = MockAssets;
 	type NativeCurrency = Balances;
 	type NativeAssetId = HftNativeAssetId;
-	type CreateOrigin = EnsureRoot<AccountId>;
+	type CreateOrigin =
+		EitherOfDiverse<EnsureRoot<AccountId>, EnsureMembers<AccountId, TechCommCollective, 3>>;
 	type Decimals = HftDecimals;
 	type EvmToSubstrate = ();
 	type WeightInfo = ();
@@ -242,3 +247,31 @@ impl IsmpRouter for Router {
 // Silence unused-import warning when DispatchResult isn't referenced above.
 #[allow(dead_code)]
 type _Unused = (DispatchResult,);
+
+// Mainnet-only values (Testnet keeps Kusama 4009 and Root-only origins): a staging -> master promotion that
+// takes staging's file fails these.
+#[cfg(test)]
+mod tests {
+	use core::any::TypeId;
+
+	use super::*;
+
+	type RootOrThreeTechComm =
+		EitherOfDiverse<EnsureRoot<AccountId>, EnsureMembers<AccountId, TechCommCollective, 3>>;
+
+	#[test]
+	fn the_coprocessor_is_hyperbridge_on_polkadot() {
+		assert_eq!(Coprocessor::get(), Some(StateMachine::Polkadot(3367)));
+	}
+
+	#[test]
+	fn ismp_origins_are_root_or_three_tech_comm_members() {
+		let expected = TypeId::of::<RootOrThreeTechComm>();
+		assert_eq!(TypeId::of::<<Runtime as pallet_ismp::Config>::AdminOrigin>(), expected);
+		assert_eq!(TypeId::of::<<Runtime as ismp_grandpa::Config>::RootOrigin>(), expected);
+		assert_eq!(
+			TypeId::of::<<Runtime as pallet_hyper_fungible_token::Config>::CreateOrigin>(),
+			expected
+		);
+	}
+}
