@@ -39,7 +39,6 @@ use polkadot_sdk::frame_support::traits::fungible::Balanced;
 //use polkadot_sdk::pallet_treasury::{PositiveImbalanceOf, NegativeImbalanceOf};
 use polkadot_sdk::pallet_balances::WeightInfo;
 extern crate alloc;
-pub use pallet_chainbridge;
 pub use pallet_ddc_clusters;
 pub use pallet_ddc_customers;
 pub use pallet_ddc_nodes;
@@ -101,7 +100,6 @@ use polkadot_sdk::sp_core::{
 	OpaqueMetadata,
 };
 use polkadot_sdk::sp_inherents::{CheckInherentsResult, InherentData};
-use polkadot_sdk::sp_io::hashing::blake2_128;
 #[cfg(any(feature = "std", test))]
 pub use polkadot_sdk::sp_runtime::BuildStorage;
 use polkadot_sdk::sp_runtime::{
@@ -1285,47 +1283,6 @@ impl polkadot_sdk::pallet_vesting::Config for Runtime {
 }
 
 parameter_types! {
-	pub const ChainId: u8 = 1;
-	pub const ProposalLifetime: BlockNumber = 1000;
-	pub BridgeAccountId: AccountId = AccountIdConversion::<AccountId>::into_account_truncating(&pallet_chainbridge::MODULE_ID);
-}
-
-/// Configure the send data pallet
-impl pallet_chainbridge::Config for Runtime {
-	type RuntimeEvent = RuntimeEvent;
-	type AdminOrigin = polkadot_sdk::frame_system::EnsureRoot<Self::AccountId>;
-	type Proposal = RuntimeCall;
-	type ChainIdentity = ChainId;
-	type ProposalLifetime = ProposalLifetime;
-	type BridgeAccountId = BridgeAccountId;
-	type WeightInfo = pallet_chainbridge::weights::SubstrateWeight<Runtime>;
-}
-
-parameter_types! {
-	pub HashId: pallet_chainbridge::ResourceId = pallet_chainbridge::derive_resource_id(1, &blake2_128(b"hash"));
-	// Note: Chain ID is 0 indicating this is native to another chain
-	pub NativeTokenId: pallet_chainbridge::ResourceId = pallet_chainbridge::derive_resource_id(0, &blake2_128(b"DAV"));
-
-	pub NFTTokenId: pallet_chainbridge::ResourceId = pallet_chainbridge::derive_resource_id(1, &blake2_128(b"NFT"));
-}
-
-impl pallet_erc721::Config for Runtime {
-	type RuntimeEvent = RuntimeEvent;
-	type Identifier = NFTTokenId;
-	type WeightInfo = pallet_erc721::weights::SubstrateWeight<Runtime>;
-}
-
-impl pallet_erc20::Config for Runtime {
-	type RuntimeEvent = RuntimeEvent;
-	type BridgeOrigin = pallet_chainbridge::EnsureBridge<Runtime>;
-	type Currency = polkadot_sdk::pallet_balances::Pallet<Runtime>;
-	type HashId = HashId;
-	type NativeTokenId = NativeTokenId;
-	type Erc721Id = NFTTokenId;
-	type WeightInfo = pallet_erc20::weights::SubstrateWeight<Runtime>;
-}
-
-parameter_types! {
 	pub const DelegatedStakingPalletId: PalletId = PalletId(*b"py/dlstk");
 	pub const SlashRewardFraction: Perbill = Perbill::from_percent(1);
 }
@@ -2041,15 +1998,6 @@ mod runtime {
 	#[runtime::pallet_index(31)]
 	pub type FastUnstake = polkadot_sdk::pallet_fast_unstake::Pallet<Runtime>;
 
-	#[runtime::pallet_index(32)]
-	pub type ChainBridge = pallet_chainbridge::Pallet<Runtime>;
-
-	#[runtime::pallet_index(33)]
-	pub type Erc721 = pallet_erc721::Pallet<Runtime>;
-
-	#[runtime::pallet_index(34)]
-	pub type Erc20 = pallet_erc20::Pallet<Runtime>;
-
 	#[runtime::pallet_index(35)]
 	pub type DdcStaking = pallet_ddc_staking::Pallet<Runtime>;
 
@@ -2160,7 +2108,26 @@ parameter_types! {
 	pub const MaxPoolsToMigrate: u32 = 250;
 }
 
-type Migrations = ();
+type Migrations = (RemoveChainBridge, RemoveErc721, RemoveErc20);
+
+parameter_types! {
+	pub const ChainBridgePalletName: &'static str = "ChainBridge";
+	pub const Erc721PalletName: &'static str = "Erc721";
+	pub const Erc20PalletName: &'static str = "Erc20";
+}
+
+type RemoveChainBridge = polkadot_sdk::frame_support::migrations::RemovePallet<
+	ChainBridgePalletName,
+	<Runtime as polkadot_sdk::frame_system::Config>::DbWeight,
+>;
+type RemoveErc721 = polkadot_sdk::frame_support::migrations::RemovePallet<
+	Erc721PalletName,
+	<Runtime as polkadot_sdk::frame_system::Config>::DbWeight,
+>;
+type RemoveErc20 = polkadot_sdk::frame_support::migrations::RemovePallet<
+	Erc20PalletName,
+	<Runtime as polkadot_sdk::frame_system::Config>::DbWeight,
+>;
 
 /// Executive: handles dispatch to the various modules.
 pub type Executive = polkadot_sdk::frame_executive::Executive<

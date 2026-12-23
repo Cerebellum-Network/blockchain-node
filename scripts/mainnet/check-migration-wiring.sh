@@ -15,7 +15,10 @@ mainnet_switch::MainnetSwitch
 pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>
 mainnet_switch::InitNewPallets
 pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>
-pallet_ddc_staking::migrations::remove_unbonded_node_pairs::RemoveUnbondedNodePairs<Runtime>'
+pallet_ddc_staking::migrations::remove_unbonded_node_pairs::RemoveUnbondedNodePairs<Runtime>
+RemoveChainBridge
+RemoveErc721
+RemoveErc20'
 readonly FORBIDDEN_IN_RELEASE='Unreleased|pallet_ddc_payouts::migrations::|migrations::UpgradeSessionKeys'
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
