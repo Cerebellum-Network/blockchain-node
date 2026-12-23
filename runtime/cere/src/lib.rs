@@ -121,6 +121,7 @@ pub mod hold_reindex;
 pub mod impls;
 pub mod legacy_billing;
 pub mod mainnet_switch;
+pub mod pool3_fix;
 pub mod scheduler_cleanup;
 pub mod session_keys;
 /// Constant values used within the runtime.
@@ -2147,6 +2148,7 @@ type Migrations = (
 	RemoveChainBridge,
 	RemoveErc721,
 	RemoveErc20,
+	pool3_fix::FixPool3AgentLedger,
 );
 
 parameter_types! {
