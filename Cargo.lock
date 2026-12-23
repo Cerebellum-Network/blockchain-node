@@ -2562,7 +2562,6 @@ dependencies = [
  "ismp-grandpa",
  "log",
  "orml-oracle",
- "pallet-chainbridge",
  "pallet-ddc-clusters",
  "pallet-ddc-clusters-gov",
  "pallet-ddc-customers",
@@ -2570,8 +2569,6 @@ dependencies = [
  "pallet-ddc-payouts",
  "pallet-ddc-staking",
  "pallet-ddc-verification",
- "pallet-erc20",
- "pallet-erc721",
  "pallet-fee-handler",
  "pallet-hyper-fungible-token",
  "pallet-ismp",
@@ -2609,7 +2606,6 @@ dependencies = [
  "ismp-grandpa",
  "log",
  "orml-oracle",
- "pallet-chainbridge",
  "pallet-ddc-clusters",
  "pallet-ddc-clusters-gov",
  "pallet-ddc-customers",
@@ -2617,8 +2613,6 @@ dependencies = [
  "pallet-ddc-payouts",
  "pallet-ddc-staking",
  "pallet-ddc-verification",
- "pallet-erc20",
- "pallet-erc721",
  "pallet-fee-handler",
  "pallet-hyper-fungible-token",
  "pallet-ismp",
@@ -9919,15 +9913,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "pallet-chainbridge"
-version = "8.8.0"
-dependencies = [
- "parity-scale-codec",
- "polkadot-sdk",
- "scale-info",
-]
-
-[[package]]
 name = "pallet-child-bounties"
 version = "44.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -10478,27 +10463,6 @@ dependencies = [
  "sp-npos-elections",
  "sp-runtime",
  "sp-staking",
-]
-
-[[package]]
-name = "pallet-erc20"
-version = "8.8.0"
-dependencies = [
- "pallet-chainbridge",
- "pallet-erc721",
- "parity-scale-codec",
- "polkadot-sdk",
- "scale-info",
-]
-
-[[package]]
-name = "pallet-erc721"
-version = "8.8.0"
-dependencies = [
- "pallet-chainbridge",
- "parity-scale-codec",
- "polkadot-sdk",
- "scale-info",
 ]
 
 [[package]]
