@@ -3,7 +3,8 @@ name: Try-Runtime Check
 # Dry-runs the runtime upgrade against real chain state. The target is derived
 # from the PR's base branch rather than hardcoded, so dev and staging can share
 # one identical ci.yaml: a PR into staging is checked against testnet with the
-# cere runtime, anything else against devnet with the cere-dev runtime.
+# cere runtime, a PR into master or a push to master against mainnet with the
+# cere runtime (blocking), anything else against devnet with the cere-dev runtime.
 # A manual run picks the network explicitly -- workflow_dispatch has no base_ref,
 # so without the input every manual run silently targeted devnet.
 #
@@ -13,7 +14,16 @@ name: Try-Runtime Check
 
 on:
   pull_request:
-    branches: [dev, staging]
+    branches: [dev, staging, master]
+    paths:
+      - 'runtime/**'
+      - 'pallets/**'
+      - 'node/**'
+      - 'Cargo.lock'
+      - 'Cargo.toml'
+      - '.github/workflows/check-try-runtime.yaml'
+  push:
+    branches: [master]
     paths:
       - 'runtime/**'
       - 'pallets/**'
@@ -31,6 +41,7 @@ on:
         options:
           - devnet
           - testnet
+          - mainnet
 
 env:
   # Feed the GH_READ_TOKEN rewrite to git through its environment form rather
@@ -51,7 +62,8 @@ jobs:
   check-try-runtime:
     name: Try-Runtime Check
     runs-on: ubuntu-24.04
-    continue-on-error: true
+    # Advisory on devnet/testnet; a failing mainnet check fails the run.
+    continue-on-error: ${{ !(github.base_ref == 'master' || github.ref == 'refs/heads/master' || inputs.network == 'mainnet') }}
     steps:
       - uses: actions/checkout@v4
         with:
@@ -69,16 +81,25 @@ jobs:
       - name: Pick network and runtime
         id: target
         run: |
-          # Manual runs choose; PRs derive it from the base branch.
+          # Manual runs choose; PRs derive it from the base branch, pushes from the branch.
           NETWORK="${{ inputs.network }}"
           if [ -z "$NETWORK" ]; then
             if [ "${{ github.base_ref }}" = "staging" ]; then
               NETWORK=testnet
+            elif [ "${{ github.base_ref }}" = "master" ] || [ "${{ github.ref }}" = "refs/heads/master" ]; then
+              NETWORK=mainnet
             else
               NETWORK=devnet
             fi
           fi
-          if [ "$NETWORK" = "testnet" ]; then
+          if [ "$NETWORK" = "mainnet" ]; then
+            {
+              echo "uri=wss://archive.mainnet.cere.network:443"
+              echo "wasm=./target/release/wbuild/cere-runtime/cere_runtime.compact.compressed.wasm"
+              echo "package=cere-runtime"
+              echo "network=mainnet"
+            } >> "$GITHUB_OUTPUT"
+          elif [ "$NETWORK" = "testnet" ]; then
             {
               echo "uri=wss://archive.testnet.cere.network:443"
               echo "wasm=./target/release/wbuild/cere-runtime/cere_runtime.compact.compressed.wasm"
