@@ -37,6 +37,7 @@ pub trait WeightInfo {
 	fn bond_cluster() -> Weight;
 	fn unbond_cluster() -> Weight;
 	fn withdraw_unbonded_cluster() -> Weight;
+	fn nominate_stash() -> Weight;
 }
 
 /// Weights for pallet_ddc_staking using the Substrate node and recommended hardware.
@@ -56,10 +57,12 @@ impl<T: polkadot_sdk::frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	// Proof: `Balances::Locks` (`max_values`: None, `max_size`: Some(1299), added: 3774, mode: `MaxEncodedLen`)
 	// Storage: `Balances::Freezes` (r:1 w:0)
 	// Proof: `Balances::Freezes` (`max_values`: None, `max_size`: Some(67), added: 2542, mode: `MaxEncodedLen`)
+	// Storage: `DdcStaking::NominatedStash` (r:1 w:1)
+	// Proof: `DdcStaking::NominatedStash` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn bond() -> Weight {
 		Weight::from_parts(62_970_000_u64, 0)
-			.saturating_add(T::DbWeight::get().reads(7_u64))
-			.saturating_add(T::DbWeight::get().writes(5_u64))
+			.saturating_add(T::DbWeight::get().reads(8_u64))
+			.saturating_add(T::DbWeight::get().writes(6_u64))
 	}
 	// Storage: `DdcStaking::Ledger` (r:1 w:1)
 	// Proof: `DdcStaking::Ledger` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -142,10 +145,16 @@ impl<T: polkadot_sdk::frame_system::Config> WeightInfo for SubstrateWeight<T> {
 	// Proof: `DdcStaking::Storages` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	// Storage: `DdcStaking::LeavingStorages` (r:1 w:0)
 	// Proof: `DdcStaking::LeavingStorages` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	// Storage: `DdcStaking::Bonded` (r:1 w:0)
+	// Proof: `DdcStaking::Bonded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	// Storage: `DdcNodes::StorageNodes` (r:1 w:0)
+	// Proof: `DdcNodes::StorageNodes` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	// Storage: `DdcStaking::NominatedStash` (r:1 w:1)
+	// Proof: `DdcStaking::NominatedStash` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn set_node() -> Weight {
 		Weight::from_parts(25_480_000_u64, 0)
-			.saturating_add(T::DbWeight::get().reads(4_u64))
-			.saturating_add(T::DbWeight::get().writes(3_u64))
+			.saturating_add(T::DbWeight::get().reads(7_u64))
+			.saturating_add(T::DbWeight::get().writes(4_u64))
 	}
 	// Storage: `DdcStaking::Ledger` (r:1 w:1)
 	// Proof: `DdcStaking::Ledger` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -209,6 +218,15 @@ impl<T: polkadot_sdk::frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(5_u64))
 			.saturating_add(T::DbWeight::get().writes(4_u64))
 	}
+	// Storage: `DdcNodes::StorageNodes` (r:1 w:0)
+	// Proof: `DdcNodes::StorageNodes` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	// Storage: `DdcStaking::NominatedStash` (r:0 w:1)
+	// Proof: `DdcStaking::NominatedStash` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	fn nominate_stash() -> Weight {
+		Weight::from_parts(25_480_000_u64, 0)
+			.saturating_add(T::DbWeight::get().reads(1_u64))
+			.saturating_add(T::DbWeight::get().writes(1_u64))
+	}
 }
 
 // For backwards compatibility and tests
@@ -227,10 +245,12 @@ impl WeightInfo for () {
 	// Proof: `Balances::Locks` (`max_values`: None, `max_size`: Some(1299), added: 3774, mode: `MaxEncodedLen`)
 	// Storage: `Balances::Freezes` (r:1 w:0)
 	// Proof: `Balances::Freezes` (`max_values`: None, `max_size`: Some(67), added: 2542, mode: `MaxEncodedLen`)
+	// Storage: `DdcStaking::NominatedStash` (r:1 w:1)
+	// Proof: `DdcStaking::NominatedStash` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn bond() -> Weight {
 		Weight::from_parts(62_970_000_u64, 0)
-			.saturating_add(RocksDbWeight::get().reads(7_u64))
-			.saturating_add(RocksDbWeight::get().writes(5_u64))
+			.saturating_add(RocksDbWeight::get().reads(8_u64))
+			.saturating_add(RocksDbWeight::get().writes(6_u64))
 	}
 	// Storage: `DdcStaking::Ledger` (r:1 w:1)
 	// Proof: `DdcStaking::Ledger` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -313,10 +333,16 @@ impl WeightInfo for () {
 	// Proof: `DdcStaking::Storages` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	// Storage: `DdcStaking::LeavingStorages` (r:1 w:0)
 	// Proof: `DdcStaking::LeavingStorages` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	// Storage: `DdcStaking::Bonded` (r:1 w:0)
+	// Proof: `DdcStaking::Bonded` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	// Storage: `DdcNodes::StorageNodes` (r:1 w:0)
+	// Proof: `DdcNodes::StorageNodes` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	// Storage: `DdcStaking::NominatedStash` (r:1 w:1)
+	// Proof: `DdcStaking::NominatedStash` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	fn set_node() -> Weight {
 		Weight::from_parts(25_480_000_u64, 0)
-			.saturating_add(RocksDbWeight::get().reads(4_u64))
-			.saturating_add(RocksDbWeight::get().writes(3_u64))
+			.saturating_add(RocksDbWeight::get().reads(7_u64))
+			.saturating_add(RocksDbWeight::get().writes(4_u64))
 	}
 	// Storage: `DdcStaking::Ledger` (r:1 w:1)
 	// Proof: `DdcStaking::Ledger` (`max_values`: None, `max_size`: None, mode: `Measured`)
@@ -379,5 +405,14 @@ impl WeightInfo for () {
 		Weight::from_parts(109_560_000_u64, 0)
 			.saturating_add(RocksDbWeight::get().reads(5_u64))
 			.saturating_add(RocksDbWeight::get().writes(4_u64))
+	}
+	// Storage: `DdcNodes::StorageNodes` (r:1 w:0)
+	// Proof: `DdcNodes::StorageNodes` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	// Storage: `DdcStaking::NominatedStash` (r:0 w:1)
+	// Proof: `DdcStaking::NominatedStash` (`max_values`: None, `max_size`: None, mode: `Measured`)
+	fn nominate_stash() -> Weight {
+		Weight::from_parts(25_480_000_u64, 0)
+			.saturating_add(RocksDbWeight::get().reads(1_u64))
+			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
 }

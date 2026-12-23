@@ -607,6 +607,12 @@ mask_words() {
 		  else print w }'
 }
 
+drop_removed_no_telemetry() {
+	# the running command without --no-telemetry when the rendered one has none: a recreate may turn telemetry on
+	if printf '%s' "$2" | tr ' ' '\n' | grep -qx -- "--no-telemetry"; then printf '%s' "$1"
+	else printf '%s' "$1" | sed -E 's/(^| )--no-telemetry( |$)/\1\2/g'; fi
+}
+
 command_drift() {
 	# two word lists (running, rendered) -> what differs, with secret values masked. Sorting separates
 	# a secret from its flag, so the values themselves are masked, not the word after a flag
@@ -711,6 +717,7 @@ EOF
 		have_full="$running_path $have_args"
 		want_cmd=${multi//" $tele"/}
 		have_full=${have_full//" $tele"/}; have_args=${have_args//" $tele"/}
+		have_full=$(drop_removed_no_telemetry "$have_full" "$want_cmd"); have_args=$(drop_removed_no_telemetry "$have_args" "$want_cmd")
 		if [ -z "$(flag_value --name "$have_full")" ]; then
 			want_cmd=$(printf '%s\n' "$want_cmd" | sed -E 's/ --name[ =][^ ]+//')
 		fi
@@ -731,9 +738,11 @@ EOF
 		else
 			rendered=$(expand_vars "$rendered" "$env")
 			local want_words have_words want_cmd have_cmd
-			# allowed additions: --database (command_words), the telemetry argument, and --name when the node has none
+			# allowed additions: --database (command_words), the telemetry argument, and --name when the node has none;
+			# allowed removal: --no-telemetry
 			want_cmd=${rendered//" $TELEMETRY_ARG"/}
 			have_cmd=${running_inner//" $TELEMETRY_ARG"/}
+			have_cmd=$(drop_removed_no_telemetry "$have_cmd" "$want_cmd")
 			if [ -z "$(flag_value --name "$have_cmd")" ]; then
 				want_cmd=$(printf '%s\n' "$want_cmd" | sed -E 's/ --name[ =][^ ]+//')
 			fi

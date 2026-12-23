@@ -198,3 +198,69 @@ pub mod v1 {
 		}
 	}
 }
+
+pub mod remove_unbonded_node_pairs {
+	use polkadot_sdk::frame_support::{
+		pallet_prelude::*, traits::OnRuntimeUpgrade, weights::Weight,
+	};
+	use polkadot_sdk::sp_runtime::Saturating;
+	use polkadot_sdk::sp_std::vec::Vec;
+
+	use crate::{Bonded, Config, Nodes, Providers, LOG_TARGET};
+
+	/// The most node pairs the migration reads in one upgrade.
+	pub const MAX_NODE_PAIRS: u32 = 10_000;
+
+	/// Removes the node pairs (`Nodes[node] = stash`, `Providers[stash] = node`) whose stash has
+	/// no `Bonded` entry. Idempotent; it runs once and can be dropped afterwards.
+	pub struct RemoveUnbondedNodePairs<T>(polkadot_sdk::sp_std::marker::PhantomData<T>);
+	impl<T: Config> OnRuntimeUpgrade for RemoveUnbondedNodePairs<T> {
+		fn on_runtime_upgrade() -> Weight {
+			let pairs: Vec<_> = Nodes::<T>::iter().take(MAX_NODE_PAIRS as usize).collect();
+			let mut weight = T::DbWeight::get().reads(pairs.len() as u64);
+			let mut removed = 0u64;
+
+			for (node, stash) in pairs {
+				weight.saturating_accrue(T::DbWeight::get().reads(1));
+				if Bonded::<T>::contains_key(&stash) {
+					continue;
+				}
+				Nodes::<T>::remove(&node);
+				weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
+				if Providers::<T>::get(&stash).as_ref() == Some(&node) {
+					Providers::<T>::remove(&stash);
+					weight.saturating_accrue(T::DbWeight::get().writes(1));
+				}
+				removed.saturating_inc();
+			}
+
+			log::info!(target: LOG_TARGET, "Removed {} unbonded node pairs", removed);
+			weight
+		}
+
+		#[cfg(feature = "try-runtime")]
+		fn pre_upgrade() -> Result<Vec<u8>, polkadot_sdk::sp_runtime::TryRuntimeError> {
+			let total = Nodes::<T>::iter().count() as u32;
+			ensure!(total <= MAX_NODE_PAIRS, "more node pairs than the migration reads");
+			let bonded = Nodes::<T>::iter()
+				.filter(|(_, stash)| Bonded::<T>::contains_key(stash))
+				.count() as u32;
+			Ok(bonded.encode())
+		}
+
+		#[cfg(feature = "try-runtime")]
+		fn post_upgrade(state: Vec<u8>) -> Result<(), polkadot_sdk::sp_runtime::TryRuntimeError> {
+			let bonded_before = u32::decode(&mut &state[..])
+				.map_err(|_| "the state should be the bonded pair count from pre_upgrade")?;
+			ensure!(
+				Nodes::<T>::iter().all(|(_, stash)| Bonded::<T>::contains_key(&stash)),
+				"a node pair without a bonded stash remains"
+			);
+			ensure!(
+				Nodes::<T>::iter().count() as u32 == bonded_before,
+				"a bonded node pair was removed"
+			);
+			Ok(())
+		}
+	}
+}

@@ -44,6 +44,20 @@ pub use crate::{
 	storage_node::StorageNode,
 };
 
+/// Called after a node is deleted.
+pub trait OnNodeDeleted {
+	fn on_node_deleted(node_pub_key: &NodePubKey);
+	fn on_node_deleted_weight() -> Weight;
+}
+
+impl OnNodeDeleted for () {
+	fn on_node_deleted(_node_pub_key: &NodePubKey) {}
+
+	fn on_node_deleted_weight() -> Weight {
+		Weight::zero()
+	}
+}
+
 #[polkadot_sdk::frame_support::pallet]
 pub mod pallet {
 	use self::node::NodeProps;
@@ -64,6 +78,7 @@ pub mod pallet {
 		type RuntimeEvent: From<Event<Self>>
 			+ IsType<<Self as polkadot_sdk::frame_system::Config>::RuntimeEvent>;
 		type StakingVisitor: StakingVisitor<Self>;
+		type OnNodeDeleted: OnNodeDeleted;
 		type WeightInfo: WeightInfo;
 	}
 
@@ -124,7 +139,9 @@ pub mod pallet {
 		}
 
 		#[pallet::call_index(1)]
-		#[pallet::weight(T::WeightInfo::delete_node())]
+		#[pallet::weight(
+			T::WeightInfo::delete_node().saturating_add(T::OnNodeDeleted::on_node_deleted_weight())
+		)]
 		pub fn delete_node(origin: OriginFor<T>, node_pub_key: NodePubKey) -> DispatchResult {
 			let caller_id = ensure_signed(origin)?;
 			let node = Self::get(node_pub_key.clone()).map_err(Into::<Error<T>>::into)?;
@@ -133,6 +150,7 @@ pub mod pallet {
 			let has_stake = T::StakingVisitor::has_stake(&node_pub_key);
 			ensure!(!has_stake, Error::<T>::NodeHasDanglingStake);
 			Self::delete(node_pub_key.clone()).map_err(Into::<Error<T>>::into)?;
+			T::OnNodeDeleted::on_node_deleted(&node_pub_key);
 			Self::deposit_event(Event::<T>::NodeDeleted { node_pub_key });
 			Ok(())
 		}

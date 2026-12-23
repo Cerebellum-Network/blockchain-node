@@ -1430,6 +1430,7 @@ parameter_types! {
 impl pallet_ddc_nodes::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	type StakingVisitor = pallet_ddc_staking::Pallet<Runtime>;
+	type OnNodeDeleted = pallet_ddc_staking::Pallet<Runtime>;
 	type WeightInfo = pallet_ddc_nodes::weights::SubstrateWeight<Runtime>;
 }
 
@@ -2185,14 +2186,16 @@ pub type CheckedExtrinsic = generic::CheckedExtrinsic<AccountId, RuntimeCall, Tx
 
 /// Mainnet: the session keys upgrade (chain-safe on its own), then the Mainnet-only steps behind one
 /// pre-switch check, then clusters-gov v1 (it decodes clusters and nodes in their current layout, so it
-/// runs after the switch), then the storage versions of the pallets new on Mainnet.
+/// runs after the switch), then the storage versions of the pallets new on Mainnet, then the migrations
+/// staging carries: ddc-verification v4 (version-gated on 3: a no-op after InitNewPallets wrote 4) and the
+/// ddc-staking unbonded node pair cleanup (idempotent).
 type Migrations = (
 	session_keys::UpgradeSessionKeys<session_keys::DdcVerificationKeyMap>,
 	mainnet_switch::MainnetSwitch,
 	pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>,
 	mainnet_switch::InitNewPallets,
-	// pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>, // ignore: the `ddc-verification` pallet
-	// is new on Mainnet; InitNewPallets writes its in-code storage version (4)
+	pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>,
+	pallet_ddc_staking::migrations::remove_unbonded_node_pairs::RemoveUnbondedNodePairs<Runtime>,
 );
 
 parameter_types! {
@@ -2957,5 +2960,21 @@ mod tests {
 			If the limit is too strong, maybe consider increase the limit to 300.",
 			size,
 		);
+	}
+
+	#[test]
+	fn a_cluster_join_fits_in_a_block() {
+		use polkadot_sdk::frame_support::dispatch::GetDispatchInfo;
+
+		let call = RuntimeCall::DdcClusters(pallet_ddc_clusters::Call::join_cluster {
+			cluster_id: Default::default(),
+			node_pub_key: ddc_primitives::NodePubKey::StoragePubKey(AccountId::new([0; 32])),
+		});
+		let max_extrinsic = RuntimeBlockWeights::get()
+			.get(DispatchClass::Normal)
+			.max_extrinsic
+			.expect("the normal class has a per-extrinsic limit");
+
+		assert!(call.get_dispatch_info().call_weight.all_lte(max_extrinsic));
 	}
 }

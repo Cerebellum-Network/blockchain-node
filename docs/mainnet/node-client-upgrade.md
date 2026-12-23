@@ -57,7 +57,9 @@ P7 <R_HARDWARE_REQUIREMENT> — FILLED by owner rulings F3 and L13: validators n
    and 4 CPU cores. Disk is not specified. Neither ruling states anything for RPC and archive nodes.
    Ruling T12 words it for operators as "16 GB of RAM recommended minimum".
 
-P8 <R_DEADLINE>
+P8 <R_DEADLINE> — FILLED from the published Notion page: do it before December 18, 2026; final deadline
+   December 21, 2026; validators still on an older client chilled on December 22, 2026; Mainnet upgrade on
+   December 24, 2026.
    What:    date and time (UTC) by which nodes must run <R_VERSION>.
    Who:     the owner.
    Why:     it is the date after which validators still on an old client may be chilled (rulings
@@ -73,9 +75,11 @@ P9 <SUPPORT_CHANNEL>
    Why:     the guide tells operators to contact us instead of deleting data or switching back.
    Needs:   nothing.
 
-P10 <UPGRADE_CHECK_URL> — FILLED: pinned to commit dde464fb (SHA-256 ddb868d5…473c). It has everything this text
+P10 <UPGRADE_CHECK_URL> — FILLED: pinned to commit 98502f12 (SHA-256 7cb2c37b…f52a), from PR #887: a recreate may
+   drop --no-telemetry, which the telemetry change in rule 3 needs. The upgrade helper (1d2b90b9) pins the same
+   commit. Both are in dev history through #887's merge commit. Before that: commit dde464fb (SHA-256 ddb868d5…473c). It has everything this text
    uses: the --compose-dir check including override files, the rendered-command comparison and its redacted diff, and
-   rendering of YAML block and list commands (ruling T21). The upgrade helper still pins 8833aef1 (a21958a8…c99c),
+   rendering of YAML block and list commands (ruling T21). The upgrade helper then pinned 8833aef1 (a21958a8…c99c),
    which differs only in that block/list rendering. Earlier pins (fb83170f, 868b7c64, 7b6dbac3, bd7e039b, a7d65b9c)
    lack later fixes; a7d65b9c can print a node key in that diff. The script is
    not at tag v8.7.0, so a tag-pinned URL would 404. A commit-pinned URL cannot change under operators. Merge
@@ -112,7 +116,10 @@ PREREQUISITES FOR PUBLISHING THIS GUIDE, IN ORDER
 
 Audience: everyone who runs a Cere Mainnet validator, RPC node or archive node.
 
-Deadline: **<R_DEADLINE>** <!-- P8: owner sets; see maintainer notes -->
+Do it before: **December 18, 2026** <!-- P8 -->
+
+Final deadline: **December 21, 2026**. Validators still on an older client are removed from the active set on
+December 22, 2026, before the Mainnet upgrade on December 24, 2026.
 
 ## Why this upgrade is needed
 
@@ -144,7 +151,7 @@ the runtime upgrade, covers the one session-key step that will be needed then.
 | Release notes     | `https://github.com/Cerebellum-Network/blockchain-node/releases/tag/v8.8.0`                             |
 | Platform          | Docker on Linux, amd64 (x86_64)               |
 | Hardware          | Validators: 16 GB of RAM recommended minimum, 4 CPU cores |
-| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/dde464fbdf4b0df84d01b48afafd43885698e054/scripts/mainnet/upgrade-check.sh`                         |
+| Check script      | `https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98502f12ca0437dadbcc380d0941980c965a6417/scripts/mainnet/upgrade-check.sh`                         |
 
 **The release is a Docker image only.** If you run the `cere` binary today (for example under
 systemd), you switch to the Docker image in this upgrade; see "Switching from the binary to Docker"
@@ -180,10 +187,12 @@ that the image you run is the release.
      closing quote it does not reach the node;
    - if that command ends with `${CUSTOM_PARAMETERS}` inside the quotes, you can put it in the
      `CUSTOM_PARAMETERS=` line of the env file instead.
-3. **Change nothing else.** Keep `--chain`, `--name`, `--validator`, ports, RPC flags, telemetry and
-   bootnodes as they are. The only changes are the image and, if it was missing, the
-   `--database` flag. One exception: `--keystore-uri` (remote keystore) no longer exists in the new
-   client and a node passing it does not start. If you use it, contact us at `<SUPPORT_CHANNEL>` <!-- P9 -->
+3. **Change nothing else, apart from telemetry.** Keep `--chain`, `--name`, `--validator`, ports, RPC flags
+   and bootnodes as they are. The only changes are the image, the `--database` flag if it was missing, and
+   telemetry, which is required: remove `--no-telemetry` if your command has it, and add
+   `--telemetry-url 'wss://telemetry.polkadot.io/submit/ 0'` unless your command already sends to
+   `wss://telemetry.polkadot.io/submit/`. One exception: `--keystore-uri` (remote keystore) no longer
+   exists in the new client, and a node passing it does not start. If you use it, contact us at `<SUPPORT_CHANNEL>` <!-- P9 -->
    before upgrading.
 
 ## Before you start
@@ -191,8 +200,8 @@ that the image you run is the release.
 ### Is this safe to run?
 
 The check script is open source, in Cere's public `blockchain-node` repository:
-[the check script at commit `dde464fb`](https://github.com/Cerebellum-Network/blockchain-node/blob/dde464fbdf4b0df84d01b48afafd43885698e054/scripts/mainnet/upgrade-check.sh). You can read every line before you run it. To confirm your
-download is exactly that file, `sha256sum upgrade-check.sh` must print `ddb868d5fd263a4f6d5a9392214c9a36387bf8e5d9ecf286da22140ef3e1473c`. That checksum is published in the same
+[the check script at commit `98502f12`](https://github.com/Cerebellum-Network/blockchain-node/blob/98502f12ca0437dadbcc380d0941980c965a6417/scripts/mainnet/upgrade-check.sh). You can read every line before you run it. To confirm your
+download is exactly that file, `sha256sum upgrade-check.sh` must print `7cb2c37b9475224f6c66a475cb4c21bd03d6ed6c34403a9772478989eca6f52a`. That checksum is published in the same
 repository as the script: it shows that your copy is the published one, but it cannot protect you if the repository
 itself were compromised.
 
@@ -203,9 +212,9 @@ Run the pre-flight check on the host, against your running node. It only reads. 
 restart or change anything.
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/dde464fbdf4b0df84d01b48afafd43885698e054/scripts/mainnet/upgrade-check.sh   # P10
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/98502f12ca0437dadbcc380d0941980c965a6417/scripts/mainnet/upgrade-check.sh   # P10
 chmod +x upgrade-check.sh
-sha256sum upgrade-check.sh    # optional: must print ddb868d5fd263a4f6d5a9392214c9a36387bf8e5d9ecf286da22140ef3e1473c
+sha256sum upgrade-check.sh    # optional: must print 7cb2c37b9475224f6c66a475cb4c21bd03d6ed6c34403a9772478989eca6f52a
 
 # Docker
 ./upgrade-check.sh pre --docker <container-name> --image cerebellumnetwork/pos-node@sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485
@@ -255,10 +264,10 @@ the node's private network key. When you share details with us, share the versio
    It lists `cerebellumnetwork/pos-node@sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485`. The pre- and post-flight checks verify this digest as well.
 
 2. Recreate the container with the **same** volume, ports, name and command. Change only the image
-   reference, and add the `--database` flag the pre-flight check named if your command did not
-   already have one.
+   reference, add the `--database` flag the pre-flight check named if your command did not already have
+   one, and make the telemetry change in rule 3.
 
-   With Docker Compose, edit only the `image:` line (and the command, if needed), then run
+   With Docker Compose, edit only the `image:` line (and the command, if `--database` or telemetry needs it), then run
    `docker compose up -d <service>`. Do not run `docker compose down` or `docker compose rm`, and do
    not pass `--renew-anon-volumes`: if your data is on an anonymous volume, those discard it.
 
@@ -271,8 +280,8 @@ the node's private network key. When you share details with us, share the versio
    VERSION=8.8.0
    ```
 
-   Add the `--database` flag too if the check asked for it (rule 2): in the compose `command:`, or in
-   `CUSTOM_PARAMETERS=` if your command passes it on. Change nothing else in `.env`: it often holds
+   Add the `--database` flag too if the check asked for it (rule 2), and make the telemetry change (rule 3):
+   in the compose `command:`, or in `CUSTOM_PARAMETERS=` if your command passes it on. Change nothing else in `.env`: it often holds
    the node's other settings. **Before you recreate, run the pre-flight check again with
    `--compose-dir <the directory you run compose in>`.** It reads the compose file and the env file the
    way a recreate will, and FAILs if the new container would mount a different or empty data directory,
@@ -287,14 +296,14 @@ the node's private network key. When you share details with us, share the versio
 
    It must list `cerebellumnetwork/pos-node@sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485`.
 
-   With `docker run`, use your existing command and change only the image, for example:
+   With `docker run`, use your existing command and change only the image and what rules 2 and 3 ask for, for example:
 
    ```sh
    docker stop <container-name> && docker rm <container-name>
    docker run -d --name <container-name> \
      <your existing -p / -v / --restart options, unchanged> \
      cerebellumnetwork/pos-node:8.8.0 \
-     /usr/local/bin/cere <your existing flags, unchanged> --database <value from the pre-flight check>
+     /usr/local/bin/cere <your existing flags, with the telemetry change in rule 3> --database <value from the pre-flight check>
    ```
 
    The image runs as user `cerenetwork` (uid 1000) with its data directory at `/data`, the same as
@@ -356,7 +365,7 @@ them into `.env` from the running container, so they no longer depend on your sh
    ```sh
    MS=$(docker inspect -f '{{ range .Mounts }}{{ if eq .Destination "/data" }}{{ .Source }}{{ end }}{{ end }}' "$C")
    SS=$(docker inspect -f '{{ range .Mounts }}{{ if eq .Destination "/cereio/spec-data" }}{{ .Source }}{{ end }}{{ end }}' "$C")
-   echo "data: $MS"; echo "spec: $SS"
+   echo "data:$MS"; echo "spec:$SS"
    cp -p .env .env.before-8.8.0
    grep -q '^MOUNT_SOURCE=' .env || echo "MOUNT_SOURCE=$MS" >> .env
    grep -q '^SPEC_SOURCE=' .env || echo "SPEC_SOURCE=$SS" >> .env
@@ -367,11 +376,12 @@ them into `.env` from the running container, so they no longer depend on your sh
    `DATA_MOUNT_SOURCE=` and `SPEC_MOUNT_SOURCE=` lines from 2024 are not used by the compose file;
    leave them.
 
-3. In `.env`, change these two lines and nothing else:
+3. In `.env`, change these two lines and nothing else (rule 3: leave out `--no-telemetry`, and leave out the
+   `--telemetry-url` part if your command already sends to `wss://telemetry.polkadot.io/submit/`):
 
    ```sh
    VERSION=8.8.0
-   CUSTOM_PARAMETERS=<what it held before> --database <value from the pre-flight check>
+   CUSTOM_PARAMETERS=<what it held before> --database <value from the pre-flight check> --telemetry-url 'wss://telemetry.polkadot.io/submit/ 0'
    ```
 
    `${CUSTOM_PARAMETERS}` sits inside the quoted `bash -c "…"` command of this compose file, so the
@@ -420,11 +430,12 @@ commands below from the clone's directory.
    refuse those flags. **Moving a 4.x database straight to 8.8.0 has not been tested. Contact us at
    `<SUPPORT_CHANNEL>` before you upgrade such a node.** If your node runs a 5.x or 7.x client today,
    those flags are already gone and you can continue.
-3. In `configs/.env.mainnet`, change only these two lines:
+3. In `configs/.env.mainnet`, change only these two lines (rule 3: leave out `--no-telemetry`, and leave out
+   the `--telemetry-url` part if your command already sends to `wss://telemetry.polkadot.io/submit/`):
 
    ```sh
    VERSION=8.8.0
-   CUSTOM_PARAMETERS=<what it held before> --database <value from the pre-flight check>
+   CUSTOM_PARAMETERS=<what it held before> --database <value from the pre-flight check> --telemetry-url 'wss://telemetry.polkadot.io/submit/ 0'
    ```
 
    In these compose files `${CUSTOM_PARAMETERS}` sits inside the quoted `bash -c "…"` command, so the
@@ -470,8 +481,8 @@ compose directory, or from the file you pass with `--env-file`. An `env_file:` e
 only sets the container's environment.
 
 1. Run the pre-flight check against your container and write down the best block and peer id.
-2. Make a copy of the compose file, then change only two things in it: the `image:` line, and the
-   `--database` flag if the check asked for one.
+2. Make a copy of the compose file, then change only these things in it: the `image:` line, the
+   `--database` flag if the check asked for one, and telemetry (rule 3).
 
    ```sh
    cp -p docker-compose.yml docker-compose.yml.before-8.8.0
@@ -482,8 +493,8 @@ only sets the container's environment.
    ```
 
    Add `--database <value from the pre-flight check>` to the command, inside the quotes if the command
-   is `bash -c "…"`. Keep every other flag as it is, in particular `--pruning archive` on an archive
-   node.
+   is `bash -c "…"`. Apart from the telemetry change in rule 3, keep every other flag as it is, in
+   particular `--pruning archive` on an archive node.
 3. **Check before you recreate:**
 
    ```sh
@@ -496,7 +507,7 @@ only sets the container's environment.
    with one part per line; put `--database <value>` on its own line, or in `CUSTOM_PARAMETERS`) or a YAML list (put
    `--database` and the value as two separate items: one list item is never split). If the check says the command is not of the form `bash -c "…"` and was not
    compared, compare it yourself: apart from `--database`, the telemetry argument
-   (`--telemetry-url 'wss://telemetry.polkadot.io/submit/ 0'`) and a `--name` when the running node has none, the
+   (`--telemetry-url 'wss://telemetry.polkadot.io/submit/ 0'`), a removed `--no-telemetry` and a `--name` when the running node has none, the
    `command:` in the compose file must give the same flags as the running node. Read them with `docker inspect --format '{{json .Args}}'
    <container-name>`, and do not share that output: on a validator it holds `--node-key`.
 4. Recreate the service from the compose directory, with every compose file the check listed:
@@ -514,7 +525,7 @@ To switch back, put the copy from step 2 back and run step 4 again.
 ## Switching from the binary to Docker
 
 If you run the `cere` binary today, the upgrade moves the node into the release image. It keeps the
-same data directory, keys and flags.
+same data directory and keys, and the same flags apart from the changes in step 5.
 
 1. Run the pre-flight check against the running node (`pre --systemd <unit-name>`, above). Note the
    **base path**, the **`--database` value** and the **best block** it reports.
@@ -550,13 +561,14 @@ same data directory, keys and flags.
    those paths.
 
 5. Start the node from the image. Mount the base path at `/data` and pass `--base-path /data`; keep every
-   other flag from your unit's `ExecStart`, and add the `--database` value from step 1 if it was missing:
+   other flag from your unit's `ExecStart`, add the `--database` value from step 1 if it was missing, and make
+   the telemetry change in rule 3:
 
    ```sh
    docker run -d --name cere-node --restart unless-stopped --network host \
      -v <base path>:/data \
      cerebellumnetwork/pos-node:8.8.0 \
-     /usr/local/bin/cere --base-path /data <your other flags, unchanged> --database <value from step 1>
+     /usr/local/bin/cere --base-path /data <your other flags, with the telemetry change in rule 3> --database <value from step 1>
    ```
 
    - `--network host` keeps the ports your node uses today, and its RPC stays on `127.0.0.1` of the host.
@@ -655,6 +667,14 @@ blocks and still be healthy. Check again after an hour or so, or watch your logs
 
 ## If something goes wrong
 
+- **`docker-compose` stops with `KeyError: 'ContainerConfig'`.** `docker-compose 1.x` does not work with
+  Docker Engine 26.0 or later. It has already stopped your node's container and renamed it to
+  `<id>_<container-name>` (see `docker ps -a`), so your node is down. In the same shell, run the pre-flight
+  check against that name with `--compose-dir` (as in your setup's step 4). It must show no `FAIL`.
+  `docker inspect --format '{{range .Mounts}}{{.Type}} {{.Destination}}{{"\n"}}{{end}}' <id>_<container-name>`
+  must show `bind /data`. Only then, and only for this error, run `docker rm <id>_<container-name>`, then the
+  same `up -d --no-deps` line again. If it shows `volume /data`, remove nothing and contact us at
+  `<SUPPORT_CHANNEL>`.
 - **The node starts syncing from block #0.** It has opened a new, empty database. Stop it at once.
   Check that the base path or volume is the same as before and that the `--database` flag matches the
   database the pre-flight check found. Do not delete the old database directory.
@@ -680,8 +700,8 @@ Mainnet finality at risk.
 A validator that is still in the active set with an old client can be reported offline. That is an
 offence which can carry a slash for the validator and its nominators.
 
-To protect the network, validators that have not upgraded by **<R_DEADLINE>** may be chilled by the
-Root (sudo) origin. Chilling removes them from the set of validator candidates for the next election.
+To protect the network, validators that have not upgraded by **December 21, 2026** are chilled on
+December 22, 2026 by the Root origin. Chilling removes them from the set of validator candidates for the next election.
 Chilling itself does not move or slash stake. Once your node runs 8.8.0 and is in sync, you can
 declare your intention to validate again (`staking.validate`) in the usual way.
 

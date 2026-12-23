@@ -156,6 +156,7 @@ impl polkadot_sdk::pallet_insecure_randomness_collective_flip::Config for Test {
 impl pallet_ddc_nodes::Config for Test {
 	type RuntimeEvent = RuntimeEvent;
 	type StakingVisitor = pallet_ddc_staking::Pallet<Test>;
+	type OnNodeDeleted = pallet_ddc_staking::Pallet<Test>;
 	type WeightInfo = ();
 }
 

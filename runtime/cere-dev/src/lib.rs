@@ -1129,7 +1129,7 @@ where
 			polkadot_sdk::pallet_transaction_payment::ChargeTransactionPayment::<Runtime>::from(
 				tip,
 			),
-			polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash::<Runtime>::new(false),
+			// frame_metadata_hash_extension commented out — coupled to hyperbridge for now.
 			polkadot_sdk::frame_system::WeightReclaim::<Runtime>::new(),
 		);
 		let raw_payload = SignedPayload::new(call, tx_ext)
@@ -1404,6 +1404,7 @@ impl pallet_ddc_customers::Config for Runtime {
 impl pallet_ddc_nodes::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	type StakingVisitor = pallet_ddc_staking::Pallet<Runtime>;
+	type OnNodeDeleted = pallet_ddc_staking::Pallet<Runtime>;
 	type WeightInfo = pallet_ddc_nodes::weights::SubstrateWeight<Runtime>;
 }
 
@@ -2142,7 +2143,7 @@ pub type TxExtension = (
 	polkadot_sdk::frame_system::CheckNonce<Runtime>,
 	polkadot_sdk::frame_system::CheckWeight<Runtime>,
 	polkadot_sdk::pallet_transaction_payment::ChargeTransactionPayment<Runtime>,
-	polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
+	// polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
 	polkadot_sdk::frame_system::WeightReclaim<Runtime>,
 );
 
@@ -2159,7 +2160,7 @@ parameter_types! {
 	pub const MaxPoolsToMigrate: u32 = 250;
 }
 
-type Migrations = (pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>,);
+type Migrations = ();
 
 /// Executive: handles dispatch to the various modules.
 pub type Executive = polkadot_sdk::frame_executive::Executive<
@@ -2855,5 +2856,21 @@ mod tests {
 			If the limit is too strong, maybe consider increase the limit.",
 			size,
 		);
+	}
+
+	#[test]
+	fn a_cluster_join_fits_in_a_block() {
+		use polkadot_sdk::frame_support::dispatch::GetDispatchInfo;
+
+		let call = RuntimeCall::DdcClusters(pallet_ddc_clusters::Call::join_cluster {
+			cluster_id: Default::default(),
+			node_pub_key: ddc_primitives::NodePubKey::StoragePubKey(AccountId::new([0; 32])),
+		});
+		let max_extrinsic = RuntimeBlockWeights::get()
+			.get(DispatchClass::Normal)
+			.max_extrinsic
+			.expect("the normal class has a per-extrinsic limit");
+
+		assert!(call.get_dispatch_info().call_weight.all_lte(max_extrinsic));
 	}
 }
