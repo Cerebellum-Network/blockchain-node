@@ -8,8 +8,14 @@ name: Try-Runtime Check
 # so without the input every manual run silently targeted devnet.
 #
 # State comes from the snapshot cached by "Refresh Try-Runtime Snapshots".
-# Missing snapshot is not fatal — the check falls back to streaming `live`,
-# which is correct but slow.
+# Missing snapshot is not fatal — the check takes one from the archive node
+# first, which is correct but slow.
+#
+# Two passes over the same snapshot. try-runtime-cli v0.8.0 runs the
+# single-block upgrade without checks unless --disable-mbm-checks is set, and
+# its multi-block pass runs pre/post only on already-migrated state. So pass 1
+# runs every pre_upgrade/post_upgrade against pre-upgrade state, and pass 2
+# produces blocks and runs multi-block migrations to completion, unchecked.
 
 on:
   pull_request:
@@ -145,13 +151,20 @@ jobs:
           SNAP_PATH=snapshots/${{ steps.target.outputs.network }}.snap
           if [ -f "$SNAP_PATH" ]; then
             echo "Using cached snapshot (matched key: ${{ steps.snap.outputs.cache-matched-key }})"
-            try-runtime --runtime ${{ steps.target.outputs.wasm }} \
-              on-runtime-upgrade --disable-idempotency-checks --disable-spec-version-check --blocktime 6000 \
-              snap --path "$SNAP_PATH"
           else
-            echo "No snapshot in cache for ${{ steps.target.outputs.network }} — falling back to live."
+            echo "No snapshot in cache for ${{ steps.target.outputs.network }} — taking one from live."
             echo "Run the 'Refresh Try-Runtime Snapshots' workflow to populate the cache."
-            try-runtime --runtime ${{ steps.target.outputs.wasm }} \
-              on-runtime-upgrade --disable-idempotency-checks --disable-spec-version-check --blocktime 6000 \
-              live --uri ${{ steps.target.outputs.uri }}
+            mkdir -p snapshots
+            try-runtime create-snapshot --uri ${{ steps.target.outputs.uri }} "$SNAP_PATH"
           fi
+          upgrade() {
+            try-runtime --runtime ${{ steps.target.outputs.wasm }} \
+              on-runtime-upgrade --disable-idempotency-checks --disable-spec-version-check --blocktime 6000 "$@" \
+              snap --path "$SNAP_PATH"
+          }
+          echo "::group::Pass 1: single-block migrations, pre/post checks on pre-upgrade state"
+          upgrade --disable-mbm-checks --checks pre-and-post
+          echo "::endgroup::"
+          echo "::group::Pass 2: block production and multi-block migrations, no checks"
+          upgrade --checks none
+          echo "::endgroup::"
