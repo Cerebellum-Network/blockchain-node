@@ -1736,14 +1736,6 @@ impl pallet_fee_handler::Config for Runtime {
 	type WeightInfo = pallet_fee_handler::weights::SubstrateWeight<Runtime>;
 }
 
-impl pallet_pool_withdrawal_fix::Config for Runtime {
-	type RuntimeEvent = RuntimeEvent;
-	type Currency = Balances;
-	type DelegationPalletConnector = DelegatedStaking;
-	type GovernanceOrigin = EnsureRoot<AccountId>;
-	type WeightInfo = ();
-}
-
 parameter_types! {
 	pub const PriceOraclePalletId: PalletId = PalletId(*b"cereorcl");
 	pub PriceOracleRootOperator: AccountId = PriceOraclePalletId::get().into_account_truncating();
@@ -2056,9 +2048,6 @@ mod runtime {
 	#[runtime::pallet_index(53)]
 	pub type DelegatedStaking = pallet_delegated_staking;
 
-	#[runtime::pallet_index(54)]
-	pub type PoolWithdrawalFix = pallet_pool_withdrawal_fix::Pallet<Runtime>;
-
 	#[runtime::pallet_index(55)]
 	pub type PriceOracle = orml_oracle::Pallet<Runtime>;
 
@@ -2108,12 +2097,13 @@ parameter_types! {
 	pub const MaxPoolsToMigrate: u32 = 250;
 }
 
-type Migrations = (RemoveChainBridge, RemoveErc721, RemoveErc20);
+type Migrations = (RemoveChainBridge, RemoveErc721, RemoveErc20, RemovePoolWithdrawalFix);
 
 parameter_types! {
 	pub const ChainBridgePalletName: &'static str = "ChainBridge";
 	pub const Erc721PalletName: &'static str = "Erc721";
 	pub const Erc20PalletName: &'static str = "Erc20";
+	pub const PoolWithdrawalFixPalletName: &'static str = "PoolWithdrawalFix";
 }
 
 type RemoveChainBridge = polkadot_sdk::frame_support::migrations::RemovePallet<
@@ -2126,6 +2116,10 @@ type RemoveErc721 = polkadot_sdk::frame_support::migrations::RemovePallet<
 >;
 type RemoveErc20 = polkadot_sdk::frame_support::migrations::RemovePallet<
 	Erc20PalletName,
+	<Runtime as polkadot_sdk::frame_system::Config>::DbWeight,
+>;
+type RemovePoolWithdrawalFix = polkadot_sdk::frame_support::migrations::RemovePallet<
+	PoolWithdrawalFixPalletName,
 	<Runtime as polkadot_sdk::frame_system::Config>::DbWeight,
 >;
 
