@@ -1,0 +1,16 @@
+# Lines pass 1 of the build-mainnet-runtime try-runtime job must print for a spec 80800 wasm, one per migration step
+# of that release; each is printed only after its step succeeded. Extended regular expressions, one per line.
+# A new spec_version needs its own <spec_version>.txt (comments only if the release has no migrations to prove).
+runtime::session-keys\] session keys upgraded to five keys
+runtime::mainnet-switch\] try-runtime: pre_switch = true
+runtime::legacy-billing\] removed [0-9]+ legacy billing keys; DdcPayouts storage version set to 8
+runtime::hold-reindex\] rewrote DelegatedStaking holds of [0-9]+ accounts
+runtime::scheduler-cleanup\] post_upgrade: 3 stale agendas removed
+runtime::ddc-clusters-gov\] Upgraded .* in v1 migration
+runtime::ddc-staking\] Removed [0-9]+ unbonded node pairs
+No ChainBridge keys found post-removal
+No Erc721 keys found post-removal
+No Erc20 keys found post-removal
+No PoolWithdrawalFix keys found post-removal
+runtime::pool3-fix\] pool 3 fixed:
+runtime::pool3-fix\] post_upgrade: pool 1 ledger fixed and consistent
