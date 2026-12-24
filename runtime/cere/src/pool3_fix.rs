@@ -17,6 +17,12 @@
 //! Guarded, never panics: on any mismatch it logs an error and writes nothing. The writes and an exact
 //! post-check run in one storage layer, so a failed check rolls every write back. Mainnet only (genesis
 //! hash).
+//!
+//! `FixPool1AgentLedger` corrects pool 1's agent ledger, without moving any balance. `pending_slash` is
+//! short by 1,999,999,874,906: a member's claim withdrawn before DelegatedStaking saw withdrawals was
+//! later slashed to the Treasury and taken off `pending_slash`, though no staking slash caused it. And
+//! `unclaimed_withdrawals` is 2 below the era-less sub-pool it pays out. It writes the two exact values
+//! only when the ledger holds the exact values before; any other state is skipped.
 
 use polkadot_sdk::frame_support::storage::with_storage_layer;
 use polkadot_sdk::frame_support::traits::{fungible::InspectHold, OnRuntimeUpgrade};
@@ -24,7 +30,7 @@ use polkadot_sdk::pallet_delegated_staking::types::AgentLedger;
 use polkadot_sdk::pallet_delegated_staking::{
 	Agents, Delegators, HoldReason as DelegationHoldReason,
 };
-use polkadot_sdk::pallet_nomination_pools::PoolMembers;
+use polkadot_sdk::pallet_nomination_pools::{PoolMembers, SubPoolsStorage};
 use polkadot_sdk::sp_staking::{Agent, Delegator};
 use polkadot_sdk::sp_std::vec::Vec;
 
@@ -423,6 +429,216 @@ impl OnRuntimeUpgrade for FixPool3AgentLedger {
 	}
 }
 
+pub const POOL_1_ID: u32 = 1;
+/// Pool 1's agent ledger before the fix, and after it.
+pub const POOL_1_PENDING_SLASH: Balance = 5_688_039_318_883_064;
+pub const POOL_1_PENDING_SLASH_FIXED: Balance = 5_690_039_318_757_970;
+pub const POOL_1_UNCLAIMED: Balance = 42_274_354_593_384_421;
+pub const POOL_1_UNCLAIMED_FIXED: Balance = 42_274_354_593_384_423;
+/// `total_delegated - unclaimed_withdrawals - pending_slash - bonded` before the fix, and after it: 6 planck a
+/// non-member delegates less 4 planck of bonded stake no member's points cover.
+pub const POOL_1_SURPLUS: Balance = 1_999_999_874_910;
+pub const POOL_1_SURPLUS_FIXED: Balance = 2;
+
+pub fn pool_1_agent() -> AccountId {
+	pallet_nomination_pools::Pallet::<Runtime>::generate_bonded_account(POOL_1_ID)
+}
+
+/// `total_delegated - unclaimed_withdrawals - pending_slash - bonded`, if it does not underflow.
+fn surplus(ledger: &AgentLedger<Runtime>, bonded: Balance) -> Option<Balance> {
+	ledger
+		.total_delegated
+		.checked_sub(ledger.unclaimed_withdrawals)?
+		.checked_sub(ledger.pending_slash)?
+		.checked_sub(bonded)
+}
+
+/// The sum of the pending slashes of pool 1's members, as the pool computes them. Counts its reads.
+fn pool_1_members_pending_slash(reads: &mut u64) -> Balance {
+	let mut sum: Balance = 0;
+	for (who, member) in PoolMembers::<Runtime>::iter() {
+		*reads += 1;
+		if member.pool_id == POOL_1_ID {
+			*reads += 2 + READS_PER_POOL_BALANCE;
+			sum = sum.saturating_add(
+				pallet_nomination_pools::Pallet::<Runtime>::api_member_pending_slash(who),
+			);
+		}
+	}
+	sum
+}
+
+/// The sum of the delegations to `agent`. Counts its reads.
+fn delegated_to(agent: &AccountId, reads: &mut u64) -> Balance {
+	let mut sum: Balance = 0;
+	for (_, d) in Delegators::<Runtime>::iter() {
+		*reads += 1;
+		if d.agent == *agent {
+			sum = sum.saturating_add(d.amount);
+		}
+	}
+	sum
+}
+
+#[derive(RuntimeDebug)]
+pub enum Pool1 {
+	/// The ledger holds the values before the fix and every check passed.
+	Fix(AgentLedger<Runtime>),
+	/// The ledger already holds the fixed values.
+	Done,
+}
+
+/// The pool 1 guard. Counts its reads into `reads`.
+pub fn pool_1_plan(reads: &mut u64) -> Result<Pool1, Skip> {
+	use Skip::Mismatch;
+
+	*reads += 1;
+	if frame_system::BlockHash::<Runtime>::get(0) != Hash::from(MAINNET_GENESIS) {
+		return Err(Skip::NotMainnet);
+	}
+	let agent = pool_1_agent();
+	*reads += 1;
+	let ledger = Agents::<Runtime>::get(&agent)
+		.ok_or(Mismatch("pool 1's bonded account is not a DelegatedStaking agent"))?;
+	match (ledger.unclaimed_withdrawals, ledger.pending_slash) {
+		(POOL_1_UNCLAIMED_FIXED, POOL_1_PENDING_SLASH_FIXED) => return Ok(Pool1::Done),
+		(POOL_1_UNCLAIMED, POOL_1_PENDING_SLASH) => {},
+		_ => {
+			return Err(Mismatch(
+				"pool 1's unclaimed_withdrawals or pending_slash is not the value the fix expects",
+			))
+		},
+	}
+	*reads += 2;
+	let bonded = pallet_staking::Bonded::<Runtime>::get(&agent)
+		.and_then(pallet_staking::Ledger::<Runtime>::get)
+		.ok_or(Mismatch("pool 1's bonded account has no staking ledger"))?
+		.total;
+	if surplus(&ledger, bonded) != Some(POOL_1_SURPLUS) {
+		return Err(Mismatch(
+			"pool 1's ledger does not exceed its bonded stake by the expected amount",
+		));
+	}
+	*reads += 1;
+	let no_era = SubPoolsStorage::<Runtime>::get(POOL_1_ID)
+		.ok_or(Mismatch("pool 1 has no sub-pools"))?
+		.no_era;
+	if no_era.balance != POOL_1_UNCLAIMED_FIXED {
+		return Err(Mismatch(
+			"pool 1's era-less sub-pool does not hold the fixed unclaimed_withdrawals",
+		));
+	}
+	if delegated_to(&agent, reads) != ledger.total_delegated {
+		return Err(Mismatch("pool 1's delegations do not sum to total_delegated"));
+	}
+	if pool_1_members_pending_slash(reads) != POOL_1_PENDING_SLASH_FIXED {
+		return Err(Mismatch(
+			"pool 1's members' pending slashes do not sum to the fixed pending_slash",
+		));
+	}
+	Ok(Pool1::Fix(AgentLedger {
+		payee: ledger.payee,
+		total_delegated: ledger.total_delegated,
+		unclaimed_withdrawals: POOL_1_UNCLAIMED_FIXED,
+		pending_slash: POOL_1_PENDING_SLASH_FIXED,
+	}))
+}
+
+pub struct FixPool1AgentLedger;
+
+impl OnRuntimeUpgrade for FixPool1AgentLedger {
+	fn on_runtime_upgrade() -> Weight {
+		let db = <Runtime as frame_system::Config>::DbWeight::get();
+		let mut reads = 0u64;
+		match pool_1_plan(&mut reads) {
+			Ok(Pool1::Fix(fixed)) => {
+				Agents::<Runtime>::insert(pool_1_agent(), fixed);
+				log::info!(
+					target: LOG_TARGET,
+					"pool 1 fixed: pending_slash {} -> {}, unclaimed_withdrawals {} -> {}",
+					POOL_1_PENDING_SLASH,
+					POOL_1_PENDING_SLASH_FIXED,
+					POOL_1_UNCLAIMED,
+					POOL_1_UNCLAIMED_FIXED
+				);
+				db.reads_writes(reads, 1)
+			},
+			Ok(Pool1::Done) => {
+				log::info!(target: LOG_TARGET, "pool 1 already fixed; nothing written");
+				db.reads(reads)
+			},
+			Err(Skip::NotMainnet) => {
+				log::info!(target: LOG_TARGET, "not Mainnet; pool 1 left as is");
+				db.reads(reads)
+			},
+			Err(Skip::Mismatch(why)) => {
+				log::error!(target: LOG_TARGET, "pool 1 ledger fix skipped, nothing written: {}", why);
+				db.reads(reads)
+			},
+		}
+	}
+
+	#[cfg(feature = "try-runtime")]
+	fn pre_upgrade() -> Result<Vec<u8>, polkadot_sdk::sp_runtime::TryRuntimeError> {
+		match pool_1_plan(&mut 0) {
+			Err(Skip::NotMainnet) => Ok(Vec::new()),
+			Err(Skip::Mismatch(why)) => Err(why.into()),
+			Ok(plan) => {
+				let ledger =
+					Agents::<Runtime>::get(pool_1_agent()).ok_or("agent ledger missing")?;
+				log::info!(
+					target: LOG_TARGET,
+					"pre_upgrade: pool 1 {}",
+					if matches!(plan, Pool1::Done) { "already fixed" } else { "will be fixed" }
+				);
+				Ok((ledger, Balances::total_issuance()).encode())
+			},
+		}
+	}
+
+	#[cfg(feature = "try-runtime")]
+	fn post_upgrade(state: Vec<u8>) -> Result<(), polkadot_sdk::sp_runtime::TryRuntimeError> {
+		use polkadot_sdk::frame_support::ensure;
+
+		if state.is_empty() {
+			return Ok(());
+		}
+		let (before, issuance): (AgentLedger<Runtime>, Balance) =
+			Decode::decode(&mut &state[..]).map_err(|_| "pre_upgrade state does not decode")?;
+		let agent = pool_1_agent();
+		let ledger = Agents::<Runtime>::get(&agent).ok_or("agent ledger missing")?;
+		ensure!(
+			ledger.pending_slash == POOL_1_PENDING_SLASH_FIXED,
+			"pool 1 pending_slash not fixed"
+		);
+		ensure!(
+			ledger.unclaimed_withdrawals == POOL_1_UNCLAIMED_FIXED,
+			"pool 1 unclaimed not fixed"
+		);
+		ensure!(ledger.total_delegated == before.total_delegated, "pool 1 total_delegated changed");
+		ensure!(ledger.payee == before.payee, "pool 1 payee changed");
+		let bonded = pallet_staking::Bonded::<Runtime>::get(&agent)
+			.and_then(pallet_staking::Ledger::<Runtime>::get)
+			.ok_or("pool 1 staking ledger missing")?
+			.total;
+		ensure!(
+			surplus(&ledger, bonded) == Some(POOL_1_SURPLUS_FIXED),
+			"pool 1: total_delegated - unclaimed - pending_slash - bonded != 2"
+		);
+		ensure!(
+			delegated_to(&agent, &mut 0) == ledger.total_delegated,
+			"pool 1's delegations do not sum to total_delegated"
+		);
+		ensure!(
+			pool_1_members_pending_slash(&mut 0) == ledger.pending_slash,
+			"pool 1's members' pending slashes are not covered by pending_slash"
+		);
+		ensure!(Balances::total_issuance() == issuance, "total issuance changed");
+		log::info!(target: LOG_TARGET, "post_upgrade: pool 1 ledger fixed and consistent");
+		Ok(())
+	}
+}
+
 #[cfg(test)]
 mod tests {
 	use polkadot_sdk::frame_support::assert_noop;
@@ -794,6 +1010,301 @@ mod tests {
 				<Runtime as frame_system::Config>::DbWeight::get()
 					.reads_writes(reads + 7, 1 + 6 * WRITES_PER_SLASH)
 			);
+		});
+	}
+}
+
+#[cfg(test)]
+mod pool_1_tests {
+	use polkadot_sdk::frame_support::traits::fungible::{Mutate, MutateHold};
+	use polkadot_sdk::pallet_delegated_staking::types::Delegation;
+	use polkadot_sdk::pallet_nomination_pools::{
+		BondedPoolInner, BondedPools, Commission, PoolMember, PoolRoles, PoolState, SubPools,
+		UnbondPool,
+	};
+	use polkadot_sdk::sp_io::TestExternalities;
+	use polkadot_sdk::sp_runtime::{BoundedBTreeMap, BuildStorage, StateVersion};
+	use polkadot_sdk::sp_std::collections::btree_map::BTreeMap;
+
+	use super::*;
+
+	// Pool 1 on Mainnet at #28,513,398 (spec 73158).
+	const D: Balance = 163_776_824_422_319_694;
+	const BONDED: Balance = 115_812_430_510_177_299;
+	// Written out independently of the code under test.
+	const P_BEFORE: Balance = 5_688_039_318_883_064;
+	const P_AFTER: Balance = 5_690_039_318_757_970;
+	const U_BEFORE: Balance = 42_274_354_593_384_421;
+	const U_AFTER: Balance = 42_274_354_593_384_423;
+	const NON_MEMBER_AMOUNT: Balance = 2;
+	const UNBONDING_ERA: u32 = 1_522;
+	const PAD: Balance = 10_000_000_000;
+
+	fn bonded_member() -> AccountId {
+		AccountId::from([11u8; 32])
+	}
+
+	fn unbonding_member() -> AccountId {
+		AccountId::from([12u8; 32])
+	}
+
+	fn non_member() -> AccountId {
+		AccountId::from([13u8; 32])
+	}
+
+	fn delegate(who: &AccountId, amount: Balance) {
+		let reason = RuntimeHoldReason::DelegatedStaking(DelegationHoldReason::StakingDelegation);
+		Balances::set_balance(who, amount + PAD);
+		Balances::hold(&reason, who, amount).unwrap();
+		Delegators::<Runtime>::insert(who, Delegation::<Runtime> { agent: pool_1_agent(), amount });
+	}
+
+	// One member bonded with all the pool's points, one with an era-less claim, one non-member delegator:
+	// the members' pending slashes sum to P_AFTER and the delegations to D.
+	fn mainnet() -> TestExternalities {
+		let storage = frame_system::GenesisConfig::<Runtime>::default().build_storage().unwrap();
+		let mut ext = TestExternalities::new(storage);
+		ext.execute_with(|| {
+			System::set_block_number(1);
+			frame_system::BlockHash::<Runtime>::insert(0, Hash::from(MAINNET_GENESIS));
+			let a = pool_1_agent();
+			Agents::<Runtime>::insert(
+				&a,
+				AgentLedger::<Runtime> {
+					payee: pallet_nomination_pools::Pallet::<Runtime>::generate_reward_account(
+						POOL_1_ID,
+					),
+					total_delegated: D,
+					unclaimed_withdrawals: U_BEFORE,
+					pending_slash: P_BEFORE,
+				},
+			);
+			pallet_staking::Bonded::<Runtime>::insert(&a, &a);
+			pallet_staking::Ledger::<Runtime>::insert(
+				&a,
+				pallet_staking::StakingLedger::<Runtime>::new(a.clone(), BONDED),
+			);
+			BondedPools::<Runtime>::insert(
+				POOL_1_ID,
+				BondedPoolInner::<Runtime> {
+					commission: Commission::default(),
+					member_counter: 2,
+					points: BONDED,
+					roles: PoolRoles {
+						depositor: bonded_member(),
+						root: None,
+						nominator: None,
+						bouncer: None,
+					},
+					state: PoolState::Open,
+				},
+			);
+			PoolMembers::<Runtime>::insert(
+				bonded_member(),
+				PoolMember::<Runtime> { pool_id: POOL_1_ID, points: BONDED, ..Default::default() },
+			);
+			let unbonding: BoundedBTreeMap<_, _, _> =
+				BTreeMap::from([(UNBONDING_ERA, U_AFTER)]).try_into().unwrap();
+			PoolMembers::<Runtime>::insert(
+				unbonding_member(),
+				PoolMember::<Runtime> {
+					pool_id: POOL_1_ID,
+					points: 0,
+					unbonding_eras: unbonding,
+					..Default::default()
+				},
+			);
+			SubPoolsStorage::<Runtime>::insert(
+				POOL_1_ID,
+				SubPools::<Runtime> {
+					no_era: UnbondPool::<Runtime> { points: U_AFTER, balance: U_AFTER },
+					with_era: Default::default(),
+				},
+			);
+			delegate(&bonded_member(), BONDED + P_AFTER);
+			delegate(&unbonding_member(), U_AFTER);
+			delegate(&non_member(), NON_MEMBER_AMOUNT);
+		});
+		ext
+	}
+
+	fn root() -> Vec<u8> {
+		polkadot_sdk::sp_io::storage::root(StateVersion::V1)
+	}
+
+	fn ledger() -> AgentLedger<Runtime> {
+		Agents::<Runtime>::get(pool_1_agent()).unwrap()
+	}
+
+	fn assert_skipped(why: &'static str) {
+		let before = root();
+		assert_eq!(pool_1_plan(&mut 0).unwrap_err(), Skip::Mismatch(why));
+		FixPool1AgentLedger::on_runtime_upgrade();
+		assert_eq!(root(), before);
+	}
+
+	#[test]
+	fn the_test_state_matches_mainnet() {
+		mainnet().execute_with(|| {
+			assert_eq!(BONDED + P_AFTER + U_AFTER + NON_MEMBER_AMOUNT, D);
+			assert_eq!(D - U_BEFORE - P_BEFORE - BONDED, 1_999_999_874_910);
+			assert_eq!(
+				pallet_nomination_pools::Pallet::<Runtime>::api_member_pending_slash(
+					bonded_member()
+				),
+				P_AFTER
+			);
+		});
+	}
+
+	#[test]
+	fn fixes_pool_1_ledger_to_the_exact_values() {
+		mainnet().execute_with(|| {
+			let (payee, issuance) = (ledger().payee, Balances::total_issuance());
+			FixPool1AgentLedger::on_runtime_upgrade();
+			let l = ledger();
+			assert_eq!(l.pending_slash, P_AFTER);
+			assert_eq!(l.unclaimed_withdrawals, U_AFTER);
+			assert_eq!(l.total_delegated, D);
+			assert_eq!(l.payee, payee);
+			assert_eq!(D - l.unclaimed_withdrawals - l.pending_slash - BONDED, 2);
+			assert_eq!(Balances::total_issuance(), issuance);
+		});
+	}
+
+	#[test]
+	fn moves_no_balance() {
+		mainnet().execute_with(|| {
+			let who = [bonded_member(), unbonding_member(), non_member()];
+			let before: Vec<_> =
+				who.iter().map(|w| (Balances::free_balance(w), delegation_hold(w))).collect();
+			FixPool1AgentLedger::on_runtime_upgrade();
+			let after: Vec<_> =
+				who.iter().map(|w| (Balances::free_balance(w), delegation_hold(w))).collect();
+			assert_eq!(after, before);
+		});
+	}
+
+	#[test]
+	fn a_second_run_writes_nothing() {
+		mainnet().execute_with(|| {
+			FixPool1AgentLedger::on_runtime_upgrade();
+			let before = root();
+			assert!(matches!(pool_1_plan(&mut 0), Ok(Pool1::Done)));
+			FixPool1AgentLedger::on_runtime_upgrade();
+			assert_eq!(root(), before);
+		});
+	}
+
+	#[test]
+	fn does_nothing_off_mainnet() {
+		mainnet().execute_with(|| {
+			frame_system::BlockHash::<Runtime>::insert(0, Hash::repeat_byte(1));
+			let before = root();
+			assert_eq!(pool_1_plan(&mut 0).unwrap_err(), Skip::NotMainnet);
+			FixPool1AgentLedger::on_runtime_upgrade();
+			assert_eq!(root(), before);
+		});
+	}
+
+	#[test]
+	fn skips_when_pending_slash_moved() {
+		mainnet().execute_with(|| {
+			Agents::<Runtime>::mutate(pool_1_agent(), |l| l.as_mut().unwrap().pending_slash -= 1);
+			assert_skipped(
+				"pool 1's unclaimed_withdrawals or pending_slash is not the value the fix expects",
+			);
+		});
+	}
+
+	#[test]
+	fn skips_when_unclaimed_withdrawals_moved() {
+		mainnet().execute_with(|| {
+			Agents::<Runtime>::mutate(pool_1_agent(), |l| {
+				l.as_mut().unwrap().unclaimed_withdrawals += 1
+			});
+			assert_skipped(
+				"pool 1's unclaimed_withdrawals or pending_slash is not the value the fix expects",
+			);
+		});
+	}
+
+	#[test]
+	fn skips_when_only_one_of_the_two_values_is_fixed() {
+		mainnet().execute_with(|| {
+			Agents::<Runtime>::mutate(pool_1_agent(), |l| {
+				l.as_mut().unwrap().unclaimed_withdrawals = U_AFTER
+			});
+			assert_skipped(
+				"pool 1's unclaimed_withdrawals or pending_slash is not the value the fix expects",
+			);
+		});
+	}
+
+	#[test]
+	fn skips_when_the_bonded_stake_changed() {
+		mainnet().execute_with(|| {
+			pallet_staking::Ledger::<Runtime>::mutate(pool_1_agent(), |l| {
+				l.as_mut().unwrap().total += 1
+			});
+			assert_skipped(
+				"pool 1's ledger does not exceed its bonded stake by the expected amount",
+			);
+		});
+	}
+
+	#[test]
+	fn skips_when_the_era_less_sub_pool_differs() {
+		mainnet().execute_with(|| {
+			SubPoolsStorage::<Runtime>::mutate(POOL_1_ID, |s| {
+				s.as_mut().unwrap().no_era.balance -= 1
+			});
+			assert_skipped(
+				"pool 1's era-less sub-pool does not hold the fixed unclaimed_withdrawals",
+			);
+		});
+	}
+
+	#[test]
+	fn skips_when_the_delegations_do_not_sum_to_total_delegated() {
+		mainnet().execute_with(|| {
+			delegate(&AccountId::from([14u8; 32]), 1);
+			assert_skipped("pool 1's delegations do not sum to total_delegated");
+		});
+	}
+
+	#[test]
+	fn skips_when_the_members_pending_slashes_differ() {
+		mainnet().execute_with(|| {
+			BondedPools::<Runtime>::mutate(POOL_1_ID, |p| p.as_mut().unwrap().points += 1_000);
+			assert_skipped(
+				"pool 1's members' pending slashes do not sum to the fixed pending_slash",
+			);
+		});
+	}
+
+	#[test]
+	fn reports_the_counted_weight() {
+		mainnet().execute_with(|| {
+			let mut reads = 0;
+			pool_1_plan(&mut reads).unwrap();
+			let weight = FixPool1AgentLedger::on_runtime_upgrade();
+			assert_eq!(
+				weight,
+				<Runtime as frame_system::Config>::DbWeight::get().reads_writes(reads, 1)
+			);
+		});
+	}
+
+	#[cfg(feature = "try-runtime")]
+	#[test]
+	fn the_try_runtime_checks_pass_on_the_first_and_second_run() {
+		mainnet().execute_with(|| {
+			for _ in 0..2 {
+				let state = FixPool1AgentLedger::pre_upgrade().unwrap();
+				FixPool1AgentLedger::on_runtime_upgrade();
+				FixPool1AgentLedger::post_upgrade(state).unwrap();
+			}
 		});
 	}
 }
