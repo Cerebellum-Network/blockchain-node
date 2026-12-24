@@ -133,7 +133,7 @@ jobs:
           code=false; deposit=false; auth=false
           grep -qvE "$NONCODE" <<<"$files" && code=true
           grep -qE "^contracts/customer-deposit/|^Cargo\.lock$|$TOOLCHAIN" <<<"$files" && deposit=true
-          grep -qE "^contracts/node-provider-auth-white-list/|^pallets/ddc-clusters/src/test_data/|$TOOLCHAIN" <<<"$files" && auth=true
+          grep -qE "^contracts/node-provider-auth/|^pallets/ddc-clusters/src/test_data/|$TOOLCHAIN" <<<"$files" && auth=true
           out "$code" "$deposit" "$auth"
 
   check-runtime:
@@ -235,13 +235,13 @@ jobs:
   # The node provider auth contract is its own workspace too. pallet-ddc-clusters tests run its
   # built code from test_data, which must be the code this job builds.
   contract-node-provider-auth:
-    name: "Build ink! contract: node-provider-auth-white-list"
+    name: "Build ink! contract: node-provider-auth"
     needs: [format, changes]
     if: needs.changes.outputs.auth == 'true'
     runs-on: ubuntu-24.04
     defaults:
       run:
-        working-directory: contracts/node-provider-auth-white-list
+        working-directory: contracts/node-provider-auth
     steps:
       - uses: actions/checkout@v4
       - name: Ensure HOME is set
@@ -258,7 +258,7 @@ jobs:
       - name: Rust Cache
         uses: Swatinem/rust-cache@v2
         with:
-          workspaces: contracts/node-provider-auth-white-list
+          workspaces: contracts/node-provider-auth
           shared-key: "contracts-build"
           cache-on-failure: true
       - name: Install cargo-contract
@@ -272,9 +272,9 @@ jobs:
       - name: Format
         run: cargo fmt -- --check
       - name: The pallet tests use this build
-        run: cmp target/ink/node_provider_auth_white_list.wasm ../../pallets/ddc-clusters/src/test_data/node_provider_auth_white_list.wasm
+        run: cmp target/ink/node_provider_auth.wasm ../../pallets/ddc-clusters/src/test_data/node_provider_auth.wasm
       - name: Record the code hash
-        run: echo "node-provider-auth-white-list code hash $(jq -r .source.hash target/ink/node_provider_auth_white_list.json)" >> "$GITHUB_STEP_SUMMARY"
+        run: echo "node-provider-auth code hash $(jq -r .source.hash target/ink/node_provider_auth.json)" >> "$GITHUB_STEP_SUMMARY"
 
   clippy:
     name: Run Clippy
