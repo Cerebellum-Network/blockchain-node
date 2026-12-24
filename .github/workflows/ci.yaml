@@ -179,8 +179,8 @@ jobs:
 
   # The customer-deposit contract is its own workspace with its own Cargo.lock,
   # so the root jobs do not cover it.
-  build-contracts:
-    name: Build ink! contracts
+  contract-customer-deposit:
+    name: "Build ink! contract: customer-deposit"
     needs: [format, changes]
     if: needs.changes.outputs.deposit == 'true'
     runs-on: ubuntu-24.04
@@ -234,8 +234,8 @@ jobs:
 
   # The node provider auth contract is its own workspace too. pallet-ddc-clusters tests run its
   # built code from test_data, which must be the code this job builds.
-  build-node-provider-auth-contract:
-    name: Build node provider auth contract
+  contract-node-provider-auth:
+    name: "Build ink! contract: node-provider-auth-white-list"
     needs: [format, changes]
     if: needs.changes.outputs.auth == 'true'
     runs-on: ubuntu-24.04
@@ -392,7 +392,7 @@ jobs:
   ci-ok:
     name: CI result
     if: always()
-    needs: [format, security-audit, changes, check-runtime, build-contracts, build-node-provider-auth-contract, clippy, tests]
+    needs: [format, security-audit, changes, check-runtime, contract-customer-deposit, contract-node-provider-auth, clippy, tests]
     runs-on: ubuntu-24.04
     steps:
       - name: Every job succeeded or was skipped
