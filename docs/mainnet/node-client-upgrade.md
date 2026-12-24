@@ -27,11 +27,10 @@ P2 <R_IMAGE_DIGEST> — FILLED: sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795
             digest then picks the host's platform. `docker buildx imagetools inspect
             cerebellumnetwork/pos-node:v<R_VERSION>` prints it as "Digest:" with one "Platform:" line per
             image.
-   Who:     the GitHub workflow "Publish docker image to DockerHub"
-            (.github/workflows/publish-docker-image-to-dockerhub.yaml). It runs when the GitHub
-            release for tag v<R_VERSION> is published, retags the image built for the release commit
-            and prints the digest. That workflow re-tags with `docker pull` / `docker tag` / `docker
-            push`, which carries ONE platform only, so as written it cannot publish a multi-arch index.
+   Who:     the GitHub workflow "Release image (amd64)" (.github/workflows/release-image.yaml),
+            dispatched from tag v<R_VERSION>. It builds the release binary at the tag, pushes
+            cerebellumnetwork/pos-node by digest and prints the digest. It builds linux/amd64 only, so
+            as written it cannot publish a multi-arch index.
             The arm64 build pipeline is being worked out: .github/workflows/manual-build.yaml builds
             amd64 only, and an arm64 build takes over 6 h and is killed on the GitHub runner; the owner
             suggests a multi-step build with caching (F2).
