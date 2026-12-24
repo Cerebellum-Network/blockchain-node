@@ -5,7 +5,8 @@ This page is a TEMPLATE for guide #2, sent to validators after the Mainnet runti
 <PLACEHOLDER> below must be replaced before it is published. For each one: what goes there, who or
 what produces it, why the guide needs it, and what must exist first.
 
-P1 <E_SPEC_VERSION> — FILLED: 81000 (owner ruling M2: the Mainnet release runtime's spec block).
+P1 <E_SPEC_VERSION> — FILLED: 80800, the shipped release runtime (blockchain-node master 5109b66c, transaction_version
+   28). The helper of the short version has a built-in 81000; that guide passes RELEASE_SPEC_VERSION=80800 with --dev.
    What:    the runtime spec_version of the upgrade that adds the fifth session key, as
             `state_getRuntimeVersion` reports it after the upgrade.
    Who:     the runtime version bump of the release runtime (BN-10).
@@ -37,19 +38,35 @@ P4 <SUPPORT_CHANNEL>
 P5 <SEND_DATE>
    What:    the date (UTC) the guide goes out.
    Who:     the owner.
-   Why:     it is sent once the upgrade is enacted and the post-upgrade checks pass, after Cere's own
-            validators have set their keys. set_keys is not included while a multi-block migration
+   Why:     it is sent once the upgrade is enacted (planned Monday 2026-12-28) and the post-upgrade checks
+            pass, after Cere's own validators have set their keys. Order after the upgrade: the runtime
+            upgrade call, then the Sudo call that sets up DDC on Mainnet, then Cere's 8 validators' setKeys,
+            then the inspector whitelist, last. set_keys is not included while a multi-block migration
             runs; the upgrade that adds the key runs none, and any later one is announced with its
             window.
    Needs:   P1.
 
-Facts the text relies on (runtime at the polkadot-sdk =2512.3.2 pin, code-read):
+Facts the text relies on (runtime at the polkadot-sdk =2512.3.2 pin, code-read at the 80800 runtime,
+blockchain-node master 5109b66c; the call and field names also read from that runtime's metadata:
+session.setKeys(keys, proof) with keys grandpa, babe, imOnline, authorityDiscovery, ddcVerification;
+session.nextKeys; proxy.proxy(real, forceProxyType, call); Session and Proxy keep pallet indices 10 and 25):
 - SessionKeys = grandpa, babe, im_online, authority_discovery, ddc_verification, in that order
   (runtime/cere/src/lib.rs, `pub struct SessionKeys`).
 - The upgrade gives every validator the placeholder ddc_verification key "cer!" (0x63657221) followed
   by bytes 4..32 of its stash account (`transform_session_keys`). Nobody holds its secret. The
   runtime's key map ships empty (owner ruling L4), so this includes Cere's own validators: they follow
-  this guide too, first.
+  this guide too, first. The migration (`session_keys::UpgradeSessionKeys`) writes it into NextKeys and
+  QueuedKeys for every stash, with a KeyOwner entry for it.
+- A validator that never calls set_keys keeps the placeholder. Session keys do not gate the staking
+  election, and its BABE, GRANDPA, ImOnline and AuthorityDiscovery keys are untouched, so it keeps
+  producing blocks and stays in the set. It is not an inspector: the ddc-verification inspector set
+  is the session's validators that are on InspectorWhitelist. No migration writes the whitelist: the
+  DAC authority (or Root) sets it after the upgrade, with Cere's 8 validators first. Until a node holds
+  a whitelisted key, its ddc-payouts OCW logs two error lines per block ("Unexpected number of session
+  verification keys is found", "Error collecting validator verification key") and its ddc-verification
+  OCW skips at trace level; nothing is submitted and neither pallet has an offence or slash path.
+- A validator inspects once all three hold: its real key in its session keys, the secret in its node's
+  keystore, its account on InspectorWhitelist. The inspector set is recomputed at each new session.
 - The key type is "cer!" (ddc-primitives DAC_VERIFICATION_KEY_TYPE), sr25519.
 - set_keys is signed by the STASH: ValidatorIdOf = ConvertInto. A call signed by any other account
   fails with DuplicatedKey, because the four copied keys are registered (KeyOwner) to the stash
@@ -74,19 +91,28 @@ PREREQUISITES FOR PUBLISHING THIS GUIDE, IN ORDER
 
 # Cere Mainnet: add your DDC verification session key
 
-Audience: everyone who runs a Cere Mainnet validator. RPC and archive nodes need do nothing.
+Audience: Cere Mainnet validators that take part in DDC verification. At first, that is only Cere's own
+8 validators: they follow this guide after the upgrade, once Cere has set up DDC on Mainnet. Every other
+validator has nothing to do for this key on the upgrade day: it keeps the placeholder key the upgrade
+gives it (see below), and Cere tells it when to follow this guide. RPC and archive nodes need do
+nothing.
 
-Sent: **<SEND_DATE>** <!-- P5 -->
+Sent: **<SEND_DATE>** <!-- P5 -->, after Mainnet's runtime upgrade, planned for **Monday, December 28, 2026**.
 
 ## Why this step is needed
 
 The runtime upgrade added a fifth session key, used by the DDC verification pallet. Your validator was
 given a placeholder for it. Nobody holds the secret of a placeholder, so it cannot sign anything. Your
-validator keeps producing blocks and voting on finality with its other four keys, which have not
-changed. This step replaces the placeholder with a real key that your node holds.
+validator keeps producing blocks, voting on finality and its place in the active set with its other
+four keys, which have not changed. This step replaces the placeholder with a real key that your node
+holds, so that your validator can take part in DDC verification once Cere adds it to the list of
+validators allowed to do it (the inspector whitelist). Until then, your node logs two error lines per
+block from the DDC payouts worker ("Unexpected number of session verification keys is found" and "Error
+collecting validator verification key"). They are expected and harmless: nothing is submitted and
+nothing is penalised.
 
 Before you start, check that the chain runs the new runtime: `specVersion` in Polkadot.js Apps (top
-left) must be **81000 or higher** <!-- P1 -->. Before that, this procedure does not work.
+left) must be **80800 or higher** <!-- P1 -->. Before that, this procedure does not work.
 
 ## Is this safe to run?
 
@@ -137,7 +163,7 @@ in [session-keys-simple.md](session-keys-simple.md) says what the helper sends, 
 <!-- Rows map to maintainer notes: P1, P2, P3. -->
 | Item              | Value                                         |
 |-------------------|-----------------------------------------------|
-| Runtime version   | `81000` or higher                  |
+| Runtime version   | `80800` or higher                  |
 | Docker image      | `cerebellumnetwork/pos-node:8.8.0` (digest `sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485`, an optional extra check) |
 | Polkadot.js Apps  | `https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws`                                  |
 | Signing account   | your **stash**, or a proxy of it of type `Any` or `NonTransfer` |
@@ -260,6 +286,6 @@ Keep the node running with the key in its keystore.
     blocks yours. Generate and insert a fresh key (Steps 1 and 2) and submit again as the stash.
 - **`author_hasKey` returns `false`.** The key is not in the keystore the signing node uses. Repeat
   Step 2 with that node's base path or `--keystore-path`.
-- **`specVersion` is lower than 81000.** The runtime upgrade has not happened yet. Wait for
+- **`specVersion` is lower than 80800.** The runtime upgrade has not happened yet. Wait for
   it.
 - **Anything else.** Contact us at `<SUPPORT_CHANNEL>` <!-- P4 --> before you change any other key.
