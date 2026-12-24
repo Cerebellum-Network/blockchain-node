@@ -2138,8 +2138,6 @@ type Migrations = (
 	RemoveErc721,
 	RemoveErc20,
 	RemovePoolWithdrawalFix,
-	pool3_fix::FixPool3AgentLedger,
-	pool3_fix::FixPool1AgentLedger,
 );
 
 parameter_types! {
