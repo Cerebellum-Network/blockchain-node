@@ -2,8 +2,13 @@
 
 #![allow(dead_code)]
 
+use polkadot_sdk::*;
+
 use ddc_primitives::{
-	traits::staking::{StakerCreator, StakingVisitor, StakingVisitorError},
+	traits::{
+		cluster_gov::ClusterGovQuery,
+		staking::{ClusterBondController, StakerCreator, StakingVisitor, StakingVisitorError},
+	},
 	ClusterId, NodePubKey,
 };
 use pallet_contracts as contracts;
@@ -21,8 +26,6 @@ use polkadot_sdk::sp_runtime::{
 	traits::{Convert, IdentifyAccount, IdentityLookup, Verify},
 	BuildStorage, DispatchResult, MultiSignature, Perbill, Perquintill,
 };
-#[allow(unused_imports)]
-use polkadot_sdk::*;
 
 use crate::{self as pallet_ddc_clusters, *};
 
@@ -50,7 +53,7 @@ construct_runtime!(
 );
 
 parameter_types! {
-	pub const DepositPerItem: Balance = 0;
+	pub static DepositPerItem: Balance = 0;
 	pub const DepositPerByte: Balance = 0;
 	pub const SignedClaimHandicap: BlockNumber = 2;
 	pub const TombstoneDeposit: Balance = 16;
@@ -195,6 +198,7 @@ impl polkadot_sdk::pallet_timestamp::Config for Test {
 impl pallet_ddc_nodes::Config for Test {
 	type RuntimeEvent = RuntimeEvent;
 	type StakingVisitor = TestStakingVisitor;
+	type OnNodeDeleted = ();
 	type WeightInfo = ();
 }
 
@@ -208,6 +212,65 @@ impl crate::pallet::Config for Test {
 	type MinErasureCodingRequiredLimit = ConstU32<4>;
 	type MinErasureCodingTotalLimit = ConstU32<6>;
 	type MinReplicationTotalLimit = ConstU32<3>;
+	type BondController = TestBondController;
+	type GovQuery = TestGovQuery;
+	type MinManagerFreeBalance = MinManagerFreeBalance;
+	type ReserveNominationTtl = ConstU64<10>;
+}
+
+parameter_types! {
+	pub const MinManagerFreeBalance: Balance = 50;
+}
+
+std::thread_local! {
+	static GOVERNANCE_ONGOING: core::cell::Cell<bool> = const { core::cell::Cell::new(false) };
+	static BOND_CONTROLLERS: core::cell::RefCell<Vec<AccountId>> = const { core::cell::RefCell::new(Vec::new()) };
+	static BOND_STASHES: core::cell::RefCell<Vec<AccountId>> = const { core::cell::RefCell::new(Vec::new()) };
+}
+
+pub fn set_governance_ongoing(ongoing: bool) {
+	GOVERNANCE_ONGOING.with(|cell| cell.set(ongoing));
+}
+
+pub fn set_bond(controller: AccountId, stash: AccountId) {
+	BOND_CONTROLLERS.with(|c| c.borrow_mut().push(controller));
+	BOND_STASHES.with(|c| c.borrow_mut().push(stash));
+}
+
+pub struct TestGovQuery;
+impl ClusterGovQuery for TestGovQuery {
+	fn is_governance_ongoing(_cluster_id: &ClusterId) -> bool {
+		GOVERNANCE_ONGOING.with(|cell| cell.get())
+	}
+}
+
+pub struct TestBondController;
+impl ClusterBondController<Test, Balance> for TestBondController {
+	fn rekey_cluster_controller(old: &AccountId, new: &AccountId) -> DispatchResult {
+		BOND_CONTROLLERS.with(|c| {
+			for controller in c.borrow_mut().iter_mut().filter(|controller| *controller == old) {
+				*controller = new.clone();
+			}
+		});
+		Ok(())
+	}
+	fn move_cluster_bond(
+		old: &AccountId,
+		new: &AccountId,
+	) -> Result<Balance, polkadot_sdk::sp_runtime::DispatchError> {
+		BOND_STASHES.with(|c| {
+			for stash in c.borrow_mut().iter_mut().filter(|stash| *stash == old) {
+				*stash = new.clone();
+			}
+		});
+		Ok(0)
+	}
+	fn controls_cluster_bond(account: &AccountId) -> bool {
+		BOND_CONTROLLERS.with(|c| c.borrow().contains(account))
+	}
+	fn backs_cluster_bond(account: &AccountId) -> bool {
+		BOND_STASHES.with(|c| c.borrow().contains(account))
+	}
 }
 
 pub(crate) type DdcStakingCall = crate::Call<Test>;
@@ -227,6 +290,9 @@ impl<T: Config> StakingVisitor<T> for TestStakingVisitor {
 	}
 	fn has_chilling_attempt(_node_pub_key: &NodePubKey) -> Result<bool, StakingVisitorError> {
 		Ok(false)
+	}
+	fn stash_by_ctrl(_controller: &T::AccountId) -> Result<T::AccountId, StakingVisitorError> {
+		todo!()
 	}
 }
 
@@ -254,7 +320,7 @@ pub struct ExtBuilder;
 
 impl ExtBuilder {
 	pub fn build(self) -> TestExternalities {
-		polkadot_sdk::sp_tracing::try_init_simple();
+		sp_tracing::try_init_simple();
 
 		let mut t = polkadot_sdk::frame_system::GenesisConfig::<Test>::default()
 			.build_storage()
@@ -270,7 +336,7 @@ impl ExtBuilder {
 			..Default::default()
 		}
 		.assimilate_storage(&mut t);
-
+		let customer_deposit_contract = AccountId::from([5; 32]);
 		let cluster_protocol_params = ClusterProtocolParams {
 			treasury_share: Perquintill::from_float(0.05),
 			validators_share: Perquintill::from_float(0.01),
@@ -278,10 +344,14 @@ impl ExtBuilder {
 			storage_bond_size: 100,
 			storage_chill_delay: 50,
 			storage_unbonding_delay: 50,
-			unit_per_mb_stored: 10,
-			unit_per_mb_streamed: 10,
-			unit_per_put_request: 10,
-			unit_per_get_request: 10,
+			cost_per_mb_stored: 10,
+			cost_per_mb_streamed: 10,
+			cost_per_put_request: 10,
+			cost_per_get_request: 10,
+			cost_per_gpu_unit: 0,
+			cost_per_cpu_unit: 0,
+			cost_per_ram_unit: 0,
+			customer_deposit_contract,
 		};
 
 		let node_pub_key = NodePubKey::StoragePubKey(AccountId::from([0; 32]));
@@ -315,7 +385,7 @@ impl ExtBuilder {
 		TestExternalities::new(t)
 	}
 	pub fn build_and_execute(self, test: impl FnOnce()) {
-		polkadot_sdk::sp_tracing::try_init_simple();
+		sp_tracing::try_init_simple();
 		let mut ext = self.build();
 		ext.execute_with(test);
 	}

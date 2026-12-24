@@ -1,160 +1,88 @@
-//! DdcStaking pallet benchmarking.
-use ddc_primitives::{ClusterId, ClusterParams, ClusterProtocolParams};
-use polkadot_sdk::frame_benchmarking::{account, benchmarks, whitelist_account};
+//! DdcCustomers pallet benchmarking.
+
+use polkadot_sdk::*;
+
+use ddc_primitives::{BucketParams, ClusterId, ClusterParams, ClusterProtocolParams};
 use polkadot_sdk::frame_support::traits::Currency;
 use polkadot_sdk::sp_runtime::Perquintill;
 use polkadot_sdk::sp_std::prelude::*;
-#[allow(unused_imports)]
-use polkadot_sdk::*;
 
 use super::*;
-use crate::Pallet as DdcCustomers;
 
 pub type BalanceOf<T> = <<T as pallet::Config>::Currency as Currency<
 	<T as polkadot_sdk::frame_system::Config>::AccountId,
 >>::Balance;
 
-use polkadot_sdk::frame_system::{Pallet as System, RawOrigin};
+use polkadot_sdk::frame_system::RawOrigin;
 
 const USER_SEED: u32 = 999666;
 
-benchmarks! {
-	create_bucket {
-		let cluster_id = ClusterId::from([1; 20]);
-		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
-		let cluster_protocol_params: ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>> = ClusterProtocolParams {
+use polkadot_sdk::frame_benchmarking::v2::*;
+
+#[benchmarks]
+mod benchmarks {
+
+	use super::*;
+
+	fn create_dafault_cluster<T: Config>(cluster_owner: T::AccountId) -> ClusterId {
+		let customer_deposit_contract =
+			account::<T::AccountId>("customer_deposit_contract", USER_SEED, 0u32);
+		let cluster_protocol_params: ClusterProtocolParams<
+			BalanceOf<T>,
+			BlockNumberFor<T>,
+			T::AccountId,
+		> = ClusterProtocolParams {
 			treasury_share: Perquintill::default(),
 			validators_share: Perquintill::default(),
 			cluster_reserve_share: Perquintill::default(),
 			storage_bond_size: 100u32.into(),
 			storage_chill_delay: 50u32.into(),
 			storage_unbonding_delay: 50u32.into(),
-			unit_per_mb_stored: 10,
-			unit_per_mb_streamed: 10,
-			unit_per_put_request: 10,
-			unit_per_get_request: 10,
+			cost_per_mb_stored: 10,
+			cost_per_mb_streamed: 10,
+			cost_per_put_request: 10,
+			cost_per_get_request: 10,
+			cost_per_gpu_unit: 0,
+			cost_per_cpu_unit: 0,
+			cost_per_ram_unit: 0,
+			customer_deposit_contract,
 		};
 
+		let cluster_id = ClusterId::from([1; 20]);
 		let _ = <T as pallet::Config>::ClusterCreator::create_cluster(
-			ClusterId::from([1; 20]),
-			user.clone(),
-			user.clone(),
+			cluster_id,
+			cluster_owner.clone(),
+			cluster_owner.clone(),
 			ClusterParams {
-				node_provider_auth_contract: Some(user.clone()),
+				node_provider_auth_contract: Some(cluster_owner.clone()),
 				erasure_coding_required: 4,
 				erasure_coding_total: 6,
-				replication_total: 3
+				replication_total: 3,
 			},
-			cluster_protocol_params
+			cluster_protocol_params,
 		);
 
-		let bucket_params = BucketParams {
-			is_public: false
-		};
+		cluster_id
+	}
+
+	#[benchmark]
+	fn create_bucket() {
+		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
+		let cluster_id = create_dafault_cluster::<T>(user.clone());
+
+		let bucket_params = BucketParams { is_public: false };
 
 		whitelist_account!(user);
-	}: _(RawOrigin::Signed(user), cluster_id, bucket_params)
-	verify {
+		#[extrinsic_call]
+		create_bucket(RawOrigin::Signed(user), cluster_id, bucket_params);
+
 		assert_eq!(BucketsCount::<T>::get(), 1);
 	}
 
-	deposit {
+	#[benchmark]
+	fn set_bucket_params() {
 		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
-		let balance = <T as pallet::Config>::Currency::minimum_balance() * 100u32.into();
-		let _ = <T as pallet::Config>::Currency::make_free_balance_be(&user, balance);
-		let amount = <T as pallet::Config>::Currency::minimum_balance() * 50u32.into();
-
-		whitelist_account!(user);
-	}: _(RawOrigin::Signed(user.clone()), amount)
-	verify {
-		assert!(Ledger::<T>::contains_key(user));
-	}
-
-	deposit_extra {
-		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
-		let balance = <T as pallet::Config>::Currency::minimum_balance() * 200u32.into();
-		let _ = <T as pallet::Config>::Currency::make_free_balance_be(&user, balance);
-		let amount = <T as pallet::Config>::Currency::minimum_balance() * 50u32.into();
-
-		let _ = DdcCustomers::<T>::deposit(RawOrigin::Signed(user.clone()).into(), amount);
-
-		whitelist_account!(user);
-	}: _(RawOrigin::Signed(user.clone()), amount)
-	verify {
-		assert!(Ledger::<T>::contains_key(user));
-	}
-
-	unlock_deposit {
-		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
-		let balance = <T as pallet::Config>::Currency::minimum_balance() * 200u32.into();
-		let _ = <T as pallet::Config>::Currency::make_free_balance_be(&user, balance);
-		let amount = <T as pallet::Config>::Currency::minimum_balance() * 50u32.into();
-
-		let _ = DdcCustomers::<T>::deposit(RawOrigin::Signed(user.clone()).into(), amount);
-
-		whitelist_account!(user);
-	}: unlock_deposit(RawOrigin::Signed(user.clone()), amount)
-	verify {
-		assert!(Ledger::<T>::contains_key(user));
-	}
-
-	// Worst case scenario, 31/32 chunks unlocked after the unlocking duration
-	withdraw_unlocked_deposit_update {
-
-		System::<T>::set_block_number(1u32.into());
-
-		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
-		let balance = <T as pallet::Config>::Currency::minimum_balance() * 2000u32.into();
-		let _ = <T as pallet::Config>::Currency::make_free_balance_be(&user, balance);
-		let amount = <T as pallet::Config>::Currency::minimum_balance() * 32u32.into();
-
-		let _ = DdcCustomers::<T>::deposit(RawOrigin::Signed(user.clone()).into(), amount);
-
-		for _k in 1 .. 32 {
-			let _ = DdcCustomers::<T>::unlock_deposit(RawOrigin::Signed(user.clone()).into(), <T as pallet::Config>::Currency::minimum_balance() * 1u32.into());
-		}
-
-		System::<T>::set_block_number(5256001u32.into());
-
-		whitelist_account!(user);
-	}: withdraw_unlocked_deposit(RawOrigin::Signed(user.clone()))
-	verify {
-		let ledger = Ledger::<T>::try_get(user).unwrap();
-		assert_eq!(ledger.active, amount / 32u32.into());
-	}
-
-	// Worst case scenario, everything is removed after the unlocking duration
-	withdraw_unlocked_deposit_kill {
-
-		System::<T>::set_block_number(1u32.into());
-
-		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
-		let user2 = account::<T::AccountId>("user", USER_SEED, 1u32);
-		let balance = <T as pallet::Config>::Currency::minimum_balance() * 2000u32.into();
-		let _ = <T as pallet::Config>::Currency::make_free_balance_be(&user, balance);
-		let _ = <T as pallet::Config>::Currency::make_free_balance_be(&user2, balance);
-		let amount = <T as pallet::Config>::Currency::minimum_balance() * 32u32.into();
-
-		let _ = DdcCustomers::<T>::deposit(RawOrigin::Signed(user.clone()).into(), amount);
-		// To keep the balance of pallet positive
-		let _ = DdcCustomers::<T>::deposit(RawOrigin::Signed(user2).into(), amount);
-
-
-		for _k in 1 .. 33 {
-			let _ = DdcCustomers::<T>::unlock_deposit(RawOrigin::Signed(user.clone()).into(), <T as pallet::Config>::Currency::minimum_balance() * 1u32.into());
-		}
-
-		System::<T>::set_block_number(5256001u32.into());
-
-		whitelist_account!(user);
-	}: withdraw_unlocked_deposit(RawOrigin::Signed(user.clone()))
-	verify {
-		assert!(!Ledger::<T>::contains_key(user));
-	}
-
-	set_bucket_params {
-		let cluster_id = ClusterId::from([1; 20]);
-		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
+		let cluster_id = create_dafault_cluster::<T>(user.clone());
 
 		let bucket_id = 1;
 		let bucket = Bucket {
@@ -170,19 +98,19 @@ benchmarks! {
 
 		whitelist_account!(user);
 
-		let bucket_params = BucketParams {
-			is_public: true
-		};
+		let bucket_params = BucketParams { is_public: true };
 
-	}: _(RawOrigin::Signed(user), bucket_id, bucket_params)
-	verify {
+		#[extrinsic_call]
+		set_bucket_params::<T>(RawOrigin::Signed(user), bucket_id, bucket_params);
+
 		let bucket = <Buckets<T>>::get(bucket_id).unwrap();
 		assert!(bucket.is_public);
 	}
 
-	remove_bucket {
-		let cluster_id = ClusterId::from([1; 20]);
+	#[benchmark]
+	fn remove_bucket() {
 		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
+		let cluster_id = create_dafault_cluster::<T>(user.clone());
 
 		let bucket_id = 1;
 		let bucket = Bucket {
@@ -197,15 +125,78 @@ benchmarks! {
 		<Buckets<T>>::insert(bucket_id, bucket);
 
 		whitelist_account!(user);
-	}: _(RawOrigin::Signed(user), bucket_id)
-	verify {
+
+		#[extrinsic_call]
+		remove_bucket::<T>(RawOrigin::Signed(user), bucket_id);
+
 		let bucket = <Buckets<T>>::get(bucket_id).unwrap();
 		assert!(bucket.is_removed);
 	}
 
-	impl_benchmark_test_suite!(
-		DdcCustomers,
-		crate::mock::ExtBuilder.build(),
-		crate::mock::Test,
-	);
+	#[benchmark]
+	fn migration_v3_buckets_step() -> Result<(), BenchmarkError> {
+		use crate::migrations::{
+			v2::Buckets as V2Buckets, v3::Buckets as V3Buckets, v3_mbm::LazyMigrationV2ToV3,
+		};
+
+		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
+		let _ = create_dafault_cluster::<T>(user.clone());
+
+		let setup = LazyMigrationV2ToV3::<T>::setup_benchmark_env_for_migration();
+		assert_eq!(V2Buckets::<T>::iter().count(), 1);
+
+		#[block]
+		{
+			LazyMigrationV2ToV3::<T>::buckets_step(None);
+		}
+
+		assert_eq!(V3Buckets::<T>::iter().count(), 1);
+		let bucket = V3Buckets::<T>::get(setup.bucket_id);
+		assert!(bucket.is_some());
+
+		Ok(())
+	}
+
+	#[benchmark]
+	fn migration_v4_ledgers_step() -> Result<(), BenchmarkError> {
+		use crate::{
+			migrations::v4_mbm::{LazyMigrationV3ToV4, Ledger as V3Ledgers},
+			ClusterLedger as V4Ledgers,
+		};
+
+		let user = account::<T::AccountId>("user", USER_SEED, 0u32);
+		let _ = create_dafault_cluster::<T>(user.clone());
+
+		let setup = LazyMigrationV3ToV4::<T>::setup_benchmark_env_for_migration();
+		assert_eq!(V3Ledgers::<T>::iter().count(), 1);
+
+		#[block]
+		{
+			LazyMigrationV3ToV4::<T>::ledgers_step(None, None);
+		}
+
+		assert_eq!(V4Ledgers::<T>::iter_values().count(), 1);
+		let ledger = V4Ledgers::<T>::get(setup.cluster_id, &setup.ledger_owner);
+
+		assert!(ledger.is_some());
+
+		Ok(())
+	}
+
+	#[benchmark]
+	fn migration_v5_ledgers_step() -> Result<(), BenchmarkError> {
+		use crate::{migrations::v5_mbm::LazyMigrationV4ToV5, ClusterLedger as V4Ledgers};
+
+		let _setup = LazyMigrationV4ToV5::<T>::setup_benchmark_env_for_migration();
+		assert_eq!(V4Ledgers::<T>::iter_values().count(), 1);
+
+		#[block]
+		{
+			LazyMigrationV4ToV5::<T>::ledgers_step(None, None);
+		}
+
+		assert_eq!(V4Ledgers::<T>::iter_values().count(), 0);
+
+		Ok(())
+	}
 }

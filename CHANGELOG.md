@@ -8,73 +8,59 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## Legend
 
 - [C] Changes is `Cere` Runtime
-- [D] Changes is `Cere Dev` 
+- [D] Changes is `Cere Dev` Runtime
 
-## [7.3.13]
+## [Unreleased]
 
-- [C,D] Update Substrate from `stable2503` to `stable2506`.
+**MAINNET RELEASE GATE.** This release must not be enacted on mainnet until a standalone
+migration has moved mainnet's customer deposits out of `pallet-ddc-customers`' cluster vaults
+into the customer deposit contract. From this release `Cere` charges customers through the
+contract only, and the pallet code that could charge or withdraw the vault balances is gone:
+enacted first, mainnet settlement charges an empty contract and nothing in the runtime can
+reach those funds. Devnet and testnet already charge the contract and are unaffected.
+`LazyMigrationV4ToV5` is not that migration: it starts from storage version 4 and mainnet is at
+1, so it does nothing there.
 
-## [7.3.12]
-
-- [C,D] Fix Nomination Pool withdrawal issue.
-
-## [7.3.11]
-
-- [C,D] Fixed low Transaction fee issue, removed deprecated dependencies and implemented.
-
-## [7.3.10]
-
-- [C,D] Redirect Dust Balances to Treasury Instead of Burning to Fix total Issuance issue.
-
-## [7.3.9]
-
-- [C,D] Update Substrate from `stable2412` to `stable2503`.
-
-## [7.3.8]
-
-- [C,D] Update Substrate from `stable2409` to `stable2412`.
-
-## [7.3.7]
-
-- [C,D] Added extrinsic to burn tokens
-
-## [7.3.6]
-
-- [C,D] Added mechanism to handle Remainder of Era Rewards
-
-## [7.3.5]
-
-- [C,D] Turn-Off Inflation and change reward source
-
-## [7.3.4]
-
-- [C,D] Stop Daily Burn from Treasury 
+- [C,D] `pallet-ddc-customers`: the deposit calls (`deposit`, `deposit_extra`, `deposit_for`,
+  `unlock_deposit`, `withdraw_unlocked_deposit`) and their events are removed; buckets are the
+  pallet's only calls. The deposit storage (`ClusterLedger`) stays for the mainnet migration to read.
+- [C,D] `pallet-ddc-customers`: genesis creates buckets only (`buckets: Vec<Bucket>`);
+  `feederAccount` and the per-bucket deposit are removed from the genesis config.
+- [C] `pallet-ddc-payouts`: customers are charged through the customer deposit contract
+  (`CustomerBalanceContract`) instead of the pallet (`CustomerBalancePallet`, removed).
 
 ## [7.3.3]
 
-- [C,D] Fix `CheckMetadataHash` extension issue
-  
+- [C,D] Update to Polkadot-Stable2503 crate version
+
+## [7.3.3]
+
+- [C,D] Update to Polkadot-Stable2503 crate version
+
 ## [7.3.2]
 
-- [C] Update Hyperbridge Coprocessor for Mainnet.
+- [C,D] Update to Polkadot-2412 crate version
+- [C,D] `pallet-ddc-verification`: Inspection for DAC v5
+- [C,D] `pallet-ddc-payouts`: Payouts for DAC v5
+
 
 ## [7.3.1]
 
-- [C,D] To accommodate larger GRANDPA proofs, increased `BlockLength` to 7.5MB with 80% for normal extrinsics.
+- [C,D] Fix `CheckMetadataHash` extension issue
 
 ## [7.3.0]
 
-- [C,D] Update Hyperbridge 16.0.0
-- [C,D] Update Substrate from `stable2407` to `stable2409`.
+- [C,D] Update to Polkadot-2409 crate version
+- [C,D] Hyperbridge Integration
+- [C,D] To accommodate larger GRANDPA proofs, increased `BlockLength` to 7.5MB with 80% for normal extrinsics.
 
-## [7.1.1]
+## [7.2.0]
 
-- [C,D] Update Hyperbridge pallet `Token-Gateway` to provide supports for the erc20 deployment.
+- [C,D] DAC v5 Inspection + Payouts prototype
 
 ## [7.1.0]
 
-- [C,D] Hyperbridge Integration.
-- [C,D] Replace Git dependencies with Crates version.
+- [C,D] Update Substrate from `stable2407` to `stable2409`.
 
 ## [7.0.0]
 
@@ -87,7 +73,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [6.8.0]
 
 - [C,D] Update Substrate from `v1.10` to `v1.12`.
-- 
+
 ## [6.7.0]
 
 - [C,D] Update Substrate from `v1.9` to `v1.10`.
@@ -103,11 +89,11 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ## [6.4.0]
 
 - [C,D] Update Substrate from `v1.6` to `v1.7`.
-- 
+
 ## [6.3.0]
 
 - [C,D] Update Substrate from `v1.5` to `v1.6`.
-- 
+
 ## [6.2.0]
 
 ### Changed
@@ -120,11 +106,29 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - [C,D] Update Substrate from `v1.2` to `v1.4`.
 
+## [6.0.0]
+
+### Changed
+
+- [C] `pallet-ddc-verification`: Verification Pallet and validator OCW for DAC verification.
+- [C] `pallet-ddc-clusters`: New `join_cluster` extrinsic.
+
 ## [5.5.0]
+
+### Changed
 
 - [C,D] Update Substrate from `v1.1` to `v1.2`.
 
+## [5.4.1]
+
+### Changed
+
+- [D] `pallet-ddc-verification`: Introduction of the Verification pallet to ensure the secure posting and retrieval of verification keys to and from the blockchain.
+- [D] `pallet-ddc-clusters`: New `join_cluster` extrinsic.
+
 ## [5.4.0]
+
+### Changed
 
 - [C,D] Introduce new events to the DDC Payouts Pallet
 - [C,D] `pallet-ddc-clusters-gov`: Introduction of the Cluster Governance pallet for managing clusters protocol parameters.
@@ -137,6 +141,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [C,D] The _Support Curve_ in OpenGov Tracks is made more strict
 
 ## [5.3.0]
+
+### Changed
 
 - [C,D] Updated Substrate to polkadot-v1.1.0
 - [C,D] Introduction of the OpenGov
@@ -153,6 +159,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - [C,D] Fix inflation parameters for the staking reward curve
 
 ## [5.2.0]
+
+- DAC ddc node mode
 
 ### Added
 
@@ -237,7 +245,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 - [C,D] Updated Substrate to polkadot-v0.9.38
 - [C] Added pallet-preimage to support democracy functionality.
-- Changes in `pallet-ddc-payouts::begin_billing_report` crate to accept start and end of the era.
+- Changes in `pallet-ddc-payouts::begin_payout` crate to accept start and end of the era.
 - More explicit events in `pallet-ddc-payouts` and `pallet-ddc-customers`
 
 ## [4.8.6]

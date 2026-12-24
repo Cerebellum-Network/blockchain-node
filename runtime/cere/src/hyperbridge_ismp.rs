@@ -247,3 +247,31 @@ impl IsmpRouter for Router {
 // Silence unused-import warning when DispatchResult isn't referenced above.
 #[allow(dead_code)]
 type _Unused = (DispatchResult,);
+
+// Mainnet-only values (Testnet keeps Kusama 4009 and Root-only origins): a staging -> master promotion that
+// takes staging's file fails these.
+#[cfg(test)]
+mod tests {
+	use core::any::TypeId;
+
+	use super::*;
+
+	type RootOrThreeTechComm =
+		EitherOfDiverse<EnsureRoot<AccountId>, EnsureMembers<AccountId, TechCommCollective, 3>>;
+
+	#[test]
+	fn the_coprocessor_is_hyperbridge_on_polkadot() {
+		assert_eq!(Coprocessor::get(), Some(StateMachine::Polkadot(3367)));
+	}
+
+	#[test]
+	fn ismp_origins_are_root_or_three_tech_comm_members() {
+		let expected = TypeId::of::<RootOrThreeTechComm>();
+		assert_eq!(TypeId::of::<<Runtime as pallet_ismp::Config>::AdminOrigin>(), expected);
+		assert_eq!(TypeId::of::<<Runtime as ismp_grandpa::Config>::RootOrigin>(), expected);
+		assert_eq!(
+			TypeId::of::<<Runtime as pallet_hyper_fungible_token::Config>::CreateOrigin>(),
+			expected
+		);
+	}
+}

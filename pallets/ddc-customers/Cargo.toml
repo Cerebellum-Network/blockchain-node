@@ -11,24 +11,33 @@ repository.workspace = true
 [dependencies]
 # 3rd-party dependencies
 codec.workspace = true
+hex.workspace = true
+hex-literal.workspace = true
 log.workspace = true
 rand_chacha = { workspace = true, optional = true }
 scale-info.workspace = true
 serde.workspace = true
 
-# Polkadot SDK
-polkadot-sdk = { workspace = true, features = ["frame-support", "frame-system", "sp-io", "sp-runtime", "sp-std"] }
+# Substrate / Polkadot SDK
+polkadot-sdk = { workspace = true, features = ["frame-support", "frame-system", "pallet-contracts", "sp-core", "sp-io", "sp-runtime", "sp-std"] }
 
 # Cere dependencies
 ddc-primitives.workspace = true
 
 [dev-dependencies]
-polkadot-sdk = { workspace = true, default-features = true, features = ["frame-benchmarking", "pallet-balances", "pallet-timestamp", "sp-core", "sp-io", "sp-tracing"] }
+pallet-balances = { workspace = true, default-features = true }
+pallet-insecure-randomness-collective-flip = { workspace = true, default-features = true }
+pallet-timestamp = { workspace = true, default-features = true }
+polkadot-sdk = { workspace = true, default-features = true, features = ["frame-benchmarking", "pallet-balances", "pallet-contracts", "pallet-insecure-randomness-collective-flip", "pallet-timestamp", "pallet-transaction-payment", "sp-io"] }
+sp-core = { workspace = true, default-features = true }
+sp-io = { workspace = true, default-features = true }
+sp-tracing = { workspace = true, default-features = true }
 substrate-test-utils = { workspace = true, default-features = true }
 
 [features]
 default = ["std"]
 std = [
+  "hex/std",
   "codec/std",
   "ddc-primitives/std",
   "polkadot-sdk/std",

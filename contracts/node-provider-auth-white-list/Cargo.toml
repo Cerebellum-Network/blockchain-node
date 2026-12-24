@@ -1,0 +1,28 @@
+[package]
+name = "node_provider_auth_white_list"
+version = "5.1.0"
+authors = ["Cere Network <contact@cere.io>"]
+edition = "2021"
+license = "Apache-2.0"
+publish = false
+description = "Node provider authorization for a DDC cluster, based on a list of node keys the admin approves"
+
+[dependencies]
+base64ct = { version = "=1.6.0" } # the version of `base64ct` should be pinned for ink-related requirements
+ink = { version = "5.1.0", default-features = false }
+
+[dev-dependencies]
+ink = { version = "5.1.0" }
+
+[lib]
+path = "lib.rs"
+
+[features]
+default = ["std"]
+std = [
+  "ink/std",
+]
+
+ink-as-dependency = []
+
+[workspace]

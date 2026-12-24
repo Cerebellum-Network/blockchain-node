@@ -1,18 +1,23 @@
 //! Testing utils for ddc-staking.
 
+#[cfg(feature = "runtime-benchmarks")]
 use ddc_primitives::{
 	ClusterId, ClusterParams, ClusterProtocolParams, NodeParams, StorageNodeMode,
 	StorageNodeParams, StorageNodePubKey,
 };
 use polkadot_sdk::frame_benchmarking::account;
+#[cfg(feature = "runtime-benchmarks")]
 use polkadot_sdk::frame_support::traits::Currency;
+#[cfg(feature = "runtime-benchmarks")]
 use polkadot_sdk::frame_system::RawOrigin;
+#[cfg(feature = "runtime-benchmarks")]
 use polkadot_sdk::sp_runtime::{traits::StaticLookup, Perquintill};
+#[cfg(feature = "runtime-benchmarks")]
 use polkadot_sdk::sp_std::prelude::*;
-#[allow(unused_imports)]
-use polkadot_sdk::*;
 
-use crate::{Pallet as DdcStaking, *};
+#[cfg(feature = "runtime-benchmarks")]
+use crate::Pallet as DdcStaking;
+use crate::*;
 
 const SEED: u32 = 0;
 
@@ -49,6 +54,7 @@ pub fn create_funded_user_with_balance<T: Config>(
 }
 
 /// Create a stash and controller pair.
+#[cfg(feature = "runtime-benchmarks")]
 pub fn create_stash_controller_node<T: Config>(
 	n: u32,
 	balance_factor: u32,
@@ -59,18 +65,21 @@ pub fn create_stash_controller_node<T: Config>(
 		T::Lookup::unlookup(controller.clone());
 	let node = NodePubKey::StoragePubKey(StorageNodePubKey::new([0; 32]));
 
-	T::NodeCreator::create_node(
+	T::NodeManager::create_node(
 		node.clone(),
 		stash.clone(),
 		NodeParams::StorageParams(StorageNodeParams {
 			mode: StorageNodeMode::Storage,
 			host: vec![1u8; 255],
-			domain: vec![2u8; 255],
-			ssl: true,
 			http_port: 35000u16,
 			grpc_port: 25000u16,
 			p2p_port: 15000u16,
 		}),
+	)?;
+	DdcStaking::<T>::nominate_stash(
+		RawOrigin::Signed(stash.clone()).into(),
+		node.clone(),
+		Some(stash.clone()),
 	)?;
 	let amount = T::Currency::minimum_balance() * (balance_factor / 10).max(1).into();
 	DdcStaking::<T>::bond(
@@ -83,6 +92,7 @@ pub fn create_stash_controller_node<T: Config>(
 }
 
 /// Create a stash and controller pair with fixed balance.
+#[cfg(feature = "runtime-benchmarks")]
 pub fn create_stash_controller_node_with_balance<T: Config>(
 	n: u32,
 	balance_factor: u128,
@@ -90,20 +100,20 @@ pub fn create_stash_controller_node_with_balance<T: Config>(
 ) -> Result<(T::AccountId, T::AccountId, NodePubKey), &'static str> {
 	let stash = create_funded_user_with_balance::<T>("stash", n, balance_factor);
 	let controller = create_funded_user_with_balance::<T>("controller", n, balance_factor);
+	let customer_deposit_contract =
+		create_funded_user_with_balance::<T>("customer-deposit-contract", 0, 0);
 	let controller_lookup: <T::Lookup as StaticLookup>::Source =
 		T::Lookup::unlookup(controller.clone());
 
 	let node_pub = node_pub_key.clone();
 	match node_pub_key {
 		NodePubKey::StoragePubKey(node_pub_key) => {
-			T::NodeCreator::create_node(
+			T::NodeManager::create_node(
 				ddc_primitives::NodePubKey::StoragePubKey(node_pub_key),
 				stash.clone(),
 				NodeParams::StorageParams(StorageNodeParams {
 					mode: StorageNodeMode::Storage,
 					host: vec![1u8; 255],
-					domain: vec![2u8; 255],
-					ssl: true,
 					http_port: 35000u16,
 					grpc_port: 25000u16,
 					p2p_port: 15000u16,
@@ -119,19 +129,26 @@ pub fn create_stash_controller_node_with_balance<T: Config>(
 		erasure_coding_total: 6,
 		replication_total: 3,
 	};
-	let cluster_protocol_params: ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>> =
-		ClusterProtocolParams {
-			treasury_share: Perquintill::default(),
-			validators_share: Perquintill::default(),
-			cluster_reserve_share: Perquintill::default(),
-			storage_bond_size: 10u32.into(),
-			storage_chill_delay: 50u32.into(),
-			storage_unbonding_delay: 50u32.into(),
-			unit_per_mb_stored: 10,
-			unit_per_mb_streamed: 10,
-			unit_per_put_request: 10,
-			unit_per_get_request: 10,
-		};
+	let cluster_protocol_params: ClusterProtocolParams<
+		BalanceOf<T>,
+		BlockNumberFor<T>,
+		T::AccountId,
+	> = ClusterProtocolParams {
+		treasury_share: Perquintill::default(),
+		validators_share: Perquintill::default(),
+		cluster_reserve_share: Perquintill::default(),
+		storage_bond_size: 10u32.into(),
+		storage_chill_delay: 50u32.into(),
+		storage_unbonding_delay: 50u32.into(),
+		cost_per_mb_stored: 10,
+		cost_per_mb_streamed: 10,
+		cost_per_put_request: 10,
+		cost_per_get_request: 10,
+		cost_per_gpu_unit: 0,
+		cost_per_cpu_unit: 0,
+		cost_per_ram_unit: 0,
+		customer_deposit_contract,
+	};
 	T::ClusterCreator::create_cluster(
 		cluster_id,
 		stash.clone(),
@@ -140,6 +157,11 @@ pub fn create_stash_controller_node_with_balance<T: Config>(
 		cluster_protocol_params,
 	)?;
 
+	DdcStaking::<T>::nominate_stash(
+		RawOrigin::Signed(stash.clone()).into(),
+		node_pub.clone(),
+		Some(stash.clone()),
+	)?;
 	DdcStaking::<T>::bond(
 		RawOrigin::Signed(stash.clone()).into(),
 		controller_lookup,

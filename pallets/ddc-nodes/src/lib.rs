@@ -11,9 +11,9 @@
 //! The DDC Nodes pallet depends on the [`GenesisConfig`]. The
 //! `GenesisConfig` is optional and allow to set some initial nodes in DDC.
 
-#![allow(clippy::manual_inspect)]
 #![cfg_attr(not(feature = "std"), no_std)]
 #![recursion_limit = "256"]
+#![allow(clippy::manual_inspect)]
 #[cfg(test)]
 pub(crate) mod mock;
 #[cfg(test)]
@@ -28,16 +28,14 @@ pub mod benchmarking;
 pub mod testing_utils;
 
 use ddc_primitives::{
-	traits::{
-		node::{NodeCreator, NodeVisitor},
-		staking::StakingVisitor,
-	},
-	ClusterId, NodeParams, NodePubKey, StorageNodePubKey,
+	traits::{node::NodeManager, staking::StakingVisitor},
+	ClusterId, NodeParams, NodePubKey, StorageNodeParams, StorageNodePubKey,
 };
 pub use pallet::*;
 use polkadot_sdk::frame_support::pallet_prelude::*;
 use polkadot_sdk::frame_system::pallet_prelude::*;
 use polkadot_sdk::sp_std::prelude::*;
+pub mod migrations;
 mod node;
 mod storage_node;
 
@@ -46,13 +44,28 @@ pub use crate::{
 	storage_node::StorageNode,
 };
 
+/// Called after a node is deleted.
+pub trait OnNodeDeleted {
+	fn on_node_deleted(node_pub_key: &NodePubKey);
+	fn on_node_deleted_weight() -> Weight;
+}
+
+impl OnNodeDeleted for () {
+	fn on_node_deleted(_node_pub_key: &NodePubKey) {}
+
+	fn on_node_deleted_weight() -> Weight {
+		Weight::zero()
+	}
+}
+
 #[polkadot_sdk::frame_support::pallet]
 pub mod pallet {
+	use self::node::NodeProps;
 	use super::*;
 
 	/// The current storage version.
 	const STORAGE_VERSION: polkadot_sdk::frame_support::traits::StorageVersion =
-		polkadot_sdk::frame_support::traits::StorageVersion::new(0);
+		polkadot_sdk::frame_support::traits::StorageVersion::new(3);
 
 	#[pallet::pallet]
 	#[pallet::storage_version(STORAGE_VERSION)]
@@ -65,6 +78,7 @@ pub mod pallet {
 		type RuntimeEvent: From<Event<Self>>
 			+ IsType<<Self as polkadot_sdk::frame_system::Config>::RuntimeEvent>;
 		type StakingVisitor: StakingVisitor<Self>;
+		type OnNodeDeleted: OnNodeDeleted;
 		type WeightInfo: WeightInfo;
 	}
 
@@ -83,7 +97,6 @@ pub mod pallet {
 		OnlyNodeProvider,
 		NodeIsAssignedToCluster,
 		HostLenExceedsLimit,
-		DomainLenExceedsLimit,
 		NodeHasDanglingStake,
 	}
 
@@ -121,15 +134,14 @@ pub mod pallet {
 			node_params: NodeParams,
 		) -> DispatchResult {
 			let caller_id = ensure_signed(origin)?;
-			let node = Node::<T>::new(node_pub_key.clone(), caller_id, node_params)
-				.map_err(Into::<Error<T>>::into)?;
-			Self::create(node).map_err(Into::<Error<T>>::into)?;
-			Self::deposit_event(Event::<T>::NodeCreated { node_pub_key });
+			Self::do_create_node(node_pub_key, caller_id, node_params)?;
 			Ok(())
 		}
 
 		#[pallet::call_index(1)]
-		#[pallet::weight(T::WeightInfo::delete_node())]
+		#[pallet::weight(
+			T::WeightInfo::delete_node().saturating_add(T::OnNodeDeleted::on_node_deleted_weight())
+		)]
 		pub fn delete_node(origin: OriginFor<T>, node_pub_key: NodePubKey) -> DispatchResult {
 			let caller_id = ensure_signed(origin)?;
 			let node = Self::get(node_pub_key.clone()).map_err(Into::<Error<T>>::into)?;
@@ -138,6 +150,7 @@ pub mod pallet {
 			let has_stake = T::StakingVisitor::has_stake(&node_pub_key);
 			ensure!(!has_stake, Error::<T>::NodeHasDanglingStake);
 			Self::delete(node_pub_key.clone()).map_err(Into::<Error<T>>::into)?;
+			T::OnNodeDeleted::on_node_deleted(&node_pub_key);
 			Self::deposit_event(Event::<T>::NodeDeleted { node_pub_key });
 			Ok(())
 		}
@@ -155,6 +168,20 @@ pub mod pallet {
 			node.set_params(node_params).map_err(Into::<Error<T>>::into)?;
 			Self::update(node).map_err(Into::<Error<T>>::into)?;
 			Self::deposit_event(Event::<T>::NodeParamsChanged { node_pub_key });
+			Ok(())
+		}
+	}
+
+	impl<T: Config> Pallet<T> {
+		fn do_create_node(
+			node_pub_key: NodePubKey,
+			provider_id: T::AccountId,
+			node_params: NodeParams,
+		) -> DispatchResult {
+			let node = Node::<T>::new(node_pub_key.clone(), provider_id, node_params)
+				.map_err(Into::<Error<T>>::into)?;
+			Self::create(node).map_err(Into::<Error<T>>::into)?;
+			Self::deposit_event(Event::<T>::NodeCreated { node_pub_key });
 			Ok(())
 		}
 	}
@@ -225,7 +252,7 @@ pub mod pallet {
 		}
 	}
 
-	impl<T: Config> NodeVisitor<T> for Pallet<T> {
+	impl<T: Config> NodeManager<T::AccountId> for Pallet<T> {
 		fn get_cluster_id(node_pub_key: &NodePubKey) -> Result<Option<ClusterId>, DispatchError> {
 			let node = Self::get(node_pub_key.clone()).map_err(|_| Error::<T>::NodeDoesNotExist)?;
 			Ok(*node.get_cluster_id())
@@ -239,17 +266,33 @@ pub mod pallet {
 			let node = Self::get(node_pub_key.clone()).map_err(|_| Error::<T>::NodeDoesNotExist)?;
 			Ok(node.get_provider_id().clone())
 		}
-	}
 
-	impl<T: Config> NodeCreator<T> for Pallet<T> {
+		fn get_node_params(node_pub_key: &NodePubKey) -> Result<NodeParams, DispatchError> {
+			let node = Self::get(node_pub_key.clone()).map_err(|_| Error::<T>::NodeDoesNotExist)?;
+			let node_props = node.get_props().clone();
+
+			match node_pub_key {
+				NodePubKey::StoragePubKey(_) => match node_props {
+					NodeProps::StorageProps(node_props) => {
+						Ok(ddc_primitives::NodeParams::StorageParams(StorageNodeParams {
+							mode: node_props.mode,
+							host: node_props.host.into(),
+							http_port: node_props.http_port,
+							grpc_port: node_props.grpc_port,
+							p2p_port: node_props.p2p_port,
+						}))
+					},
+				},
+			}
+		}
+
+		#[cfg(feature = "runtime-benchmarks")]
 		fn create_node(
 			node_pub_key: NodePubKey,
 			provider_id: T::AccountId,
 			node_params: NodeParams,
 		) -> DispatchResult {
-			let node = Node::<T>::new(node_pub_key, provider_id, node_params)
-				.map_err(Into::<Error<T>>::into)?;
-			Self::create(node).map_err(Into::<Error<T>>::into)?;
+			Self::do_create_node(node_pub_key, provider_id, node_params)?;
 			Ok(())
 		}
 	}

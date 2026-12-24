@@ -21,8 +21,9 @@
 #![cfg_attr(not(feature = "std"), no_std)]
 // `construct_runtime!` does a lot of recursion and requires us to increase the limit to 256.
 #![recursion_limit = "512"]
-
-// Bring umbrella sub-crates into scope unqualified for macro expansions to resolve.
+// Bring all polkadot-sdk sub-crates (frame_support, frame_system, sp_*, pallet_*) into scope so
+// that `#[frame_support::pallet]`/`construct_runtime!`/etc. macro expansions can resolve their
+// unqualified `frame_support::…` / `frame_system::…` references through the umbrella crate.
 use polkadot_sdk::*;
 
 use codec::{Decode, DecodeWithMemTracking, Encode, MaxEncodedLen};
@@ -34,13 +35,16 @@ pub use ddc_primitives::{AccountId, Signature};
 use polkadot_sdk::frame_election_provider_support::{
 	bounds::ElectionBoundsBuilder, onchain, BalancingConfig, SequentialPhragmen, VoteWeight,
 };
+use polkadot_sdk::frame_support::traits::fungible::Balanced;
+//use polkadot_sdk::pallet_treasury::{PositiveImbalanceOf, NegativeImbalanceOf};
+use polkadot_sdk::pallet_balances::WeightInfo;
 extern crate alloc;
-pub use pallet_chainbridge;
 pub use pallet_ddc_clusters;
 pub use pallet_ddc_customers;
 pub use pallet_ddc_nodes;
 pub use pallet_ddc_payouts;
 pub use pallet_ddc_staking;
+use polkadot_sdk::frame_support::traits::tokens::Precision;
 use polkadot_sdk::frame_support::{
 	derive_impl,
 	dispatch::DispatchClass,
@@ -48,14 +52,14 @@ use polkadot_sdk::frame_support::{
 	pallet_prelude::Get,
 	parameter_types,
 	traits::{
-		fungible::{Balanced, Credit, Debt, HoldConsideration},
+		fungible::{Credit, Debt, HoldConsideration},
 		tokens::{
-			imbalance::ResolveTo, Fortitude, PayFromAccount, Precision, Preservation,
+			imbalance::ResolveTo, Fortitude, PayFromAccount, Preservation,
 			UnityAssetBalanceConversion,
 		},
-		ConstBool, ConstU128, ConstU16, ConstU32, Currency, EitherOf, EitherOfDiverse,
-		EqualPrivilegeOnly, Imbalance, InstanceFilter, KeyOwnerProofSystem, LinearStoragePrice,
-		Nothing, OnUnbalanced, VariantCountOf, WithdrawReasons,
+		ConstBool, ConstU128, ConstU16, ConstU32, ConstU64, ConstU8, Currency, EitherOf,
+		EitherOfDiverse, EqualPrivilegeOnly, Imbalance, InstanceFilter, KeyOwnerProofSystem,
+		LinearStoragePrice, Nothing, OnUnbalanced, VariantCountOf, WithdrawReasons,
 	},
 	weights::{
 		constants::{
@@ -73,8 +77,10 @@ use polkadot_sdk::frame_system::{
 };
 #[cfg(any(feature = "std", test))]
 pub use polkadot_sdk::pallet_balances::Call as BalancesCall;
-use polkadot_sdk::pallet_balances::WeightInfo;
-use polkadot_sdk::pallet_contracts::Determinism;
+use polkadot_sdk::pallet_contracts::{
+	chain_extension::{ChainExtension, Environment, Ext, InitState, RetVal},
+	Determinism,
+};
 use polkadot_sdk::pallet_election_provider_multi_phase::SolutionAccuracyOf;
 use polkadot_sdk::pallet_grandpa::{
 	fg_primitives, AuthorityId as GrandpaId, AuthorityList as GrandpaAuthorityList,
@@ -85,16 +91,15 @@ use polkadot_sdk::pallet_session::historical::{self as pallet_session_historical
 pub use polkadot_sdk::pallet_staking::StakerStatus;
 #[cfg(any(feature = "std", test))]
 pub use polkadot_sdk::pallet_sudo::Call as SudoCall;
-use polkadot_sdk::pallet_transaction_payment::{FeeDetails, RuntimeDispatchInfo};
-pub use polkadot_sdk::pallet_transaction_payment::{
-	FungibleAdapter, Multiplier, TargetedFeeAdjustment,
-};
-use polkadot_sdk::pallet_treasury::TreasuryAccountId;
+use polkadot_sdk::pallet_transaction_payment::{FeeDetails, FungibleAdapter, RuntimeDispatchInfo};
+pub use polkadot_sdk::pallet_transaction_payment::{Multiplier, TargetedFeeAdjustment};
 use polkadot_sdk::sp_api::impl_runtime_apis;
 use polkadot_sdk::sp_authority_discovery::AuthorityId as AuthorityDiscoveryId;
-use polkadot_sdk::sp_core::{crypto::KeyTypeId, OpaqueMetadata};
+use polkadot_sdk::sp_core::{
+	crypto::{AccountId32, KeyTypeId},
+	OpaqueMetadata,
+};
 use polkadot_sdk::sp_inherents::{CheckInherentsResult, InherentData};
-use polkadot_sdk::sp_io::hashing::blake2_128;
 #[cfg(any(feature = "std", test))]
 pub use polkadot_sdk::sp_runtime::BuildStorage;
 use polkadot_sdk::sp_runtime::{
@@ -106,8 +111,8 @@ use polkadot_sdk::sp_runtime::{
 		StaticLookup, Verify,
 	},
 	transaction_validity::{TransactionPriority, TransactionSource, TransactionValidity},
-	ApplyExtrinsicResult, FixedPointNumber, FixedU128, Perbill, Percent, Permill, Perquintill,
-	RuntimeDebug,
+	ApplyExtrinsicResult, DispatchError, FixedPointNumber, FixedU128, Perbill, Percent, Permill,
+	Perquintill, RuntimeDebug,
 };
 use polkadot_sdk::sp_std::{marker::PhantomData, prelude::*};
 #[cfg(any(feature = "std", test))]
@@ -130,19 +135,19 @@ use governance::{
 	ClusterProtocolActivator, ClusterProtocolUpdater, GeneralAdmin, StakingAdmin, Treasurer,
 	TreasurySpender,
 };
+
 /// Generated voter bag information.
 mod voter_bags;
+use polkadot_sdk::pallet_treasury::TreasuryAccountId;
+mod hyperbridge_ismp;
+mod weights;
 
 use ismp::{
 	consensus::{ConsensusClientId, StateMachineHeight, StateMachineId},
 	host::StateMachine,
-	// `Response` was removed in ismp 2512.1+; the runtime API now operates on
-	// `GetResponse`.
 	router::{GetResponse, Request},
 };
-use polkadot_sdk::sp_core::H256;
-mod hyperbridge_ismp;
-mod weights;
+
 // Make the WASM binary available.
 #[cfg(feature = "std")]
 include!(concat!(env!("OUT_DIR"), "/wasm_binary.rs"));
@@ -167,10 +172,10 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 73158,
+	spec_version: 80800,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
-	transaction_version: 25,
+	transaction_version: 28,
 	system_version: 0,
 };
 
@@ -234,6 +239,13 @@ where
 			ResolveTo::<TreasuryAccountId<R>, polkadot_sdk::pallet_balances::Pallet<R>>::on_unbalanced(split.0);
 			<ToAuthor<R> as OnUnbalanced<_>>::on_unbalanced(split.1);
 		}
+	}
+}
+
+pub struct DustToTreasury;
+impl OnUnbalanced<Credit<AccountId, Balances>> for DustToTreasury {
+	fn on_unbalanced(amount: Credit<AccountId, Balances>) {
+		let _ = Balances::deposit_creating(&TreasuryAccount::get(), amount.peek());
 	}
 }
 
@@ -354,6 +366,7 @@ pub enum ProxyType {
 	Governance,
 	Staking,
 }
+
 impl InstanceFilter<RuntimeCall> for ProxyType {
 	fn filter(&self, c: &RuntimeCall) -> bool {
 		match self {
@@ -458,22 +471,17 @@ impl polkadot_sdk::pallet_babe::Config for Runtime {
 	type EpochDuration = EpochDuration;
 	type ExpectedBlockTime = ExpectedBlockTime;
 	type EpochChangeTrigger = polkadot_sdk::pallet_babe::ExternalTrigger;
-
-	// In normal builds, respect session's disabled list.
-	#[cfg(not(feature = "try-runtime"))]
 	type DisabledValidators = Session;
 
-	// In try-runtime builds, bypass disabled validators to unblock simulation.
-	#[cfg(feature = "try-runtime")]
-	type DisabledValidators = ();
-
 	type KeyOwnerProof = polkadot_sdk::sp_session::MembershipProof;
+
 	type EquivocationReportSystem = polkadot_sdk::pallet_babe::EquivocationReportSystem<
 		Self,
 		Offences,
 		Historical,
 		ReportLongevity,
 	>;
+
 	type WeightInfo = ();
 	type MaxAuthorities = MaxAuthorities;
 	type MaxNominators = MaxNominatorRewardedPerValidator;
@@ -489,13 +497,6 @@ impl polkadot_sdk::pallet_indices::Config for Runtime {
 	type Deposit = IndexDeposit;
 	type RuntimeEvent = RuntimeEvent;
 	type WeightInfo = polkadot_sdk::pallet_indices::weights::SubstrateWeight<Runtime>;
-}
-
-pub struct DustToTreasury;
-impl OnUnbalanced<Credit<AccountId, Balances>> for DustToTreasury {
-	fn on_unbalanced(amount: Credit<AccountId, Balances>) {
-		let _ = Balances::deposit_creating(&TreasuryAccount::get(), amount.peek());
-	}
 }
 
 parameter_types! {
@@ -536,7 +537,6 @@ parameter_types! {
 // <https://github.com/paritytech/polkadot-sdk/issues/226>
 impl polkadot_sdk::pallet_transaction_payment::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
-	#[allow(deprecated)]
 	type OnChargeTransaction = FungibleAdapter<Balances, DealWithFees<Runtime>>;
 	type OperationalFeeMultiplier = OperationalFeeMultiplier;
 	type WeightToFee = IdentityFee<Balance>;
@@ -568,11 +568,21 @@ impl polkadot_sdk::pallet_authorship::Config for Runtime {
 }
 
 impl_opaque_keys! {
+	pub struct OldSessionKeys {
+		pub grandpa: Grandpa,
+		pub babe: Babe,
+		pub im_online: ImOnline,
+		pub authority_discovery: AuthorityDiscovery,
+	}
+}
+
+impl_opaque_keys! {
 	pub struct SessionKeys {
 		pub grandpa: Grandpa,
 		pub babe: Babe,
 		pub im_online: ImOnline,
 		pub authority_discovery: AuthorityDiscovery,
+		pub ddc_verification: DdcVerification,
 	}
 }
 
@@ -624,9 +634,10 @@ parameter_types! {
 
 pub struct StakingBenchmarkingConfig;
 impl polkadot_sdk::pallet_staking::BenchmarkingConfig for StakingBenchmarkingConfig {
-	type MaxNominators = ConstU32<5000>;
-	type MaxValidators = ConstU32<1000>;
+	type MaxNominators = ConstU32<1000>;
+	type MaxValidators = ConstU32<5000>;
 }
+
 type PositiveImbalanceOf<T> = Debt<
 	<T as polkadot_sdk::frame_system::Config>::AccountId,
 	<T as polkadot_sdk::pallet_staking::Config>::Currency,
@@ -667,6 +678,7 @@ impl OnUnbalanced<PositiveImbalanceOf<Runtime>> for RewardSource {
 		}
 	}
 }
+
 impl polkadot_sdk::pallet_staking::Config for Runtime {
 	type OldCurrency = Balances;
 	type Currency = Balances;
@@ -702,13 +714,6 @@ impl polkadot_sdk::pallet_staking::Config for Runtime {
 	type MaxValidatorSet = ConstU32<1000>;
 }
 
-impl pallet_pool_withdrawal_fix::Config for Runtime {
-	type Currency = Balances;
-	type DelegationPalletConnector = DelegatedStaking;
-	type GovernanceOrigin = EnsureRoot<AccountId>;
-	type WeightInfo = ();
-}
-
 impl polkadot_sdk::pallet_fast_unstake::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	type ControlOrigin = EnsureRoot<AccountId>;
@@ -729,6 +734,7 @@ parameter_types! {
 	pub const SignedRewardBase: Balance = DOLLARS;
 	pub const SignedDepositByte: Balance = CENTS;
 
+
 	// miner configs
 	pub const MultiPhaseUnsignedPriority: TransactionPriority = StakingUnsignedPriority::get() - 1u64;
 	pub MinerMaxWeight: Weight = RuntimeBlockWeights::get()
@@ -746,9 +752,9 @@ parameter_types! {
 	/// ... and all of the validators as electable targets. Whilst this is the case, we cannot and
 	/// shall not increase the size of the validator intentions.
 	pub const MaxElectableTargets: u16 = u16::MAX;
-	/// Setup election pallet to support maximum winners upto 1200. This will mean Staking Pallet
-	/// cannot have active validators higher than this count.
-	pub const MaxActiveValidators: u32 = 1200;
+	/// Setup election pallet to support maximum winners upto 1000, the same as staking's
+	/// `MaxValidatorSet`, so an election never outputs more winners than staking can hold.
+	pub const MaxActiveValidators: u32 = 1000;
 	/// We take the top 22500 nominators as electing voters and all of the validators as electable
 	/// targets. Whilst this is the case, we cannot and shall not increase the size of the
 	/// validator intentions.
@@ -832,7 +838,6 @@ impl polkadot_sdk::pallet_election_provider_multi_phase::MinerConfig for Runtime
 	>::MaxVotesPerVoter;
 	type MaxWinners = MaxActiveValidators;
 	type MaxBackersPerWinner = MaxElectingVotersSolution;
-
 	// The unsigned submissions have to respect the weight of the submit_unsigned call, thus their
 	// weight estimate function is wired to this call's weight.
 	fn solution_weight(v: u32, t: u32, a: u32, d: u32) -> Weight {
@@ -1014,7 +1019,7 @@ impl polkadot_sdk::pallet_contracts::Config for Runtime {
 	type CallStack = [polkadot_sdk::pallet_contracts::Frame<Self>; 5];
 	type WeightPrice = polkadot_sdk::pallet_transaction_payment::Pallet<Self>;
 	type WeightInfo = polkadot_sdk::pallet_contracts::weights::SubstrateWeight<Self>;
-	type ChainExtension = ();
+	type ChainExtension = CereChainExtension;
 	type Schedule = Schedule;
 	type AddressGenerator = polkadot_sdk::pallet_contracts::DefaultAddressGenerator;
 	type MaxCodeLen = ConstU32<{ 123 * 1024 }>;
@@ -1025,13 +1030,41 @@ impl polkadot_sdk::pallet_contracts::Config for Runtime {
 	type MaxTransientStorageSize = ConstU32<{ 1024 * 1024 }>;
 	type MaxDelegateDependencies = MaxDelegateDependencies;
 	type RuntimeHoldReason = RuntimeHoldReason;
-	type UploadOrigin = EnsureSigned<AccountId>;
-	type InstantiateOrigin = EnsureSigned<AccountId>;
+	type UploadOrigin = EnsureSigned<Self::AccountId>;
+	type InstantiateOrigin = EnsureSigned<Self::AccountId>;
 	type Debug = ();
 	type Environment = ();
 	type Migrations = ();
 	type ApiVersion = ();
 	type Xcm = ();
+}
+
+#[derive(Default)]
+pub struct CereChainExtension;
+impl ChainExtension<Runtime> for CereChainExtension {
+	fn call<E: Ext>(&mut self, env: Environment<E, InitState>) -> Result<RetVal, DispatchError> {
+		let func_id = env.func_id();
+		let ext_id = env.ext_id();
+		log::debug!("CereChainExtension called with ext_id: {} func_id: {}", ext_id, func_id);
+		match func_id {
+			1 => {
+				use ddc_primitives::contracts::types::ClusterId as ClusterId20;
+
+				let mut env = env.buf_in_buf_out();
+				let _cluster_id: ClusterId20 = env.read_as_unbounded(env.in_len())?;
+				let payouts_pallet_id = DdcPayouts::pallet_account_id();
+
+				env.write(&payouts_pallet_id.encode(), false, None).map_err(|_| {
+					DispatchError::Other(
+						"ChainExtension failed to call `get_payouts_origin_id` function",
+					)
+				})?;
+
+				Ok(RetVal::Converging(0))
+			},
+			_ => Err(DispatchError::Other("Unsupported function in CereChainExtension")),
+		}
+	}
 }
 
 impl polkadot_sdk::pallet_sudo::Config for Runtime {
@@ -1094,7 +1127,7 @@ where
 			polkadot_sdk::pallet_transaction_payment::ChargeTransactionPayment::<Runtime>::from(
 				tip,
 			),
-			polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash::new(false),
+			// frame_metadata_hash_extension commented out — coupled to hyperbridge for now.
 			polkadot_sdk::frame_system::WeightReclaim::<Runtime>::new(),
 		);
 		let raw_payload = SignedPayload::new(call, tx_ext)
@@ -1178,7 +1211,7 @@ impl polkadot_sdk::pallet_grandpa::Config for Runtime {
 
 parameter_types! {
 	pub const BasicDeposit: Balance = 10 * DOLLARS;       // 258 bytes on-chain
-	pub const ByteDeposit: Balance = deposit(0, 1);        // 66 bytes on-chain
+	pub const ByteDeposit: Balance = deposit(0, 1);
 	pub const UsernameDeposit: Balance = deposit(0, 32);
 	pub const SubAccountDeposit: Balance = 2 * DOLLARS;   // 53 bytes on-chain
 	pub const MaxSubAccounts: u32 = 100;
@@ -1250,47 +1283,6 @@ impl polkadot_sdk::pallet_vesting::Config for Runtime {
 }
 
 parameter_types! {
-	pub const ChainId: u8 = 1;
-	pub const ProposalLifetime: BlockNumber = 1000;
-	pub BridgeAccountId: AccountId = AccountIdConversion::<AccountId>::into_account_truncating(&pallet_chainbridge::MODULE_ID);
-}
-
-/// Configure the send data pallet
-impl pallet_chainbridge::Config for Runtime {
-	type RuntimeEvent = RuntimeEvent;
-	type AdminOrigin = polkadot_sdk::frame_system::EnsureRoot<Self::AccountId>;
-	type Proposal = RuntimeCall;
-	type ChainIdentity = ChainId;
-	type ProposalLifetime = ProposalLifetime;
-	type BridgeAccountId = BridgeAccountId;
-	type WeightInfo = pallet_chainbridge::weights::SubstrateWeight<Runtime>;
-}
-
-parameter_types! {
-	pub HashId: pallet_chainbridge::ResourceId = pallet_chainbridge::derive_resource_id(1, &blake2_128(b"hash"));
-	// Note: Chain ID is 0 indicating this is native to another chain
-	pub NativeTokenId: pallet_chainbridge::ResourceId = pallet_chainbridge::derive_resource_id(0, &blake2_128(b"DAV"));
-
-	pub NFTTokenId: pallet_chainbridge::ResourceId = pallet_chainbridge::derive_resource_id(1, &blake2_128(b"NFT"));
-}
-
-impl pallet_erc721::Config for Runtime {
-	type RuntimeEvent = RuntimeEvent;
-	type Identifier = NFTTokenId;
-	type WeightInfo = pallet_erc721::weights::SubstrateWeight<Runtime>;
-}
-
-impl pallet_erc20::Config for Runtime {
-	type RuntimeEvent = RuntimeEvent;
-	type BridgeOrigin = pallet_chainbridge::EnsureBridge<Runtime>;
-	type Currency = polkadot_sdk::pallet_balances::Pallet<Runtime>;
-	type HashId = HashId;
-	type NativeTokenId = NativeTokenId;
-	type Erc721Id = NFTTokenId;
-	type WeightInfo = pallet_erc20::weights::SubstrateWeight<Runtime>;
-}
-
-parameter_types! {
 	pub const DelegatedStakingPalletId: PalletId = PalletId(*b"py/dlstk");
 	pub const SlashRewardFraction: Perbill = Perbill::from_percent(1);
 }
@@ -1347,30 +1339,29 @@ impl pallet_ddc_staking::Config for Runtime {
 	type ClusterProtocol = pallet_ddc_clusters::Pallet<Runtime>;
 	type ClusterCreator = pallet_ddc_clusters::Pallet<Runtime>;
 	type ClusterManager = pallet_ddc_clusters::Pallet<Runtime>;
-	type NodeVisitor = pallet_ddc_nodes::Pallet<Runtime>;
-	type NodeCreator = pallet_ddc_nodes::Pallet<Runtime>;
+	type NodeManager = pallet_ddc_nodes::Pallet<Runtime>;
 	type ClusterBondingAmount = ClusterBondingAmount;
 	type ClusterUnboningDelay = ClusterUnboningDelay;
 }
 
 parameter_types! {
 	pub const DdcCustomersPalletId: PalletId = PalletId(*b"accounts"); // DDC maintainer's stake
-	pub const UnlockingDelay: BlockNumber = 100800_u32; // 1 hour * 24 * 7 = 7 days; (1 hour is 600 blocks)
 }
 
 impl pallet_ddc_customers::Config for Runtime {
-	type UnlockingDelay = UnlockingDelay;
 	type Currency = Balances;
 	type PalletId = DdcCustomersPalletId;
 	type RuntimeEvent = RuntimeEvent;
 	type ClusterProtocol = pallet_ddc_clusters::Pallet<Runtime>;
 	type ClusterCreator = pallet_ddc_clusters::Pallet<Runtime>;
 	type WeightInfo = pallet_ddc_customers::weights::SubstrateWeight<Runtime>;
+	type ContractMigrator = pallet_ddc_customers::Pallet<Runtime>;
 }
 
 impl pallet_ddc_nodes::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	type StakingVisitor = pallet_ddc_staking::Pallet<Runtime>;
+	type OnNodeDeleted = pallet_ddc_staking::Pallet<Runtime>;
 	type WeightInfo = pallet_ddc_nodes::weights::SubstrateWeight<Runtime>;
 }
 
@@ -1384,6 +1375,15 @@ impl pallet_ddc_clusters::Config for Runtime {
 	type MinErasureCodingRequiredLimit = ConstU32<0>;
 	type MinErasureCodingTotalLimit = ConstU32<0>;
 	type MinReplicationTotalLimit = ConstU32<0>;
+	type BondController = pallet_ddc_staking::Pallet<Runtime>;
+	type GovQuery = pallet_ddc_clusters_gov::Pallet<Runtime>;
+	type MinManagerFreeBalance = MinManagerFreeBalance;
+	type ReserveNominationTtl = ReserveNominationTtl;
+}
+
+parameter_types! {
+	pub const MinManagerFreeBalance: Balance = pallet_ddc_payouts::APPROX_GAS_FEE;
+	pub const ReserveNominationTtl: BlockNumber = 7 * DAYS;
 }
 
 parameter_types! {
@@ -1397,19 +1397,119 @@ impl<T: polkadot_sdk::frame_system::Config> PalletVisitor<T> for TreasuryWrapper
 	}
 }
 
+parameter_types! {
+	/// Wasmtime tunables for the dac.wasm executor used by ddc-payouts and
+	/// ddc-verification OCWs. Each field is runtime-upgrade tunable; see
+	/// `ddc_dac_host::DacExecConfig` for field semantics.
+	///
+	/// Comfortable headroom over wasmtime defaults without committing
+	/// huge resources on small validator hosts:
+	///   * 5-min per-invoke deadline — only fires on genuine runaway
+	///     loops; healthy single-invoke ops complete in milliseconds.
+	///   * 2 GiB linear-memory hard cap — dac.wasm declares no memory
+	///     maximum, so this limiter is its only ceiling; covers decode and
+	///     verify of the largest input the runtime can pass (32 MiB).
+	///   * 4 GiB virtual reservation — wasmtime-typical, no physical
+	///     RAM until pages are touched. Stays safe on 8 GiB hosts.
+	///   * 4 MiB wasm stack — bounds runaway recursion without
+	///     affecting normal depths.
+	/// Diagnostics fully ON — on a dac.wasm trap, the host writes a
+	/// WasmCoreDump to /data/dac-coredumps/ for post-mortem analysis
+	/// via `wasmtime explore`, DWARF debug info is preserved through
+	/// Cranelift, and trap backtraces include source-level detail.
+	/// Can be flipped off via runtime upgrade once the system stabilises.
+	pub DacExecConfigConst: ddc_dac_host::DacExecConfig = ddc_dac_host::DacExecConfig {
+		invoke_deadline_ms: 600_000,
+		epoch_tick_ms: 250,
+		fuel_per_invoke: None,
+		max_wasm_stack_bytes: 4 * 1024 * 1024,
+		max_memory_bytes: 2 * 1024 * 1024 * 1024,
+		memory_guard_size: 2 * 1024 * 1024,
+		memory_reservation: 4 * 1024 * 1024 * 1024,
+		memory_init_cow: true,
+		cranelift_opt_level: ddc_dac_host::CraneliftOptLevel::Speed,
+		parallel_compilation: true,
+		coredump_on_trap: true,
+		wasm_backtrace: true,
+		wasm_backtrace_details: true,
+		debug_info: true,
+	};
+}
+
+/// The keys settlement accepts an inspection receipt or an assignment table
+/// from: the current validator set and those ddc-verification retains.
+pub struct DdcPermittedInspectors;
+
+impl pallet_ddc_payouts::PermittedInspectors for DdcPermittedInspectors {
+	fn permitted_inspector_keys() -> Vec<Vec<u8>> {
+		DdcVerification::permitted_inspector_keys()
+	}
+
+	// The very value ddc-verification builds every assignment table with:
+	// settlement refuses a table below it, so a second constant that drifted
+	// from it would refuse every honest era.
+	fn min_inspection_redundancy_factor() -> u8 {
+		<Runtime as pallet_ddc_verification::Config>::MinInspRedundancyFactor::get()
+	}
+}
+
 impl pallet_ddc_payouts::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
+	// USD-denominated pricing (ADR-001). Cluster protocol params are quoted in
+	// atto-USD; the rate below converts each emitted amount into CERE.
+	type PriceOracle = CereUsdRate;
+	type GovernanceOrigin = EnsureRoot<AccountId>;
+	type EpochLength = RateEpochLength;
+	type HistoryDepth = RateHistoryDepth;
+	type TimeProvider = Timestamp;
+	type MaxRateAge = MaxRateAge;
+	// Bounds one force_clear_payout_fingerprints call; more are cleared by calling again.
+	type MaxFingerprintsPerClear = ConstU32<16>;
+	type WeightInfo = pallet_ddc_payouts::weights::SubstrateWeight<Runtime>;
 	type PalletId = PayoutsPalletId;
 	type Currency = Balances;
-	type CustomerCharger = DdcCustomers;
-	type CustomerDepositor = DdcCustomers;
+	type CustomerBalanceSource = pallet_ddc_payouts::CustomerBalanceContract<Runtime>;
+	type BucketManager = DdcCustomers;
 	type ClusterProtocol = DdcClusters;
 	type TreasuryVisitor = TreasuryWrapper;
 	type NominatorsAndValidatorsList =
 		polkadot_sdk::pallet_staking::UseNominatorsAndValidatorsMap<Self>;
+	type VoteScoreToU64 = IdentityConvert;
+	type InspectorAuthority = DdcVerification;
+	type NodeManager = DdcNodes;
+	type AccountIdConverter = AccountId32;
+	type Hasher = BlakeTwo256;
+	type ClusterValidator = DdcClusters;
+	type ClusterManager = DdcClusters;
+	type OffchainIdentifierId = ddc_primitives::crypto::OffchainIdentifierId;
+	#[cfg(feature = "runtime-benchmarks")]
 	type ClusterCreator = DdcClusters;
-	type WeightInfo = pallet_ddc_payouts::weights::SubstrateWeight<Runtime>;
-	type VoteScoreToU64 = IdentityConvert; // used for UseNominatorsAndValidatorsMap
+	#[cfg(feature = "runtime-benchmarks")]
+	type WPublic = <Signature as Verify>::Signer;
+	#[cfg(feature = "runtime-benchmarks")]
+	type WSignature = Signature;
+	type UnsignedPriority = ConstU64<500_000_000>;
+	type DacExecConfig = DacExecConfigConst;
+	type PermittedInspectors = DdcPermittedInspectors;
+	type FeeHandler = FeeHandler;
+	type ForcePayoutOrigin = EnsureRootOrDacAuthorityForForcePayout;
+
+	const MAX_PAYOUT_BATCH_SIZE: u16 = 100;
+	const MAX_PAYOUT_BATCH_COUNT: u16 = 1000;
+	const OCW_INTERVAL: u16 = 1; // every block
+	const OCW_LOCK_TTL_MILLIS: u64 = 2 * 60 * 60 * 1_000; // 2h
+	const OCW_CLUSTER_QUARANTINE_MILLIS: u64 = 60 * 60 * 1_000; // 1h
+
+	// A cluster is quarantined when at least OCW_CLUSTER_UNREACHABLE_MIN_WALKS lookups found none
+	// of its collectors AND at least OCW_CLUSTER_UNREACHABLE_TOLERANCE_MILLIS has passed since the
+	// first of them. One lookup runs per OCW pass (about OCW_INTERVAL x 6s), so at interval 1 the
+	// 3 walks take about 12s and the 180s tolerance decides.
+	const OCW_CLUSTER_UNREACHABLE_MIN_WALKS: u32 = 3;
+	const OCW_CLUSTER_UNREACHABLE_TOLERANCE_MILLIS: u64 = 3 * 60 * 1_000; // 180s
+	const OCW_CLUSTER_UNREACHABLE_QUARANTINE_MILLIS: u64 = 10 * 60 * 1_000; // 10m
+	const OCW_CLUSTER_PAYOUT_BUDGET_MILLIS: u64 = 20_000; // 20s
+	const OCW_MAX_JOB_AGE_MILLIS: u64 = 5 * 60 * 1_000; // 5m
+	const EHD_COLLECTOR_DISCOVERY_TIMEOUT_MILLIS: u64 = 5_000; // 5s
 }
 
 parameter_types! {
@@ -1458,27 +1558,13 @@ impl pallet_ddc_clusters_gov::Config for Runtime {
 	type ClusterManager = pallet_ddc_clusters::Pallet<Runtime>;
 	type ClusterCreator = pallet_ddc_clusters::Pallet<Runtime>;
 	type ClusterProtocol = pallet_ddc_clusters::Pallet<Runtime>;
-	type NodeVisitor = pallet_ddc_nodes::Pallet<Runtime>;
+	type NodeManager = pallet_ddc_nodes::Pallet<Runtime>;
 	type SeatsConsensus = pallet_ddc_clusters_gov::Unanimous;
 	type DefaultVote = pallet_ddc_clusters_gov::NayAsDefaultVote;
 	type MinValidatedNodesCount = MinValidatedNodesCount;
 	type ReferendumEnactmentDuration = ReferendumEnactmentDuration;
 	#[cfg(feature = "runtime-benchmarks")]
-	type NodeCreator = pallet_ddc_nodes::Pallet<Runtime>;
-	#[cfg(feature = "runtime-benchmarks")]
 	type StakerCreator = pallet_ddc_staking::Pallet<Runtime>;
-}
-
-parameter_types! {
-	pub const FeeHandlerPalletId: PalletId = PalletId(*b"feehandl");
-}
-
-impl pallet_fee_handler::Config for Runtime {
-	type RuntimeEvent = RuntimeEvent;
-	type Currency = Balances;
-	type GovernanceOrigin = EnsureRoot<Self::AccountId>;
-	type PalletId = FeeHandlerPalletId;
-	type TreasuryPalletId = TreasuryPalletId;
 }
 
 pub struct ClustersGovWrapper;
@@ -1497,6 +1583,126 @@ impl<DdcOrigin: Get<T::RuntimeOrigin>, T: polkadot_sdk::frame_system::Config> Ge
 	}
 }
 
+/// Root, or the DDC verification `DacAuthority` acting as Root, or a cluster manager.
+pub struct EnsureRootOrDacAuthorityForForcePayout;
+
+impl polkadot_sdk::frame_support::traits::EnsureOrigin<RuntimeOrigin>
+	for EnsureRootOrDacAuthorityForForcePayout
+{
+	type Success = pallet_ddc_payouts::ForcePayoutOriginResult<AccountId>;
+
+	fn try_origin(origin: RuntimeOrigin) -> Result<Self::Success, RuntimeOrigin> {
+		pallet_ddc_verification::EnsureRootOrDacAuthority::<Runtime>::try_origin(origin)
+			.map(|()| pallet_ddc_payouts::ForcePayoutOriginResult::Root)
+			.or_else(
+				pallet_ddc_payouts::EnsureRootOrClusterManagerForForcePayout::<Runtime>::try_origin,
+			)
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn try_successful_origin() -> Result<RuntimeOrigin, ()> {
+		Ok(RuntimeOrigin::root())
+	}
+}
+
+/// The ddcVerification keys of the session's validators: active, queued and next.
+pub struct DdcVerificationSessionKeys;
+
+impl pallet_ddc_verification::SessionInspectorKeys<AccountId> for DdcVerificationSessionKeys {
+	fn session_inspector_keys() -> Vec<AccountId> {
+		let to_account = |key: &ddc_primitives::sr25519::AuthorityId| {
+			AccountId::from(Into::<polkadot_sdk::sp_core::sr25519::Public>::into(key.clone()).0)
+		};
+		use polkadot_sdk::sp_std::collections::btree_set::BTreeSet;
+		let mut validators: BTreeSet<AccountId> =
+			polkadot_sdk::pallet_session::Validators::<Runtime>::get().into_iter().collect();
+		let mut keys = BTreeSet::new();
+		for (validator, session_keys) in polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::get()
+		{
+			keys.insert(to_account(&session_keys.ddc_verification));
+			validators.insert(validator);
+		}
+		for validator in validators {
+			if let Some(next) = polkadot_sdk::pallet_session::NextKeys::<Runtime>::get(&validator) {
+				keys.insert(to_account(&next.ddc_verification));
+			}
+		}
+		keys.into_iter().collect()
+	}
+
+	#[cfg(feature = "runtime-benchmarks")]
+	fn add_session_inspector_key(key: AccountId) {
+		use polkadot_sdk::sp_runtime::traits::TrailingZeroInput;
+		let mut session_keys = SessionKeys::decode(&mut TrailingZeroInput::zeroes())
+			.expect("all-zero session keys decode");
+		session_keys.ddc_verification =
+			polkadot_sdk::sp_core::sr25519::Public::from_raw(key.clone().into()).into();
+		polkadot_sdk::pallet_session::QueuedKeys::<Runtime>::mutate(|queued| {
+			queued.push((key, session_keys))
+		});
+	}
+}
+
+parameter_types! {
+	pub const VerificationPalletId: PalletId = PalletId(*b"verifypa");
+	pub DdcDacParams: pallet_ddc_verification::DacParams = pallet_ddc_verification::DacParams {
+		irf: pallet_ddc_verification::Redundancy::Percent { percent: Percent::from_percent(10), min: 3 },
+		backups: pallet_ddc_verification::Redundancy::Percent { percent: Percent::from_percent(10), min: 1 },
+		tca_inspection_step: 0,
+		target_share_permille: 900,
+		max_era_paths: 20_000,
+		light_fraction_permille: 100,
+		give_up_distance: 12, // 4h at 20m eras
+		backup_block_delay: 25,
+		prefetch_window_paths: 4,
+		payout_quorum: pallet_ddc_verification::Redundancy::Percent { percent: Percent::from_percent(67), min: 0 },
+	};
+	pub const MaxWhitelistedInspectors: u32 = 256;
+	// The validator sets retained for checking inspection receipts and
+	// assignment tables: the bonding window, 18 sessions of 4 hours, 72 hours.
+	pub ValidatorSetWindow: u32 = BondingDuration::get() * SessionsPerEra::get();
+}
+
+impl pallet_ddc_verification::Config for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type PalletId = VerificationPalletId;
+	type WeightInfo = pallet_ddc_verification::weights::SubstrateWeight<Runtime>;
+	type ClusterProtocol = DdcClusters;
+	type ClusterManager = DdcClusters;
+	type ClusterValidator = DdcClusters;
+	type NodeManager = DdcNodes;
+	type AuthorityId = ddc_primitives::sr25519::AuthorityId;
+	type OffchainIdentifierId = ddc_primitives::crypto::OffchainIdentifierId;
+	type Hasher = BlakeTwo256;
+	type ValidatorStaking = polkadot_sdk::pallet_staking::Pallet<Runtime>;
+	type Currency = Balances;
+	type CustomerVisitor = DdcCustomers;
+	type BucketManager = DdcCustomers;
+
+	type MinInspRedundancyFactor = ConstU8<3>;
+	type DefaultDacParams = DdcDacParams;
+	type MaxWhitelistedInspectors = MaxWhitelistedInspectors;
+	type SessionKeys = DdcVerificationSessionKeys;
+	type MaxSessionValidators = MaxActiveValidators;
+	type ValidatorSetWindow = ValidatorSetWindow;
+	type DacExecConfig = DacExecConfigConst;
+	type TimeProvider = Timestamp;
+
+	const OCW_INTERVAL: u16 = 1; // every block
+	const OCW_LOCK_TTL_MILLIS: u64 = 2 * 60 * 60 * 1_000; // 2h
+	const OCW_CLUSTER_QUARANTINE_MILLIS: u64 = 60 * 60 * 1_000; // 1h
+
+	// A cluster is quarantined when at least OCW_CLUSTER_UNREACHABLE_MIN_WALKS lookups found none
+	// of its collectors AND at least OCW_CLUSTER_UNREACHABLE_TOLERANCE_MILLIS has passed since the
+	// first of them. One lookup runs per OCW pass (about OCW_INTERVAL x 6s), so at interval 1 the
+	// 3 walks take about 12s and the 180s tolerance decides.
+	const OCW_CLUSTER_UNREACHABLE_MIN_WALKS: u32 = 3;
+	const OCW_CLUSTER_UNREACHABLE_TOLERANCE_MILLIS: u64 = 3 * 60 * 1_000; // 180s
+	const OCW_CLUSTER_UNREACHABLE_QUARANTINE_MILLIS: u64 = 10 * 60 * 1_000; // 10m
+	const OCW_MAX_JOB_AGE_MILLIS: u64 = 5 * 60 * 1_000; // 5m
+	const EHD_COLLECTOR_DISCOVERY_TIMEOUT_MILLIS: u64 = 5_000; // 5s
+}
+
 parameter_types! {
 	pub MbmServiceWeight: Weight = Perbill::from_percent(80) * RuntimeBlockWeights::get().max_block;
 }
@@ -1504,7 +1710,7 @@ parameter_types! {
 impl polkadot_sdk::pallet_migrations::Config for Runtime {
 	type RuntimeEvent = RuntimeEvent;
 	#[cfg(not(feature = "runtime-benchmarks"))]
-	type Migrations = polkadot_sdk::pallet_identity::migration::v2::LazyMigrationV1ToV2<Runtime>;
+	type Migrations = ();
 	// Benchmarks need mocked migrations to guarantee that they succeed.
 	#[cfg(feature = "runtime-benchmarks")]
 	type Migrations = polkadot_sdk::pallet_migrations::mock_helpers::MockedMigrations;
@@ -1516,6 +1722,166 @@ impl polkadot_sdk::pallet_migrations::Config for Runtime {
 	type MaxServiceWeight = MbmServiceWeight;
 	type WeightInfo = polkadot_sdk::pallet_migrations::weights::SubstrateWeight<Runtime>;
 }
+
+parameter_types! {
+	pub const FeeHandlerPalletId: PalletId = PalletId(*b"feehandl");
+}
+
+impl pallet_fee_handler::Config for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type Currency = Balances;
+	type GovernanceOrigin = EnsureRoot<AccountId>;
+	type PalletId = FeeHandlerPalletId;
+	type TreasuryPalletId = TreasuryPalletId;
+	type WeightInfo = pallet_fee_handler::weights::SubstrateWeight<Runtime>;
+}
+
+impl pallet_pool_withdrawal_fix::Config for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type Currency = Balances;
+	type DelegationPalletConnector = DelegatedStaking;
+	type GovernanceOrigin = EnsureRoot<AccountId>;
+	type WeightInfo = ();
+}
+
+parameter_types! {
+	pub const PriceOraclePalletId: PalletId = PalletId(*b"cereorcl");
+	pub PriceOracleRootOperator: AccountId = PriceOraclePalletId::get().into_account_truncating();
+}
+
+/// Membership instance holding the price-oracle operator set. Governance adds
+/// and removes feeders here; ADR-001 §2 makes that the path to decentralising
+/// the feed without a runtime upgrade.
+///
+/// Instance markers are scoped to a single pallet, so any of them would be
+/// technically safe. `Instance4` is picked so the markers used in this runtime
+/// stay unique as a set — `Instance1` is `VoterList` (bags-list) and
+/// `Instance3` is `TechComm` (collective) — and a reader does not have to know
+/// the scoping rule to see that nothing is shared.
+pub type PriceOracleMembershipInstance = polkadot_sdk::pallet_membership::Instance4;
+
+impl polkadot_sdk::pallet_membership::Config<PriceOracleMembershipInstance> for Runtime {
+	type RuntimeEvent = RuntimeEvent;
+	type AddOrigin = EnsureRoot<AccountId>;
+	type RemoveOrigin = EnsureRoot<AccountId>;
+	type SwapOrigin = EnsureRoot<AccountId>;
+	type ResetOrigin = EnsureRoot<AccountId>;
+	type PrimeOrigin = EnsureRoot<AccountId>;
+	// orml-oracle implements ChangeMembers but not InitializeMembers, so only
+	// the change hook is wired. That is the one that matters: it prunes a
+	// removed operator's submitted value. Authorisation itself reads the
+	// membership set live through `Members`, and no members are seeded at
+	// genesis (ADR-001 §2 puts the set under governance).
+	type MembershipInitialized = ();
+	type MembershipChanged = PriceOracle;
+	type MaxMembers = ConstU32<16>;
+	type WeightInfo = polkadot_sdk::pallet_membership::weights::SubstrateWeight<Runtime>;
+}
+
+/// Key space of the price oracle. A typed key rather than a bare integer so a
+/// second pair can be added later without reinterpreting existing storage.
+#[derive(
+	Clone,
+	Copy,
+	PartialEq,
+	Eq,
+	PartialOrd,
+	Ord,
+	Debug,
+	codec::Encode,
+	codec::Decode,
+	codec::DecodeWithMemTracking,
+	codec::MaxEncodedLen,
+	scale_info::TypeInfo,
+)]
+pub enum PriceKey {
+	/// USD per CERE, scaled by 10^18 (atto-USD per CERE).
+	CereUsd,
+}
+
+impl orml_oracle::Config for Runtime {
+	type OnNewData = ();
+	// Median over unexpired operator submissions. Below MinimumCount fresh
+	// values the previous median is kept rather than stalling.
+	//
+	// MinimumCount is 1 while the feeder set is being stood up, against
+	// ADR-001's 2-of-3. At 2 a lone operator submits successfully and still
+	// produces no median at all -- `combine_data` returns the previous value,
+	// `Values` is never written, and the oracle reads empty forever. Setting 1
+	// now means oracle-operator works the day it starts rather than needing a
+	// second runtime upgrade. Raise to 2 once three feeders are live; that is a
+	// runtime change, so it wants doing before the oracle is load-bearing.
+	//
+	// Inert while rates are set by governance through `force_set_rate`, which
+	// does not consult the oracle at all. ExpiresIn stays 3h; it only bites once
+	// a feeder actually runs.
+	type CombineData =
+		orml_oracle::DefaultCombineData<Runtime, ConstU32<1>, ConstU64<10_800_000>, ()>;
+	type Time = Timestamp;
+	type OracleKey = PriceKey;
+	type OracleValue = u128;
+	type RootOperatorAccountId = PriceOracleRootOperator;
+	type Members = PriceOracleMembership;
+	// Provisional, not benchmarked — see the module header. Upstream's default
+	// impl is non-zero but was benchmarked on 2021 Acala hardware.
+	type WeightInfo = weights::orml_oracle::WeightInfo<Runtime>;
+	// Three operators plus the root operator, with headroom.
+	type MaxHasDispatchedSize = ConstU32<8>;
+	// One key, so one pair per submission.
+	type MaxFeedValues = ConstU32<1>;
+	#[cfg(feature = "runtime-benchmarks")]
+	type BenchmarkHelper = ();
+}
+
+parameter_types! {
+	/// How often the payouts pallet samples the oracle median into its ring.
+	/// Ten minutes: short enough that an era is priced close to the rate that
+	/// held while it ran, long enough that the ring spans days rather than hours.
+	pub const RateEpochLength: BlockNumber = 10 * MINUTES;
+	/// 4320 entries at ten minutes apart is 30 days of history. ADR-001 requires
+	/// `HistoryDepth x EpochLength` to exceed the worst-case payout lag, so that
+	/// an era retried long after the fact can still find the rate that applied
+	/// when it ran instead of halting.
+	///
+	/// Inert while rates are being forced by governance -- a forced rate is
+	/// appended about once a year, so even a 288-ring would hold centuries. It
+	/// earns its place the moment a feeder starts filling the ring every ten
+	/// minutes: at 288 the ring wraps every 48 hours, so retrying an era from
+	/// last week finds no entry effective at or before it and halts regardless
+	/// of how generous `MaxRateAge` is. 4320 costs roughly 100 KB.
+	pub const RateHistoryDepth: u32 = 4320;
+	/// One year.
+	///
+	/// The bound exists so a stalled feed halts payouts instead of billing
+	/// against a rate nobody is still vouching for. While the rate is set by
+	/// governance through `force_set_rate` there is no staleness to detect -- a
+	/// manual set is a deliberate act -- and a three-hour bound would halt every
+	/// era three hours afterwards.
+	///
+	/// This is the wrong value once a feeder is live: at a year, a feed that
+	/// died in January still prices eras in December. Shorten it to hours in the
+	/// same change that raises MinimumCount to 2.
+	pub const MaxRateAge: u64 = 31_536_000_000;
+}
+
+/// Exposes the oracle's combined CERE/USD median to the payouts pallet.
+///
+/// The pallet deliberately does not depend on orml: it declares its own
+/// `PriceProvider` boundary and this adapter is the only place the two meet.
+/// Read here is the aggregate the oracle already combined -- median of unexpired
+/// operator submissions -- not a raw feed.
+pub struct CereUsdRate;
+impl pallet_ddc_payouts::PriceProvider for CereUsdRate {
+	fn current_rate() -> Option<(u128, u64)> {
+		// The observation time travels with the rate. orml writes its combined
+		// value only on a feed and never expires it, so once the feeders fall
+		// silent this keeps returning the last median -- and the payouts pallet
+		// needs the timestamp to tell a frozen answer from a fresh one.
+		PriceOracle::get(&PriceKey::CereUsd)
+			.map(|timestamped| (timestamped.value, timestamped.timestamp))
+	}
+}
+
 #[polkadot_sdk::frame_support::runtime]
 mod runtime {
 	#[runtime::runtime]
@@ -1632,15 +1998,6 @@ mod runtime {
 	#[runtime::pallet_index(31)]
 	pub type FastUnstake = polkadot_sdk::pallet_fast_unstake::Pallet<Runtime>;
 
-	#[runtime::pallet_index(32)]
-	pub type ChainBridge = pallet_chainbridge::Pallet<Runtime>;
-
-	#[runtime::pallet_index(33)]
-	pub type Erc721 = pallet_erc721::Pallet<Runtime>;
-
-	#[runtime::pallet_index(34)]
-	pub type Erc20 = pallet_erc20::Pallet<Runtime>;
-
 	#[runtime::pallet_index(35)]
 	pub type DdcStaking = pallet_ddc_staking::Pallet<Runtime>;
 
@@ -1656,49 +2013,57 @@ mod runtime {
 	#[runtime::pallet_index(39)]
 	pub type DdcPayouts = pallet_ddc_payouts::Pallet<Runtime>;
 
-	// Start OpenGov.
 	#[runtime::pallet_index(40)]
+	pub type DdcVerification = pallet_ddc_verification::Pallet<Runtime>;
+
+	// Start OpenGov.
+	#[runtime::pallet_index(41)]
 	pub type ConvictionVoting = polkadot_sdk::pallet_conviction_voting::Pallet<Runtime>;
 
-	#[runtime::pallet_index(41)]
+	#[runtime::pallet_index(42)]
 	pub type Referenda = polkadot_sdk::pallet_referenda::Pallet<Runtime>;
 
-	#[runtime::pallet_index(42)]
+	#[runtime::pallet_index(43)]
 	pub type Origins = pallet_origins::Pallet<Runtime>;
 
-	#[runtime::pallet_index(43)]
+	#[runtime::pallet_index(44)]
 	pub type Whitelist = polkadot_sdk::pallet_whitelist::Pallet<Runtime>;
 
 	// End OpenGov.
-	#[runtime::pallet_index(44)]
+	#[runtime::pallet_index(45)]
 	pub type TechComm = polkadot_sdk::pallet_collective::Pallet<Runtime, Instance3>;
 
-	#[runtime::pallet_index(45)]
+	#[runtime::pallet_index(46)]
 	pub type DdcClustersGov = pallet_ddc_clusters_gov::Pallet<Runtime>;
 
-	// Hyperbridge
-	#[runtime::pallet_index(46)]
+	#[runtime::pallet_index(47)]
 	pub type Ismp = pallet_ismp::Pallet<Runtime>;
 
-	#[runtime::pallet_index(47)]
+	#[runtime::pallet_index(48)]
 	pub type IsmpGrandpa = ismp_grandpa::Pallet<Runtime>;
 
-	// pallet_index 48 was `pallet_hyperbridge`; dropped when bumping pallet-ismp to
-	// 2512.2.0 (its IsmpDispatcher impl no longer compiles against the new host).
-	#[runtime::pallet_index(49)]
-	pub type TokenGateway = pallet_hyper_fungible_token::Pallet<Runtime>;
+	// End OpenGov.
 
 	#[runtime::pallet_index(50)]
-	pub type FeeHandler = pallet_fee_handler::Pallet<Runtime>;
+	pub type TokenGateway = pallet_hyper_fungible_token::Pallet<Runtime>;
 
 	// Migrations pallet
 	#[runtime::pallet_index(51)]
 	pub type MultiBlockMigrations = pallet_migrations;
+
 	#[runtime::pallet_index(52)]
+	pub type FeeHandler = pallet_fee_handler::Pallet<Runtime>;
+	#[runtime::pallet_index(53)]
 	pub type DelegatedStaking = pallet_delegated_staking;
 
-	#[runtime::pallet_index(53)]
+	#[runtime::pallet_index(54)]
 	pub type PoolWithdrawalFix = pallet_pool_withdrawal_fix::Pallet<Runtime>;
+
+	#[runtime::pallet_index(55)]
+	pub type PriceOracle = orml_oracle::Pallet<Runtime>;
+
+	#[runtime::pallet_index(56)]
+	pub type PriceOracleMembership = polkadot_sdk::pallet_membership::Pallet<Runtime, Instance4>;
 }
 
 /// The address format for describing accounts.
@@ -1726,7 +2091,7 @@ pub type TxExtension = (
 	polkadot_sdk::frame_system::CheckNonce<Runtime>,
 	polkadot_sdk::frame_system::CheckWeight<Runtime>,
 	polkadot_sdk::pallet_transaction_payment::ChargeTransactionPayment<Runtime>,
-	polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
+	// polkadot_sdk::frame_metadata_hash_extension::CheckMetadataHash<Runtime>,
 	polkadot_sdk::frame_system::WeightReclaim<Runtime>,
 );
 
@@ -1739,39 +2104,30 @@ pub type SignedPayload = generic::SignedPayload<RuntimeCall, TxExtension>;
 pub type CheckedExtrinsic = generic::CheckedExtrinsic<AccountId, RuntimeCall, TxExtension>;
 
 parameter_types! {
-			pub BalanceTransferAllowDeath: Weight = weights::pallet_balances_balances::WeightInfo::<Runtime>::transfer_allow_death();
+	pub BalanceTransferAllowDeath: Weight = weights::pallet_balances_balances::WeightInfo::<Runtime>::transfer_allow_death();
+	pub const MaxPoolsToMigrate: u32 = 250;
 }
 
-// One-shot cleanup migrations for the hyperbridge rewire. Remove from this tuple
-// in the next runtime upgrade after this one ships — `RemovePallet` is not
-// self-gating, it clears the prefix every time it runs.
+type Migrations = (RemoveChainBridge, RemoveErc721, RemoveErc20);
+
 parameter_types! {
-	// `pallet_hyperbridge` (was pallet_index 48) was dropped wholesale because its
-	// IsmpDispatcher impl is incompatible with `pallet-ismp` 2512.2.0. Its only
-	// main-trie item, `Hyperbridge::HostParams`, would otherwise orphan.
-	pub const HyperbridgePalletName: &'static str = "Hyperbridge";
-	// The `TokenGateway` construct_runtime alias now backs `pallet_hyper_fungible_token`
-	// instead of `pallet_token_gateway`. The new pallet has different storage items
-	// (`TokenContracts`/`ContractToAsset`) and different key encoding (u128 → H256)
-	// for shared item names (`NativeAssets`/`Precisions`). At runtime-upgrade time
-	// the trie under `twox128("TokenGateway")` contains only old-pallet data
-	// (no genesis re-runs on `set_code`, no new-pallet extrinsic has executed),
-	// so clearing the entire prefix is safe — the new pallet starts with fresh
-	// storage matching its new layout.
-	pub const OldTokenGatewayPalletName: &'static str = "TokenGateway";
+	pub const ChainBridgePalletName: &'static str = "ChainBridge";
+	pub const Erc721PalletName: &'static str = "Erc721";
+	pub const Erc20PalletName: &'static str = "Erc20";
 }
 
-/// Runtime migrations
-type Migrations = (
-	polkadot_sdk::frame_support::migrations::RemovePallet<
-		HyperbridgePalletName,
-		<Runtime as polkadot_sdk::frame_system::Config>::DbWeight,
-	>,
-	polkadot_sdk::frame_support::migrations::RemovePallet<
-		OldTokenGatewayPalletName,
-		<Runtime as polkadot_sdk::frame_system::Config>::DbWeight,
-	>,
-);
+type RemoveChainBridge = polkadot_sdk::frame_support::migrations::RemovePallet<
+	ChainBridgePalletName,
+	<Runtime as polkadot_sdk::frame_system::Config>::DbWeight,
+>;
+type RemoveErc721 = polkadot_sdk::frame_support::migrations::RemovePallet<
+	Erc721PalletName,
+	<Runtime as polkadot_sdk::frame_system::Config>::DbWeight,
+>;
+type RemoveErc20 = polkadot_sdk::frame_support::migrations::RemovePallet<
+	Erc20PalletName,
+	<Runtime as polkadot_sdk::frame_system::Config>::DbWeight,
+>;
 
 /// Executive: handles dispatch to the various modules.
 pub type Executive = polkadot_sdk::frame_executive::Executive<
@@ -1792,6 +2148,8 @@ type EventRecord = polkadot_sdk::frame_system::EventRecord<
 mod benches {
 	polkadot_sdk::frame_benchmarking::define_benchmarks!(
 		[frame_benchmarking, BaselineBench::<Runtime>]
+		[orml_oracle, PriceOracle]
+		[pallet_membership, PriceOracleMembership]
 		[pallet_babe, Babe]
 		[pallet_bags_list, VoterList]
 		[pallet_balances, Balances]
@@ -1817,7 +2175,6 @@ mod benches {
 		[pallet_ddc_clusters, DdcClusters]
 		[pallet_ddc_staking, DdcStaking]
 		[pallet_ddc_nodes, DdcNodes]
-		[pallet_ddc_payouts, DdcPayouts]
 		[frame_system, SystemBench::<Runtime>]
 		[pallet_timestamp, Timestamp]
 		[pallet_treasury, Treasury]
@@ -1828,12 +2185,14 @@ mod benches {
 		[pallet_whitelist, Whitelist]
 		[pallet_collective, TechComm]
 		[pallet_ddc_clusters_gov, DdcClustersGov]
+		[pallet_ddc_payouts, DdcPayouts]
+		/* [pallet_hyper_fungible_token, TokenGateway] - 2512.0.0 lacks Benchmarking impl */
 		[pallet_migrations, MultiBlockMigrations]
+		[pallet_fee_handler, FeeHandler]
 	);
 }
 
 impl_runtime_apis! {
-
 	impl polkadot_sdk::sp_genesis_builder::GenesisBuilder<Block> for Runtime {
 
 		fn get_preset(id: &Option<polkadot_sdk::sp_genesis_builder::PresetId>) -> Option<Vec<u8>> {
@@ -1857,7 +2216,7 @@ impl_runtime_apis! {
 			Executive::execute_block(block);
 		}
 
-		fn initialize_block(header: &<Block as BlockT>::Header) -> polkadot_sdk::sp_runtime::ExtrinsicInclusionMode {
+		fn initialize_block(header: &<Block as BlockT>::Header)-> polkadot_sdk::sp_runtime::ExtrinsicInclusionMode {
 			Executive::initialize_block(header)
 		}
 	}
@@ -2110,11 +2469,11 @@ impl_runtime_apis! {
 			pallet_ismp::Pallet::<Runtime>::latest_state_machine_height(id)
 		}
 
-		fn requests(commitments: Vec<H256>) -> Vec<Request> {
+		fn requests(commitments: Vec<polkadot_sdk::sp_core::H256>) -> Vec<Request> {
 			pallet_ismp::Pallet::<Runtime>::requests(commitments)
 		}
 
-		fn responses(commitments: Vec<H256>) -> Vec<GetResponse> {
+		fn responses(commitments: Vec<polkadot_sdk::sp_core::H256>) -> Vec<GetResponse> {
 			pallet_ismp::Pallet::<Runtime>::responses(commitments)
 		}
 	}
@@ -2122,7 +2481,7 @@ impl_runtime_apis! {
 	impl polkadot_sdk::pallet_transaction_payment_rpc_runtime_api::TransactionPaymentApi<
 		Block,
 		Balance,
-	> for Runtime {
+> for Runtime {
 		fn query_info(uxt: <Block as BlockT>::Extrinsic, len: u32) -> RuntimeDispatchInfo<Balance> {
 			TransactionPayment::query_info(uxt, len)
 		}
@@ -2170,7 +2529,7 @@ impl_runtime_apis! {
 		Block,
 		AccountId,
 		Balance,
-	> for Runtime {
+> for Runtime {
 		fn pending_rewards(member: AccountId) -> Balance {
 			NominationPools::api_pending_rewards(member).unwrap_or_default()
 		}
@@ -2229,6 +2588,7 @@ impl_runtime_apis! {
 		}
 	}
 
+
 	#[cfg(feature = "runtime-benchmarks")]
 	impl polkadot_sdk::frame_benchmarking::Benchmark<Block> for Runtime {
 		fn benchmark_metadata(extra: bool) -> (
@@ -2241,9 +2601,9 @@ impl_runtime_apis! {
 			// Trying to add benchmarks directly to the Session Pallet caused cyclic dependency
 			// issues. To get around that, we separated the Session benchmarks into its own crate,
 			// which is why we need these two lines below.
-			use polkadot_sdk::pallet_session_benchmarking::Pallet as SessionBench;
-			use polkadot_sdk::pallet_offences_benchmarking::Pallet as OffencesBench;
-			use polkadot_sdk::pallet_election_provider_support_benchmarking::Pallet as EPSBench;
+			use pallet_session_benchmarking::Pallet as SessionBench;
+			use pallet_offences_benchmarking::Pallet as OffencesBench;
+			use pallet_election_provider_support_benchmarking::Pallet as EPSBench;
 			use polkadot_sdk::pallet_nomination_pools_benchmarking::Pallet as NominationPoolsBench;
 			use polkadot_sdk::frame_system_benchmarking::Pallet as SystemBench;
 			use baseline::Pallet as BaselineBench;
@@ -2266,16 +2626,16 @@ impl_runtime_apis! {
 			// Trying to add benchmarks directly to the Session Pallet caused cyclic dependency
 			// issues. To get around that, we separated the Session benchmarks into its own crate,
 			// which is why we need these two lines below.
-			use polkadot_sdk::pallet_session_benchmarking::Pallet as SessionBench;
-			use polkadot_sdk::pallet_offences_benchmarking::Pallet as OffencesBench;
-			use polkadot_sdk::pallet_election_provider_support_benchmarking::Pallet as EPSBench;
+			use pallet_session_benchmarking::Pallet as SessionBench;
+			use pallet_offences_benchmarking::Pallet as OffencesBench;
+			use pallet_election_provider_support_benchmarking::Pallet as EPSBench;
 			use polkadot_sdk::pallet_nomination_pools_benchmarking::Pallet as NominationPoolsBench;
 			use polkadot_sdk::frame_system_benchmarking::Pallet as SystemBench;
 			use baseline::Pallet as BaselineBench;
 
-			impl polkadot_sdk::pallet_session_benchmarking::Config for Runtime {}
-			impl polkadot_sdk::pallet_offences_benchmarking::Config for Runtime {}
-			impl polkadot_sdk::pallet_election_provider_support_benchmarking::Config for Runtime {}
+			impl pallet_session_benchmarking::Config for Runtime {}
+			impl pallet_offences_benchmarking::Config for Runtime {}
+			impl pallet_election_provider_support_benchmarking::Config for Runtime {}
 			impl polkadot_sdk::frame_system_benchmarking::Config for Runtime {}
 			impl baseline::Config for Runtime {}
 			impl polkadot_sdk::pallet_nomination_pools_benchmarking::Config for Runtime {}
@@ -2337,6 +2697,123 @@ mod tests {
 	}
 
 	#[test]
+	fn customers_are_charged_through_the_deposit_contract() {
+		use core::any::TypeId;
+
+		assert_eq!(
+			TypeId::of::<<Runtime as pallet_ddc_payouts::Config>::CustomerBalanceSource>(),
+			TypeId::of::<pallet_ddc_payouts::CustomerBalanceContract<Runtime>>()
+		);
+	}
+
+	#[test]
+	fn the_minimum_irf_is_in_metadata_for_the_storage_nodes() {
+		let constant = pallet_ddc_verification::Pallet::<Runtime>::pallet_constants_metadata()
+			.into_iter()
+			.find(|c| c.name == "MinInspRedundancyFactor")
+			.expect("DdcVerification exposes MinInspRedundancyFactor");
+
+		assert_eq!(constant.value, codec::Encode::encode(&3u8));
+	}
+
+	#[test]
+	fn the_dac_params_defaults_are_the_values_this_runtime_had_as_constants() {
+		use pallet_ddc_verification::{DacParams, Redundancy};
+		assert_eq!(
+			DdcDacParams::get(),
+			DacParams {
+				irf: Redundancy::Percent { percent: Percent::from_percent(10), min: 3 },
+				backups: Redundancy::Percent { percent: Percent::from_percent(10), min: 1 },
+				tca_inspection_step: 0,
+				target_share_permille: 900,
+				max_era_paths: 20_000,
+				light_fraction_permille: 100,
+				give_up_distance: 12,
+				backup_block_delay: 25,
+				prefetch_window_paths: 4,
+				payout_quorum: Redundancy::Percent { percent: Percent::from_percent(67), min: 0 },
+			}
+		);
+	}
+
+	#[test]
+	fn a_whitelist_needs_the_default_main_and_backup_floors() {
+		use polkadot_sdk::frame_support::{assert_noop, BoundedBTreeSet};
+		polkadot_sdk::sp_io::TestExternalities::default().execute_with(|| {
+			assert_eq!(pallet_ddc_verification::Pallet::<Runtime>::min_whitelisted_inspectors(), 4);
+			let keys = |count: u8| {
+				BoundedBTreeSet::try_from(
+					(1..=count)
+						.map(|i| AccountId::from([i; 32]))
+						.collect::<polkadot_sdk::sp_std::collections::btree_set::BTreeSet<_>>(),
+				)
+				.unwrap()
+			};
+			assert_noop!(
+				DdcVerification::set_inspector_whitelist(RuntimeOrigin::root(), keys(4 - 1)),
+				pallet_ddc_verification::Error::<Runtime>::WhitelistTooSmall
+			);
+			assert_noop!(
+				DdcVerification::set_inspector_whitelist(RuntimeOrigin::root(), keys(4)),
+				pallet_ddc_verification::Error::<Runtime>::NotASessionKey
+			);
+		});
+	}
+
+	#[test]
+	fn the_defaults_fit_a_minimum_size_whitelist() {
+		let defaults = DdcDacParams::get();
+		let minimum = usize::from(defaults.irf.min()) + usize::from(defaults.backups.min());
+		assert_eq!(minimum, 4);
+		assert_eq!(pallet_ddc_verification::dac_params::validate(&defaults, minimum, 3), Ok(()));
+	}
+
+	#[test]
+	fn the_dac_authority_may_force_skip_an_era_as_root_until_it_is_cleared() {
+		use polkadot_sdk::frame_support::traits::EnsureOrigin;
+		polkadot_sdk::sp_io::TestExternalities::default().execute_with(|| {
+			let authority = AccountId::from([1u8; 32]);
+			assert_eq!(
+				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::root()).ok(),
+				Some(pallet_ddc_payouts::ForcePayoutOriginResult::Root)
+			);
+
+			pallet_ddc_verification::DacAuthority::<Runtime>::put(authority.clone());
+			assert_eq!(
+				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(
+					authority.clone()
+				))
+				.ok(),
+				Some(pallet_ddc_payouts::ForcePayoutOriginResult::Root)
+			);
+
+			pallet_ddc_verification::DacAuthority::<Runtime>::kill();
+			assert_ne!(
+				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(
+					authority
+				))
+				.ok(),
+				Some(pallet_ddc_payouts::ForcePayoutOriginResult::Root)
+			);
+		});
+	}
+
+	#[test]
+	fn a_signer_that_is_not_the_dac_authority_may_still_be_a_cluster_manager() {
+		use polkadot_sdk::frame_support::traits::EnsureOrigin;
+		polkadot_sdk::sp_io::TestExternalities::default().execute_with(|| {
+			let manager = AccountId::from([2u8; 32]);
+			assert_eq!(
+				EnsureRootOrDacAuthorityForForcePayout::try_origin(RuntimeOrigin::signed(
+					manager.clone()
+				))
+				.ok(),
+				Some(pallet_ddc_payouts::ForcePayoutOriginResult::ClusterManager(manager))
+			);
+		});
+	}
+
+	#[test]
 	fn call_size() {
 		let size = core::mem::size_of::<RuntimeCall>();
 		assert!(
@@ -2346,5 +2823,21 @@ mod tests {
 			If the limit is too strong, maybe consider increase the limit.",
 			size,
 		);
+	}
+
+	#[test]
+	fn a_cluster_join_fits_in_a_block() {
+		use polkadot_sdk::frame_support::dispatch::GetDispatchInfo;
+
+		let call = RuntimeCall::DdcClusters(pallet_ddc_clusters::Call::join_cluster {
+			cluster_id: Default::default(),
+			node_pub_key: ddc_primitives::NodePubKey::StoragePubKey(AccountId::new([0; 32])),
+		});
+		let max_extrinsic = RuntimeBlockWeights::get()
+			.get(DispatchClass::Normal)
+			.max_extrinsic
+			.expect("the normal class has a per-extrinsic limit");
+
+		assert!(call.get_dispatch_info().call_weight.all_lte(max_extrinsic));
 	}
 }

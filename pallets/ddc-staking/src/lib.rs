@@ -33,8 +33,8 @@ use core::fmt::Debug;
 use codec::{Decode, Encode, HasCompact};
 use ddc_primitives::traits::{
 	cluster::{ClusterCreator, ClusterProtocol, ClusterQuery},
-	node::{NodeCreator, NodeVisitor},
-	staking::{StakerCreator, StakingVisitor, StakingVisitorError},
+	node::NodeManager,
+	staking::{ClusterBondController, StakerCreator, StakingVisitor, StakingVisitorError},
 };
 pub use ddc_primitives::{ClusterId, ClusterNodesCount, NodePubKey, NodeType};
 pub use pallet::*;
@@ -42,7 +42,10 @@ use polkadot_sdk::frame_support::{
 	assert_ok,
 	pallet_prelude::*,
 	parameter_types,
-	traits::{Currency, DefensiveSaturating, LockIdentifier, LockableCurrency, WithdrawReasons},
+	traits::{
+		Currency, DefensiveSaturating, ExistenceRequirement, LockIdentifier, LockableCurrency,
+		WithdrawReasons,
+	},
 };
 use polkadot_sdk::frame_system::pallet_prelude::*;
 use polkadot_sdk::sp_runtime::{
@@ -175,15 +178,17 @@ pub mod pallet {
 		/// Weight information for extrinsics in this pallet.
 		type WeightInfo: WeightInfo;
 
-		type ClusterProtocol: ClusterProtocol<Self, BalanceOf<Self>>;
+		type ClusterProtocol: ClusterProtocol<
+			Self::AccountId,
+			BlockNumberFor<Self>,
+			BalanceOf<Self>,
+		>;
 
-		type ClusterCreator: ClusterCreator<Self, BalanceOf<Self>>;
+		type ClusterCreator: ClusterCreator<Self::AccountId, BlockNumberFor<Self>, BalanceOf<Self>>;
 
-		type ClusterManager: ClusterManager<Self>;
+		type ClusterManager: ClusterManager<Self::AccountId, BlockNumberFor<Self>>;
 
-		type NodeVisitor: NodeVisitor<Self>;
-
-		type NodeCreator: NodeCreator<Self>;
+		type NodeManager: NodeManager<Self::AccountId>;
 
 		type ClusterBondingAmount: Get<BalanceOf<Self>>;
 
@@ -225,6 +230,11 @@ pub mod pallet {
 	pub type ClusterLedger<T: Config> =
 		StorageMap<_, Blake2_128Concat, T::AccountId, StakingLedger<T::AccountId, BalanceOf<T>, T>>;
 
+	/// Map from DDC node ID to its provider and the stash the provider nominated to bond it.
+	#[pallet::storage]
+	pub type NominatedStash<T: Config> =
+		StorageMap<_, Blake2_128Concat, NodePubKey, (T::AccountId, T::AccountId)>;
+
 	#[pallet::genesis_config]
 	pub struct GenesisConfig<T: Config> {
 		#[allow(clippy::type_complexity)]
@@ -248,6 +258,9 @@ pub mod pallet {
 					T::Currency::free_balance(stash) >= balance,
 					"Stash do not have enough balance to participate in storage network."
 				);
+				let provider = T::NodeManager::get_node_provider_id(node)
+					.expect("Genesis storage node must exist before it is bonded.");
+				NominatedStash::<T>::insert(node, (provider, stash.clone()));
 				assert_ok!(Pallet::<T>::bond(
 					T::RuntimeOrigin::from(Some(stash.clone()).into()),
 					T::Lookup::unlookup(controller.clone()),
@@ -370,6 +383,17 @@ pub mod pallet {
 		/// leaving a cluster
 		NodeIsLeaving,
 		UnbondingProhibited,
+		/// A cluster bond's stash and controller do not point at each other.
+		BondInconsistent,
+		/// The bonded funds could not be transferred to the new reserve; the old reserve must
+		/// keep its existential deposit.
+		BondTransferFailed,
+		/// The old reserve's bonded funds are also frozen by another lock, so they cannot move.
+		BondFundsLockedElsewhere,
+		/// Origin of the call is not the provider of the node.
+		NotNodeProvider,
+		/// The node's provider did not nominate this stash for the node.
+		StashNotNominated,
 	}
 
 	#[pallet::call]
@@ -412,12 +436,12 @@ pub mod pallet {
 				Err(Error::<T>::AlreadyPaired)?
 			}
 
-			// Checks that the node is registered in the network
-			ensure!(T::NodeVisitor::exists(&node), Error::<T>::NodeIsNotFound);
+			Self::ensure_stash_nominated(&node, &stash)?;
 
 			polkadot_sdk::frame_system::Pallet::<T>::inc_consumers(&stash)
 				.map_err(|_| Error::<T>::BadState)?;
 
+			NominatedStash::<T>::remove(&node);
 			Nodes::<T>::insert(&node, &stash);
 			Providers::<T>::insert(&stash, &node);
 
@@ -503,8 +527,8 @@ pub mod pallet {
 				let node_pub_key =
 					<Providers<T>>::get(&ledger.stash).ok_or(Error::<T>::BadState)?;
 
-				let unbonding_delay = if T::NodeVisitor::exists(&node_pub_key) {
-					let node_cluster_id = T::NodeVisitor::get_cluster_id(&node_pub_key)
+				let unbonding_delay = if T::NodeManager::exists(&node_pub_key) {
+					let node_cluster_id = T::NodeManager::get_cluster_id(&node_pub_key)
 						.map_err(|_| Error::<T>::NoCluster)?;
 
 					if let Some(cluster_id) = node_cluster_id {
@@ -633,7 +657,7 @@ pub mod pallet {
 			let controller = ensure_signed(origin)?;
 
 			ensure!(
-				<T::ClusterProtocol as ClusterQuery<T>>::cluster_exists(&cluster_id),
+				<T::ClusterProtocol as ClusterQuery<T::AccountId>>::cluster_exists(&cluster_id),
 				Error::<T>::NoCluster
 			);
 
@@ -763,7 +787,7 @@ pub mod pallet {
 
 		/// (Re-)set the DDC node of a node operator stash account. Requires to chill first.
 		///
-		/// The dispatch origin for this call must be _Signed_ by the stash, not the controller.
+		/// The dispatch origin for this call must be _Signed_ by a bonded stash, not the controller.
 		#[pallet::call_index(6)]
 		#[pallet::weight(T::WeightInfo::set_node())]
 		pub fn set_node(origin: OriginFor<T>, new_node: NodePubKey) -> DispatchResult {
@@ -787,6 +811,11 @@ pub mod pallet {
 			// of an unexpected node after unbonding.
 			ensure!(!<LeavingStorages<T>>::contains_key(&stash), Error::<T>::NodeIsLeaving);
 
+			ensure!(<Bonded<T>>::contains_key(&stash), Error::<T>::NotStash);
+
+			Self::ensure_stash_nominated(&new_node, &stash)?;
+
+			NominatedStash::<T>::remove(&new_node);
 			<Nodes<T>>::insert(new_node.clone(), stash.clone());
 			<Providers<T>>::insert(stash, new_node);
 
@@ -825,7 +854,9 @@ pub mod pallet {
 		pub fn bond_cluster(origin: OriginFor<T>, cluster_id: ClusterId) -> DispatchResult {
 			let cluster_stash = ensure_signed(origin)?;
 			let (controller, stash) =
-				<T::ClusterProtocol as ClusterQuery<T>>::get_manager_and_reserve_id(&cluster_id)?;
+				<T::ClusterProtocol as ClusterQuery<T::AccountId>>::get_manager_and_reserve_id(
+					&cluster_id,
+				)?;
 
 			ensure!(stash == cluster_stash, Error::<T>::NotStash);
 
@@ -953,6 +984,31 @@ pub mod pallet {
 
 			Ok(())
 		}
+
+		/// Nominate the stash that may bond `node`, or remove the nomination with `None`.
+		///
+		/// The dispatch origin for this call must be _Signed_ by the provider of the node.
+		/// `bond` and `set_node` pair a stash with the node only while the node's current
+		/// provider nominates that stash, and each uses the nomination up.
+		#[pallet::call_index(11)]
+		#[pallet::weight(T::WeightInfo::nominate_stash())]
+		pub fn nominate_stash(
+			origin: OriginFor<T>,
+			node: NodePubKey,
+			stash: Option<T::AccountId>,
+		) -> DispatchResult {
+			let caller = ensure_signed(origin)?;
+			let provider = T::NodeManager::get_node_provider_id(&node)
+				.map_err(|_| Error::<T>::NodeIsNotFound)?;
+			ensure!(provider == caller, Error::<T>::NotNodeProvider);
+
+			match stash {
+				Some(stash) => NominatedStash::<T>::insert(&node, (provider, stash)),
+				None => NominatedStash::<T>::remove(&node),
+			}
+
+			Ok(())
+		}
 	}
 
 	impl<T: Config> Pallet<T> {
@@ -1064,6 +1120,17 @@ pub mod pallet {
 			Storages::<T>::take(who).is_some()
 		}
 
+		/// Ensure the current provider of `node` nominated `stash` for it.
+		fn ensure_stash_nominated(node: &NodePubKey, stash: &T::AccountId) -> DispatchResult {
+			let provider = T::NodeManager::get_node_provider_id(node)
+				.map_err(|_| Error::<T>::NodeIsNotFound)?;
+			ensure!(
+				NominatedStash::<T>::get(node) == Some((provider, stash.clone())),
+				Error::<T>::StashNotNominated
+			);
+			Ok(())
+		}
+
 		/// Reset the chilling block for a controller.
 		pub fn reset_chilling(controller: &T::AccountId) {
 			Ledger::<T>::mutate(controller, |maybe_ledger| {
@@ -1124,6 +1191,82 @@ pub mod pallet {
 		}
 	}
 
+	impl<T: Config> ClusterBondController<T, BalanceOf<T>> for Pallet<T> {
+		fn rekey_cluster_controller(
+			old_controller: &T::AccountId,
+			new_controller: &T::AccountId,
+		) -> DispatchResult {
+			let Some(ledger) = <ClusterLedger<T>>::take(old_controller) else {
+				return Ok(());
+			};
+			ensure!(
+				<ClusterBonded<T>>::get(&ledger.stash).as_ref() == Some(old_controller),
+				Error::<T>::BondInconsistent
+			);
+			ensure!(!<ClusterLedger<T>>::contains_key(new_controller), Error::<T>::AlreadyPaired);
+
+			<ClusterBonded<T>>::insert(&ledger.stash, new_controller);
+			<ClusterLedger<T>>::insert(new_controller, ledger);
+			Ok(())
+		}
+
+		fn move_cluster_bond(
+			old_stash: &T::AccountId,
+			new_stash: &T::AccountId,
+		) -> Result<BalanceOf<T>, DispatchError> {
+			let Some(controller) = <ClusterBonded<T>>::get(old_stash) else {
+				return Ok(Zero::zero());
+			};
+			let mut ledger =
+				<ClusterLedger<T>>::get(&controller).ok_or(Error::<T>::BondInconsistent)?;
+			ensure!(&ledger.stash == old_stash, Error::<T>::BondInconsistent);
+			ensure!(!<ClusterBonded<T>>::contains_key(new_stash), Error::<T>::AlreadyBonded);
+
+			let amount = ledger.total;
+			T::Currency::remove_lock(DDC_CLUSTER_STAKING_ID, old_stash);
+			let remaining = T::Currency::free_balance(old_stash)
+				.checked_sub(&amount)
+				.ok_or(Error::<T>::BondTransferFailed)?;
+			T::Currency::ensure_can_withdraw(
+				old_stash,
+				amount,
+				WithdrawReasons::TRANSFER,
+				remaining,
+			)
+			.map_err(|_| Error::<T>::BondFundsLockedElsewhere)?;
+			T::Currency::transfer(old_stash, new_stash, amount, ExistenceRequirement::KeepAlive)
+				.map_err(|_| Error::<T>::BondTransferFailed)?;
+
+			ledger.stash = new_stash.clone();
+			Self::update_cluster_ledger(&controller, &ledger);
+			polkadot_sdk::frame_system::Pallet::<T>::inc_consumers(new_stash)
+				.map_err(|_| Error::<T>::BadState)?;
+			polkadot_sdk::frame_system::Pallet::<T>::dec_consumers(old_stash);
+			<ClusterBonded<T>>::remove(old_stash);
+			<ClusterBonded<T>>::insert(new_stash, &controller);
+
+			Ok(amount)
+		}
+
+		fn controls_cluster_bond(account: &T::AccountId) -> bool {
+			<ClusterLedger<T>>::contains_key(account)
+		}
+
+		fn backs_cluster_bond(account: &T::AccountId) -> bool {
+			<ClusterBonded<T>>::contains_key(account)
+		}
+	}
+
+	impl<T: Config> pallet_ddc_nodes::OnNodeDeleted for Pallet<T> {
+		fn on_node_deleted(node_pub_key: &NodePubKey) {
+			NominatedStash::<T>::remove(node_pub_key);
+		}
+
+		fn on_node_deleted_weight() -> Weight {
+			T::DbWeight::get().writes(1)
+		}
+	}
+
 	impl<T: Config> StakingVisitor<T> for Pallet<T> {
 		fn has_activated_stake(
 			node_pub_key: &NodePubKey,
@@ -1155,6 +1298,12 @@ pub mod pallet {
 				.is_some();
 
 			Ok(is_chilling_attempt)
+		}
+
+		fn stash_by_ctrl(controller: &T::AccountId) -> Result<T::AccountId, StakingVisitorError> {
+			Ledger::<T>::get(controller)
+				.map(|l| l.stash)
+				.ok_or(StakingVisitorError::ControllerDoesNotExist)
 		}
 	}
 }

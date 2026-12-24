@@ -1,0 +1,10 @@
+{
+  "code": "customer_deposit_0x42baa8e1.wasm",
+  "expected_code_hash": "0x42baa8e16548028e02d06e03550548fd9eac2973a3f07765a09f5713aaecafca",
+  "code_sha256": "0xfaca643a22c117990917e0513c6f413a8d2afd0cacf0216ed574a39ba876c29c",
+  "code_source": "Testnet Contracts::PristineCode(0x42baa8e1...cafca) at Testnet #15,175,731",
+  "cluster_id": "0x0059f5ada35eee46802d80750d5ca4a490640511",
+  "cluster_source": "Mainnet DdcClusters::Clusters at #28,207,440 (Dragon-1)",
+  "testnet_shape": "sudo.sudo_as(cluster manager, contracts.instantiate_with_code(value 0, data = new(cluster_id, unlock_delay_blocks), salt))",
+  "open": ["deployer: the account the contract is instantiated as (Testnet used the cluster manager)", "unlock_delay_blocks (Testnet used 20)"]
+}

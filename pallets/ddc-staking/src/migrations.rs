@@ -2,7 +2,7 @@ pub mod v1 {
 	#[cfg(feature = "try-runtime")]
 	use ddc_primitives::ClusterStatus;
 	use ddc_primitives::{
-		traits::{ClusterProtocol, ClusterQuery, NodeVisitor},
+		traits::{ClusterProtocol, ClusterQuery, NodeManager},
 		ClusterId, NodePubKey,
 	};
 	#[cfg(feature = "try-runtime")]
@@ -54,7 +54,7 @@ pub mod v1 {
 
 				let mut served_clusters: BTreeMap<ClusterId, ()> = BTreeMap::new();
 				for node_pub_key in bonded_nodes.iter() {
-					if let Ok(Some(cluster_id)) = T::NodeVisitor::get_cluster_id(node_pub_key) {
+					if let Ok(Some(cluster_id)) = T::NodeManager::get_cluster_id(node_pub_key) {
 						served_clusters.insert(cluster_id, ());
 					}
 					weight.saturating_accrue(T::DbWeight::get().reads(1));
@@ -62,7 +62,7 @@ pub mod v1 {
 
 				for (cluster_id, _) in served_clusters.iter() {
 					if let Ok((cluster_controller, cluster_stash)) =
-						<T::ClusterProtocol as ClusterQuery<T>>::get_manager_and_reserve_id(
+						<T::ClusterProtocol as ClusterQuery<T::AccountId>>::get_manager_and_reserve_id(
 							cluster_id,
 						) {
 						let cluster_stash_balance = T::Currency::free_balance(&cluster_stash);
@@ -76,11 +76,7 @@ pub mod v1 {
 								continue;
 							}
 
-							if polkadot_sdk::frame_system::Pallet::<T>::inc_consumers(
-								&cluster_stash,
-							)
-							.is_ok()
-							{
+							if polkadot_sdk::frame_system::Pallet::<T>::inc_consumers(&cluster_stash).is_ok() {
 								weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
 							} else {
 								weight.saturating_accrue(T::DbWeight::get().reads(1));
@@ -155,7 +151,7 @@ pub mod v1 {
 			let mut clusters_to_activate: Vec<ClusterId> = Vec::new();
 			for bytes_id in KNOWN_ACTIVE_CLUSTERS.iter() {
 				let cluster_id = ClusterId::from(bytes_id);
-				if <T::ClusterProtocol as ClusterQuery<T>>::cluster_exists(&cluster_id) {
+				if <T::ClusterProtocol as ClusterQuery<T::AccountId>>::cluster_exists(&cluster_id) {
 					clusters_to_activate.push(cluster_id);
 				}
 			}
@@ -171,8 +167,10 @@ pub mod v1 {
 
 			for cluster_id in clusters_to_activate.iter() {
 				let (cluster_controller, cluster_stash) =
-					<T::ClusterProtocol as ClusterQuery<T>>::get_manager_and_reserve_id(cluster_id)
-						.expect("no controller and stash accounts found for activating cluster");
+					<T::ClusterProtocol as ClusterQuery<T::AccountId>>::get_manager_and_reserve_id(
+						cluster_id,
+					)
+					.expect("no controller and stash accounts found for activating cluster");
 
 				assert_eq!(
 					<ClusterBonded<T>>::get(cluster_stash)
@@ -188,12 +186,80 @@ pub mod v1 {
 				assert_eq!(ledger.active, bonding_amount);
 
 				let cluster_status =
-					<T::ClusterProtocol as ClusterQuery<T>>::get_cluster_status(cluster_id)
-						.expect("no activating cluster found");
+					<T::ClusterProtocol as ClusterQuery<T::AccountId>>::get_cluster_status(
+						cluster_id,
+					)
+					.expect("no activating cluster found");
 
 				assert_eq!(cluster_status, ClusterStatus::Activated);
 			}
 
+			Ok(())
+		}
+	}
+}
+
+pub mod remove_unbonded_node_pairs {
+	use polkadot_sdk::frame_support::{
+		pallet_prelude::*, traits::OnRuntimeUpgrade, weights::Weight,
+	};
+	use polkadot_sdk::sp_runtime::Saturating;
+	use polkadot_sdk::sp_std::vec::Vec;
+
+	use crate::{Bonded, Config, Nodes, Providers, LOG_TARGET};
+
+	/// The most node pairs the migration reads in one upgrade.
+	pub const MAX_NODE_PAIRS: u32 = 10_000;
+
+	/// Removes the node pairs (`Nodes[node] = stash`, `Providers[stash] = node`) whose stash has
+	/// no `Bonded` entry. Idempotent; it runs once and can be dropped afterwards.
+	pub struct RemoveUnbondedNodePairs<T>(polkadot_sdk::sp_std::marker::PhantomData<T>);
+	impl<T: Config> OnRuntimeUpgrade for RemoveUnbondedNodePairs<T> {
+		fn on_runtime_upgrade() -> Weight {
+			let pairs: Vec<_> = Nodes::<T>::iter().take(MAX_NODE_PAIRS as usize).collect();
+			let mut weight = T::DbWeight::get().reads(pairs.len() as u64);
+			let mut removed = 0u64;
+
+			for (node, stash) in pairs {
+				weight.saturating_accrue(T::DbWeight::get().reads(1));
+				if Bonded::<T>::contains_key(&stash) {
+					continue;
+				}
+				Nodes::<T>::remove(&node);
+				weight.saturating_accrue(T::DbWeight::get().reads_writes(1, 1));
+				if Providers::<T>::get(&stash).as_ref() == Some(&node) {
+					Providers::<T>::remove(&stash);
+					weight.saturating_accrue(T::DbWeight::get().writes(1));
+				}
+				removed.saturating_inc();
+			}
+
+			log::info!(target: LOG_TARGET, "Removed {} unbonded node pairs", removed);
+			weight
+		}
+
+		#[cfg(feature = "try-runtime")]
+		fn pre_upgrade() -> Result<Vec<u8>, polkadot_sdk::sp_runtime::TryRuntimeError> {
+			let total = Nodes::<T>::iter().count() as u32;
+			ensure!(total <= MAX_NODE_PAIRS, "more node pairs than the migration reads");
+			let bonded = Nodes::<T>::iter()
+				.filter(|(_, stash)| Bonded::<T>::contains_key(stash))
+				.count() as u32;
+			Ok(bonded.encode())
+		}
+
+		#[cfg(feature = "try-runtime")]
+		fn post_upgrade(state: Vec<u8>) -> Result<(), polkadot_sdk::sp_runtime::TryRuntimeError> {
+			let bonded_before = u32::decode(&mut &state[..])
+				.map_err(|_| "the state should be the bonded pair count from pre_upgrade")?;
+			ensure!(
+				Nodes::<T>::iter().all(|(_, stash)| Bonded::<T>::contains_key(&stash)),
+				"a node pair without a bonded stash remains"
+			);
+			ensure!(
+				Nodes::<T>::iter().count() as u32 == bonded_before,
+				"a bonded node pair was removed"
+			);
 			Ok(())
 		}
 	}

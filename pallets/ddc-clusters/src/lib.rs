@@ -15,7 +15,6 @@
 #![allow(clippy::manual_inspect)]
 pub mod weights;
 use crate::weights::WeightInfo;
-
 #[cfg(feature = "runtime-benchmarks")]
 pub mod benchmarking;
 #[cfg(any(feature = "runtime-benchmarks", test))]
@@ -31,28 +30,35 @@ const LOG_TARGET: &str = "runtime::ddc-clusters";
 
 use ddc_primitives::{
 	traits::{
-		cluster::{ClusterCreator, ClusterProtocol, ClusterQuery},
-		staking::{StakerCreator, StakingVisitor, StakingVisitorError},
+		cluster::{ClusterCreator, ClusterProtocol, ClusterQuery, ClusterValidator},
+		cluster_gov::ClusterGovQuery,
+		staking::{ClusterBondController, StakerCreator, StakingVisitor, StakingVisitorError},
 	},
 	ClusterBondingParams, ClusterFeesParams, ClusterId, ClusterNodeKind, ClusterNodeState,
 	ClusterNodeStatus, ClusterNodesStats, ClusterParams, ClusterPricingParams,
-	ClusterProtocolParams, ClusterStatus, NodePubKey, NodeType,
+	ClusterProtocolParams, ClusterStatus, EhdEra, NodePubKey, NodeType,
 };
 pub use pallet::*;
 use pallet_ddc_nodes::{NodeRepository, NodeTrait};
 use polkadot_sdk::frame_support::{
 	assert_ok,
+	dispatch::{DispatchResultWithPostInfo, WithPostDispatchInfo},
 	pallet_prelude::*,
-	traits::{Currency, LockableCurrency},
+	traits::{Currency, LockableCurrency, WithdrawReasons},
 };
 use polkadot_sdk::frame_system::pallet_prelude::*;
 use polkadot_sdk::sp_core::crypto::UncheckedFrom;
-use polkadot_sdk::sp_runtime::SaturatedConversion;
+use polkadot_sdk::sp_runtime::{
+	traits::{CheckedSub, Saturating},
+	SaturatedConversion,
+};
 use polkadot_sdk::sp_std::prelude::*;
 
 use crate::{
 	cluster::Cluster,
-	node_provider_auth::{NodeProviderAuthContract, NodeProviderAuthContractError},
+	node_provider_auth::{
+		NodeProviderAuthContract, NodeProviderAuthContractError, EXTENSION_CALL_GAS_LIMIT,
+	},
 };
 
 pub mod cluster;
@@ -71,7 +77,7 @@ pub mod pallet {
 
 	/// The current storage version.
 	const STORAGE_VERSION: polkadot_sdk::frame_support::traits::StorageVersion =
-		polkadot_sdk::frame_support::traits::StorageVersion::new(2);
+		polkadot_sdk::frame_support::traits::StorageVersion::new(7);
 
 	#[pallet::pallet]
 	#[pallet::storage_version(STORAGE_VERSION)]
@@ -96,21 +102,78 @@ pub mod pallet {
 		type MinErasureCodingTotalLimit: Get<u32>;
 		#[pallet::constant]
 		type MinReplicationTotalLimit: Get<u32>;
+		type BondController: ClusterBondController<Self, BalanceOf<Self>>;
+		type GovQuery: ClusterGovQuery;
+		/// The spendable balance a new cluster manager must hold to pay the payouts gas fee.
+		#[pallet::constant]
+		type MinManagerFreeBalance: Get<BalanceOf<Self>>;
+		/// How long a reserve nomination can be claimed, in blocks.
+		#[pallet::constant]
+		type ReserveNominationTtl: Get<BlockNumberFor<Self>>;
 	}
 
 	#[pallet::event]
 	#[pallet::generate_deposit(pub(crate) fn deposit_event)]
 	pub enum Event<T: Config> {
-		ClusterCreated { cluster_id: ClusterId },
-		ClusterNodeAdded { cluster_id: ClusterId, node_pub_key: NodePubKey },
-		ClusterNodeRemoved { cluster_id: ClusterId, node_pub_key: NodePubKey },
-		ClusterParamsSet { cluster_id: ClusterId },
-		ClusterProtocolParamsSet { cluster_id: ClusterId },
-		ClusterActivated { cluster_id: ClusterId },
-		ClusterBonded { cluster_id: ClusterId },
-		ClusterUnbonding { cluster_id: ClusterId },
-		ClusterUnbonded { cluster_id: ClusterId },
-		ClusterNodeValidated { cluster_id: ClusterId, node_pub_key: NodePubKey, succeeded: bool },
+		ClusterCreated {
+			cluster_id: ClusterId,
+		},
+		ClusterNodeAdded {
+			cluster_id: ClusterId,
+			node_pub_key: NodePubKey,
+		},
+		ClusterNodeRemoved {
+			cluster_id: ClusterId,
+			node_pub_key: NodePubKey,
+		},
+		ClusterParamsSet {
+			cluster_id: ClusterId,
+		},
+		ClusterProtocolParamsSet {
+			cluster_id: ClusterId,
+		},
+		ClusterActivated {
+			cluster_id: ClusterId,
+		},
+		ClusterBonded {
+			cluster_id: ClusterId,
+		},
+		ClusterUnbonding {
+			cluster_id: ClusterId,
+		},
+		ClusterUnbonded {
+			cluster_id: ClusterId,
+		},
+		#[codec(index = 10)]
+		ClusterEraPaid {
+			cluster_id: ClusterId,
+			era_id: EhdEra,
+		},
+		#[codec(index = 11)]
+		ClusterManagerChanged {
+			cluster_id: ClusterId,
+			old: T::AccountId,
+			new: T::AccountId,
+		},
+		#[codec(index = 12)]
+		ClusterReserveNominated {
+			cluster_id: ClusterId,
+			from: T::AccountId,
+			to: T::AccountId,
+			expires_at: BlockNumberFor<T>,
+		},
+		#[codec(index = 13)]
+		ClusterReserveChanged {
+			cluster_id: ClusterId,
+			old: T::AccountId,
+			new: T::AccountId,
+			moved_bond: BalanceOf<T>,
+		},
+		#[codec(index = 14)]
+		ClusterReserveNominationRevoked {
+			cluster_id: ClusterId,
+			nominee: T::AccountId,
+		},
 	}
 
 	#[pallet::error]
@@ -123,10 +186,10 @@ pub mod pallet {
 		AttemptToRemoveNonExistentNode,
 		AttemptToRemoveNotAssignedNode,
 		OnlyClusterManager,
+		OnlyNodeProvider,
 		NodeIsNotAuthorized,
 		NodeHasNoActivatedStake,
 		NodeStakeIsInvalid,
-		/// Cluster candidate should not plan to chill.
 		NodeChillingIsProhibited,
 		NodeAuthContractCallFailed,
 		NodeAuthContractDeployFailed,
@@ -140,6 +203,17 @@ pub mod pallet {
 		ClusterProtocolParamsNotSet,
 		ArithmeticOverflow,
 		NodeIsNotAssignedToCluster,
+		ControllerDoesNotExist,
+		OnlyClusterReserve,
+		SameAccount,
+		ClusterGovernanceOngoing,
+		AccountAlreadyControlsClusterBond,
+		AccountAlreadyBacksClusterBond,
+		NewManagerUnderfunded,
+		NoReserveNomination,
+		ReserveNominationExpired,
+		NotNominatedReserve,
+		NotNominationParty,
 	}
 
 	#[pallet::storage]
@@ -151,7 +225,7 @@ pub mod pallet {
 		_,
 		Twox64Concat,
 		ClusterId,
-		ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>,
+		ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>, T::AccountId>,
 	>;
 
 	#[pallet::storage]
@@ -169,12 +243,17 @@ pub mod pallet {
 	pub type ClustersNodesStats<T: Config> =
 		StorageMap<_, Twox64Concat, ClusterId, ClusterNodesStats>;
 
+	/// The account a cluster's reserve nominated to take over, and the last block it can claim.
+	#[pallet::storage]
+	pub type ClusterReserveNominations<T: Config> =
+		StorageMap<_, Blake2_128Concat, ClusterId, (T::AccountId, BlockNumberFor<T>)>;
+
 	#[pallet::genesis_config]
 	pub struct GenesisConfig<T: Config> {
 		pub clusters: Vec<Cluster<T::AccountId>>,
 		#[allow(clippy::type_complexity)]
 		pub clusters_protocol_params:
-			Vec<(ClusterId, ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>)>,
+			Vec<(ClusterId, ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>, T::AccountId>)>,
 		#[allow(clippy::type_complexity)]
 		pub clusters_nodes: Vec<(ClusterId, Vec<(NodePubKey, ClusterNodeKind, ClusterNodeStatus)>)>,
 	}
@@ -273,7 +352,11 @@ pub mod pallet {
 			cluster_id: ClusterId,
 			cluster_reserve_id: T::AccountId,
 			cluster_params: ClusterParams<T::AccountId>,
-			initial_protocol_params: ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>,
+			initial_protocol_params: ClusterProtocolParams<
+				BalanceOf<T>,
+				BlockNumberFor<T>,
+				T::AccountId,
+			>,
 		) -> DispatchResult {
 			let cluster_manager_id = ensure_signed(origin)?;
 			Self::do_create_cluster(
@@ -311,22 +394,8 @@ pub mod pallet {
 			ensure!(!has_chilling_attempt, Error::<T>::NodeChillingIsProhibited);
 
 			// Node with this node with this public key exists.
-			let node = T::NodeRepository::get(node_pub_key.clone())
+			T::NodeRepository::get(node_pub_key.clone())
 				.map_err(|_| Error::<T>::AttemptToAddNonExistentNode)?;
-
-			// Cluster extension smart contract allows joining.
-			if let Some(address) = cluster.props.node_provider_auth_contract.clone() {
-				let auth_contract = NodeProviderAuthContract::<T>::new(address, caller_id);
-
-				let is_authorized = auth_contract
-					.is_authorized(
-						node.get_provider_id().to_owned(),
-						node.get_pub_key(),
-						node.get_type(),
-					)
-					.map_err(Into::<Error<T>>::into)?;
-				ensure!(is_authorized, Error::<T>::NodeIsNotAuthorized);
-			};
 
 			Self::do_add_node(cluster, node_pub_key, node_kind)
 		}
@@ -378,31 +447,203 @@ pub mod pallet {
 			Ok(())
 		}
 
-		#[pallet::call_index(4)]
-		#[pallet::weight(<T as pallet::Config>::WeightInfo::validate_node())]
-		pub fn validate_node(
+		/// Declares the auth contract call's gas limit on top of the benchmarked weight, and
+		/// charges the gas the call actually consumed.
+		#[pallet::call_index(5)]
+		#[pallet::weight(
+			<T as pallet::Config>::WeightInfo::join_cluster().saturating_add(EXTENSION_CALL_GAS_LIMIT)
+		)]
+		pub fn join_cluster(
 			origin: OriginFor<T>,
 			cluster_id: ClusterId,
 			node_pub_key: NodePubKey,
-			succeeded: bool,
+		) -> DispatchResultWithPostInfo {
+			let caller_id = ensure_signed(origin)?;
+			let base_weight = <T as pallet::Config>::WeightInfo::join_cluster();
+
+			let (cluster, node, auth_contract_address) =
+				Self::check_join_cluster(&caller_id, cluster_id, &node_pub_key)
+					.map_err(|error| error.with_weight(base_weight))?;
+
+			// Cluster auth smart contract allows joining.
+			let auth_contract =
+				NodeProviderAuthContract::<T>::new(auth_contract_address, caller_id);
+
+			let (is_authorized, gas_consumed) = auth_contract.is_authorized(
+				node.get_provider_id().to_owned(),
+				node.get_pub_key(),
+				node.get_type(),
+			);
+			let actual_weight =
+				base_weight.saturating_add(gas_consumed.min(EXTENSION_CALL_GAS_LIMIT));
+
+			let is_authorized = is_authorized
+				.map_err(|error| Error::<T>::from(error).with_weight(actual_weight))?;
+			ensure!(is_authorized, Error::<T>::NodeIsNotAuthorized.with_weight(actual_weight));
+
+			Self::do_join_cluster(cluster, node_pub_key)
+				.map_err(|error| error.with_weight(actual_weight))?;
+
+			Ok(Some(actual_weight).into())
+		}
+
+		/// Hands the cluster to a new manager. The cluster bond's controller moves with it.
+		#[pallet::call_index(9)]
+		#[pallet::weight(<T as pallet::Config>::WeightInfo::set_cluster_manager())]
+		pub fn set_cluster_manager(
+			origin: OriginFor<T>,
+			cluster_id: ClusterId,
+			new_manager: T::AccountId,
+		) -> DispatchResult {
+			let caller_id = ensure_signed(origin)?;
+			let mut cluster =
+				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
+			ensure!(cluster.manager_id == caller_id, Error::<T>::OnlyClusterManager);
+			ensure!(new_manager != caller_id, Error::<T>::SameAccount);
+			ensure!(
+				!T::GovQuery::is_governance_ongoing(&cluster_id),
+				Error::<T>::ClusterGovernanceOngoing
+			);
+			ensure!(
+				!T::BondController::controls_cluster_bond(&new_manager),
+				Error::<T>::AccountAlreadyControlsClusterBond
+			);
+			ensure!(Self::can_pay_gas(&new_manager), Error::<T>::NewManagerUnderfunded);
+
+			T::BondController::rekey_cluster_controller(&caller_id, &new_manager)?;
+			cluster.manager_id = new_manager.clone();
+			Clusters::<T>::insert(cluster_id, cluster);
+			Self::deposit_event(Event::<T>::ClusterManagerChanged {
+				cluster_id,
+				old: caller_id,
+				new: new_manager,
+			});
+
+			Ok(())
+		}
+
+		/// Nominates the account the cluster's reserve, and its bond, should move to. A new
+		/// nomination replaces the previous one.
+		#[pallet::call_index(6)]
+		#[pallet::weight(<T as pallet::Config>::WeightInfo::nominate_cluster_reserve())]
+		pub fn nominate_cluster_reserve(
+			origin: OriginFor<T>,
+			cluster_id: ClusterId,
+			new_reserve: T::AccountId,
 		) -> DispatchResult {
 			let caller_id = ensure_signed(origin)?;
 			let cluster =
 				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
-			// todo: allow to execute this extrinsic to Validator's OCW only
-			ensure!(cluster.manager_id == caller_id, Error::<T>::OnlyClusterManager);
+			ensure!(cluster.reserve_id == caller_id, Error::<T>::OnlyClusterReserve);
+			ensure!(new_reserve != caller_id, Error::<T>::SameAccount);
+			ensure!(
+				!T::BondController::backs_cluster_bond(&new_reserve),
+				Error::<T>::AccountAlreadyBacksClusterBond
+			);
 
-			Self::do_validate_node(cluster_id, node_pub_key, succeeded)
+			let expires_at = polkadot_sdk::frame_system::Pallet::<T>::block_number()
+				.saturating_add(T::ReserveNominationTtl::get());
+			ClusterReserveNominations::<T>::insert(cluster_id, (new_reserve.clone(), expires_at));
+			Self::deposit_event(Event::<T>::ClusterReserveNominated {
+				cluster_id,
+				from: caller_id,
+				to: new_reserve,
+				expires_at,
+			});
+
+			Ok(())
+		}
+
+		/// Takes over as the cluster's reserve. The bond moves from the old reserve to the caller.
+		#[pallet::call_index(7)]
+		#[pallet::weight(<T as pallet::Config>::WeightInfo::claim_cluster_reserve())]
+		pub fn claim_cluster_reserve(
+			origin: OriginFor<T>,
+			cluster_id: ClusterId,
+		) -> DispatchResult {
+			let caller_id = ensure_signed(origin)?;
+			let mut cluster =
+				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
+			let (nominee, expires_at) = ClusterReserveNominations::<T>::get(cluster_id)
+				.ok_or(Error::<T>::NoReserveNomination)?;
+			ensure!(nominee == caller_id, Error::<T>::NotNominatedReserve);
+			ensure!(
+				polkadot_sdk::frame_system::Pallet::<T>::block_number() <= expires_at,
+				Error::<T>::ReserveNominationExpired
+			);
+			ensure!(
+				!T::BondController::backs_cluster_bond(&caller_id),
+				Error::<T>::AccountAlreadyBacksClusterBond
+			);
+
+			let old_reserve = cluster.reserve_id.clone();
+			let moved_bond = T::BondController::move_cluster_bond(&old_reserve, &caller_id)?;
+			cluster.reserve_id = caller_id.clone();
+			Clusters::<T>::insert(cluster_id, cluster);
+			ClusterReserveNominations::<T>::remove(cluster_id);
+			Self::deposit_event(Event::<T>::ClusterReserveChanged {
+				cluster_id,
+				old: old_reserve,
+				new: caller_id,
+				moved_bond,
+			});
+
+			Ok(())
+		}
+
+		/// Withdraws a reserve nomination, by the current reserve or by the nominated account.
+		#[pallet::call_index(8)]
+		#[pallet::weight(<T as pallet::Config>::WeightInfo::revoke_cluster_reserve_nomination())]
+		pub fn revoke_cluster_reserve_nomination(
+			origin: OriginFor<T>,
+			cluster_id: ClusterId,
+		) -> DispatchResult {
+			let caller_id = ensure_signed(origin)?;
+			let cluster =
+				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
+			let (nominee, _) = ClusterReserveNominations::<T>::get(cluster_id)
+				.ok_or(Error::<T>::NoReserveNomination)?;
+			ensure!(
+				caller_id == cluster.reserve_id || caller_id == nominee,
+				Error::<T>::NotNominationParty
+			);
+
+			ClusterReserveNominations::<T>::remove(cluster_id);
+			Self::deposit_event(Event::<T>::ClusterReserveNominationRevoked {
+				cluster_id,
+				nominee,
+			});
+
+			Ok(())
 		}
 	}
 
 	impl<T: Config> Pallet<T> {
+		/// Whether `who` can spend `MinManagerFreeBalance`: funds frozen by a lock do not count.
+		fn can_pay_gas(who: &T::AccountId) -> bool {
+			let required = T::MinManagerFreeBalance::get();
+			let free = <T as Config>::Currency::free_balance(who);
+			free.checked_sub(&required).is_some_and(|remaining| {
+				<T as Config>::Currency::ensure_can_withdraw(
+					who,
+					required,
+					WithdrawReasons::TRANSFER,
+					remaining,
+				)
+				.is_ok()
+			})
+		}
+
 		fn do_create_cluster(
 			cluster_id: ClusterId,
 			cluster_manager_id: T::AccountId,
 			cluster_reserve_id: T::AccountId,
 			cluster_params: ClusterParams<T::AccountId>,
-			initial_protocol_params: ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>,
+			initial_protocol_params: ClusterProtocolParams<
+				BalanceOf<T>,
+				BlockNumberFor<T>,
+				T::AccountId,
+			>,
 		) -> DispatchResult {
 			ensure!(!Clusters::<T>::contains_key(cluster_id), Error::<T>::ClusterAlreadyExists);
 
@@ -485,7 +726,11 @@ pub mod pallet {
 
 		fn do_update_cluster_protocol(
 			cluster_id: &ClusterId,
-			cluster_protocol_params: ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>,
+			cluster_protocol_params: ClusterProtocolParams<
+				BalanceOf<T>,
+				BlockNumberFor<T>,
+				T::AccountId,
+			>,
 		) -> DispatchResult {
 			ensure!(
 				ClustersGovParams::<T>::contains_key(cluster_id),
@@ -517,7 +762,7 @@ pub mod pallet {
 				node_pub_key.clone(),
 				ClusterNodeState {
 					kind: node_kind.clone(),
-					status: ClusterNodeStatus::AwaitsValidation,
+					status: ClusterNodeStatus::ValidationSucceeded,
 					added_at: polkadot_sdk::frame_system::Pallet::<T>::block_number(),
 				},
 			);
@@ -528,11 +773,86 @@ pub mod pallet {
 
 			let mut current_stats = ClustersNodesStats::<T>::try_get(cluster.cluster_id)
 				.map_err(|_| Error::<T>::ClusterDoesNotExist)?;
-			current_stats.await_validation = current_stats
-				.await_validation
+			current_stats.validation_succeeded = current_stats
+				.validation_succeeded
 				.checked_add(1)
 				.ok_or(Error::<T>::ArithmeticOverflow)?;
 
+			ClustersNodesStats::<T>::insert(cluster.cluster_id, current_stats);
+
+			Ok(())
+		}
+
+		/// Everything `join_cluster` checks before it calls the cluster's auth contract. Returns the
+		/// cluster, the node and the auth contract's address.
+		#[allow(clippy::type_complexity)]
+		fn check_join_cluster(
+			caller_id: &T::AccountId,
+			cluster_id: ClusterId,
+			node_pub_key: &NodePubKey,
+		) -> Result<(Cluster<T::AccountId>, pallet_ddc_nodes::Node<T>, T::AccountId), DispatchError>
+		{
+			// Cluster with a given id exists and has an auth smart contract.
+			let cluster =
+				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
+			let node_provider_auth_contract_address = cluster
+				.props
+				.node_provider_auth_contract
+				.clone()
+				.ok_or(Error::<T>::NodeIsNotAuthorized)?;
+
+			// Node with this public key exists and belongs to the caller.
+			let node = T::NodeRepository::get(node_pub_key.clone())
+				.map_err(|_| Error::<T>::AttemptToAddNonExistentNode)?;
+			ensure!(node.get_provider_id() == caller_id, Error::<T>::OnlyNodeProvider);
+
+			// Sufficient funds are locked at the DDC Staking module.
+			let has_activated_stake =
+				T::StakingVisitor::has_activated_stake(node_pub_key, &cluster_id)
+					.map_err(Into::<Error<T>>::into)?;
+			ensure!(has_activated_stake, Error::<T>::NodeHasNoActivatedStake);
+
+			// Candidate is not planning to pause operations any time soon.
+			let has_chilling_attempt = T::StakingVisitor::has_chilling_attempt(node_pub_key)
+				.map_err(Into::<Error<T>>::into)?;
+			ensure!(!has_chilling_attempt, Error::<T>::NodeChillingIsProhibited);
+
+			Ok((cluster, node, node_provider_auth_contract_address))
+		}
+
+		fn do_join_cluster(
+			cluster: Cluster<T::AccountId>,
+			node_pub_key: NodePubKey,
+		) -> DispatchResult {
+			ensure!(cluster.can_manage_nodes(), Error::<T>::UnexpectedClusterStatus);
+
+			let mut node: pallet_ddc_nodes::Node<T> = T::NodeRepository::get(node_pub_key.clone())
+				.map_err(|_| Error::<T>::AttemptToAddNonExistentNode)?;
+			ensure!(node.get_cluster_id().is_none(), Error::<T>::AttemptToAddAlreadyAssignedNode);
+
+			node.set_cluster_id(Some(cluster.cluster_id));
+			T::NodeRepository::update(node).map_err(|_| Error::<T>::AttemptToAddNonExistentNode)?;
+
+			ClustersNodes::<T>::insert(
+				cluster.cluster_id,
+				node_pub_key.clone(),
+				ClusterNodeState {
+					kind: ClusterNodeKind::External,
+					status: ClusterNodeStatus::ValidationSucceeded,
+					added_at: polkadot_sdk::frame_system::Pallet::<T>::block_number(),
+				},
+			);
+			Self::deposit_event(Event::<T>::ClusterNodeAdded {
+				cluster_id: cluster.cluster_id,
+				node_pub_key,
+			});
+
+			let mut current_stats = ClustersNodesStats::<T>::try_get(cluster.cluster_id)
+				.map_err(|_| Error::<T>::ClusterDoesNotExist)?;
+			current_stats.validation_succeeded = current_stats
+				.validation_succeeded
+				.checked_add(1)
+				.ok_or(Error::<T>::ArithmeticOverflow)?;
 			ClustersNodesStats::<T>::insert(cluster.cluster_id, current_stats);
 
 			Ok(())
@@ -596,82 +916,6 @@ pub mod pallet {
 			Ok(())
 		}
 
-		fn do_validate_node(
-			cluster_id: ClusterId,
-			node_pub_key: NodePubKey,
-			succeeded: bool,
-		) -> DispatchResult {
-			let mut current_stats = ClustersNodesStats::<T>::try_get(cluster_id)
-				.map_err(|_| Error::<T>::ClusterDoesNotExist)?;
-			let mut current_node_state =
-				ClustersNodes::<T>::try_get(cluster_id, node_pub_key.clone())
-					.map_err(|_| Error::<T>::AttemptToValidateNotAssignedNode)?;
-
-			let updated_stats = match current_node_state.status {
-				ClusterNodeStatus::AwaitsValidation if succeeded => {
-					current_stats.await_validation = current_stats
-						.await_validation
-						.checked_sub(1)
-						.ok_or(Error::<T>::ArithmeticOverflow)?;
-					current_stats.validation_succeeded = current_stats
-						.validation_succeeded
-						.checked_add(1)
-						.ok_or(Error::<T>::ArithmeticOverflow)?;
-					current_stats
-				},
-				ClusterNodeStatus::AwaitsValidation if !succeeded => {
-					current_stats.await_validation = current_stats
-						.await_validation
-						.checked_sub(1)
-						.ok_or(Error::<T>::ArithmeticOverflow)?;
-					current_stats.validation_failed = current_stats
-						.validation_failed
-						.checked_add(1)
-						.ok_or(Error::<T>::ArithmeticOverflow)?;
-					current_stats
-				},
-				ClusterNodeStatus::ValidationSucceeded if !succeeded => {
-					current_stats.validation_succeeded = current_stats
-						.validation_succeeded
-						.checked_sub(1)
-						.ok_or(Error::<T>::ArithmeticOverflow)?;
-					current_stats.validation_failed = current_stats
-						.validation_failed
-						.checked_add(1)
-						.ok_or(Error::<T>::ArithmeticOverflow)?;
-					current_stats
-				},
-				ClusterNodeStatus::ValidationFailed if succeeded => {
-					current_stats.validation_failed = current_stats
-						.validation_failed
-						.checked_sub(1)
-						.ok_or(Error::<T>::ArithmeticOverflow)?;
-					current_stats.validation_succeeded = current_stats
-						.validation_succeeded
-						.checked_add(1)
-						.ok_or(Error::<T>::ArithmeticOverflow)?;
-					current_stats
-				},
-				_ => current_stats,
-			};
-
-			current_node_state.status = if succeeded {
-				ClusterNodeStatus::ValidationSucceeded
-			} else {
-				ClusterNodeStatus::ValidationFailed
-			};
-
-			ClustersNodes::<T>::insert(cluster_id, node_pub_key.clone(), current_node_state);
-			Self::deposit_event(Event::<T>::ClusterNodeValidated {
-				cluster_id,
-				node_pub_key,
-				succeeded,
-			});
-			ClustersNodesStats::<T>::insert(cluster_id, updated_stats);
-
-			Ok(())
-		}
-
 		fn can_unbond_cluster(cluster_id: &ClusterId) -> bool {
 			let cluster = match Clusters::<T>::get(cluster_id) {
 				Some(cluster) => cluster,
@@ -690,7 +934,7 @@ pub mod pallet {
 		}
 	}
 
-	impl<T: Config> ClusterQuery<T> for Pallet<T> {
+	impl<T: Config> ClusterQuery<T::AccountId> for Pallet<T> {
 		fn cluster_exists(cluster_id: &ClusterId) -> bool {
 			Clusters::<T>::contains_key(cluster_id)
 		}
@@ -710,7 +954,7 @@ pub mod pallet {
 		}
 	}
 
-	impl<T: Config> ClusterProtocol<T, BalanceOf<T>> for Pallet<T>
+	impl<T: Config> ClusterProtocol<T::AccountId, BlockNumberFor<T>, BalanceOf<T>> for Pallet<T>
 	where
 		T::AccountId: UncheckedFrom<T::Hash> + AsRef<[u8]>,
 	{
@@ -733,10 +977,13 @@ pub mod pallet {
 			let cluster_protocol_params = ClustersGovParams::<T>::try_get(cluster_id)
 				.map_err(|_| Error::<T>::ClusterProtocolParamsNotSet)?;
 			Ok(ClusterPricingParams {
-				unit_per_mb_stored: cluster_protocol_params.unit_per_mb_stored,
-				unit_per_mb_streamed: cluster_protocol_params.unit_per_mb_streamed,
-				unit_per_put_request: cluster_protocol_params.unit_per_put_request,
-				unit_per_get_request: cluster_protocol_params.unit_per_get_request,
+				cost_per_mb_stored: cluster_protocol_params.cost_per_mb_stored,
+				cost_per_mb_streamed: cluster_protocol_params.cost_per_mb_streamed,
+				cost_per_put_request: cluster_protocol_params.cost_per_put_request,
+				cost_per_get_request: cluster_protocol_params.cost_per_get_request,
+				cost_per_gpu_unit: cluster_protocol_params.cost_per_gpu_unit,
+				cost_per_cpu_unit: cluster_protocol_params.cost_per_cpu_unit,
+				cost_per_ram_unit: cluster_protocol_params.cost_per_ram_unit,
 			})
 		}
 
@@ -793,13 +1040,25 @@ pub mod pallet {
 			Ok(cluster.reserve_id)
 		}
 
+		fn get_customer_deposit_contract(
+			cluster_id: &ClusterId,
+		) -> Result<T::AccountId, DispatchError> {
+			let cluster_protocol_params = ClustersGovParams::<T>::try_get(cluster_id)
+				.map_err(|_| Error::<T>::ClusterProtocolParamsNotSet)?;
+			Ok(cluster_protocol_params.customer_deposit_contract.clone())
+		}
+
 		fn activate_cluster_protocol(cluster_id: &ClusterId) -> DispatchResult {
 			Self::do_activate_cluster_protocol(cluster_id)
 		}
 
 		fn update_cluster_protocol(
 			cluster_id: &ClusterId,
-			cluster_protocol_params: ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>,
+			cluster_protocol_params: ClusterProtocolParams<
+				BalanceOf<T>,
+				BlockNumberFor<T>,
+				T::AccountId,
+			>,
 		) -> DispatchResult {
 			Self::do_update_cluster_protocol(cluster_id, cluster_protocol_params)
 		}
@@ -817,11 +1076,42 @@ pub mod pallet {
 		}
 	}
 
-	impl<T: Config> ClusterManager<T> for Pallet<T> {
+	impl<T: Config> ClusterValidator for Pallet<T> {
+		fn set_last_paid_era(cluster_id: &ClusterId, era_id: EhdEra) -> Result<(), DispatchError> {
+			let mut cluster =
+				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
+
+			cluster.last_paid_era = era_id;
+			Clusters::<T>::insert(cluster_id, cluster);
+			Self::deposit_event(Event::<T>::ClusterEraPaid { cluster_id: *cluster_id, era_id });
+
+			Ok(())
+		}
+
+		fn get_last_paid_era(cluster_id: &ClusterId) -> Result<EhdEra, DispatchError> {
+			let cluster =
+				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
+
+			Ok(cluster.last_paid_era)
+		}
+	}
+
+	impl<T: Config> ClusterManager<T::AccountId, BlockNumberFor<T>> for Pallet<T> {
 		fn get_manager_account_id(cluster_id: &ClusterId) -> Result<T::AccountId, DispatchError> {
 			let cluster =
 				Clusters::<T>::try_get(cluster_id).map_err(|_| Error::<T>::ClusterDoesNotExist)?;
 			Ok(cluster.manager_id)
+		}
+
+		fn get_nodes(cluster_id: &ClusterId) -> Result<Vec<NodePubKey>, DispatchError> {
+			let mut nodes = Vec::new();
+
+			// Iterate through all nodes associated with the cluster_id
+			for (node_pubkey, _) in ClustersNodes::<T>::iter_prefix(cluster_id) {
+				nodes.push(node_pubkey);
+			}
+
+			Ok(nodes)
 		}
 
 		fn contains_node(
@@ -871,16 +1161,18 @@ pub mod pallet {
 			Ok(current_stats)
 		}
 
-		fn validate_node(
-			cluster_id: &ClusterId,
-			node_pub_key: &NodePubKey,
-			succeeded: bool,
-		) -> Result<(), DispatchError> {
-			Self::do_validate_node(*cluster_id, node_pub_key.clone(), succeeded)
+		fn get_clusters(status: ClusterStatus) -> Result<Vec<ClusterId>, DispatchError> {
+			let mut clusters_ids = Vec::new();
+			for (cluster_id, cluster) in <Clusters<T>>::iter() {
+				if cluster.status == status {
+					clusters_ids.push(cluster_id);
+				}
+			}
+			Ok(clusters_ids)
 		}
 	}
 
-	impl<T: Config> ClusterCreator<T, BalanceOf<T>> for Pallet<T>
+	impl<T: Config> ClusterCreator<T::AccountId, BlockNumberFor<T>, BalanceOf<T>> for Pallet<T>
 	where
 		T::AccountId: UncheckedFrom<T::Hash> + AsRef<[u8]>,
 	{
@@ -889,7 +1181,11 @@ pub mod pallet {
 			cluster_manager_id: T::AccountId,
 			cluster_reserve_id: T::AccountId,
 			cluster_params: ClusterParams<T::AccountId>,
-			initial_protocol_params: ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>,
+			initial_protocol_params: ClusterProtocolParams<
+				BalanceOf<T>,
+				BlockNumberFor<T>,
+				T::AccountId,
+			>,
 		) -> DispatchResult {
 			Self::do_create_cluster(
 				cluster_id,
@@ -906,6 +1202,7 @@ pub mod pallet {
 			match error {
 				StakingVisitorError::NodeStakeDoesNotExist => Error::<T>::NodeHasNoActivatedStake,
 				StakingVisitorError::NodeStakeIsInBadState => Error::<T>::NodeStakeIsInvalid,
+				StakingVisitorError::ControllerDoesNotExist => Error::<T>::ControllerDoesNotExist,
 			}
 		}
 	}

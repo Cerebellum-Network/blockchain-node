@@ -10,12 +10,12 @@ fn create_bucket_works() {
 		System::set_block_number(1);
 
 		let cluster_id = ClusterId::from([1; 20]);
-		let account_1 = 1;
+		let account1 = 1;
 		let bucket_params = BucketParams { is_public: false };
 
 		// Bucket created
 		assert_ok!(DdcCustomers::create_bucket(
-			RuntimeOrigin::signed(account_1),
+			RuntimeOrigin::signed(account1),
 			cluster_id,
 			bucket_params.clone()
 		));
@@ -26,7 +26,7 @@ fn create_bucket_works() {
 			Buckets::<Test>::get(1),
 			Some(Bucket {
 				bucket_id: 1,
-				owner_id: account_1,
+				owner_id: account1,
 				cluster_id,
 				is_public: bucket_params.is_public,
 				is_removed: false,
@@ -35,7 +35,7 @@ fn create_bucket_works() {
 
 		// Checking that event was emitted
 		assert_eq!(System::events().len(), 1);
-		System::assert_last_event(Event::BucketCreated { bucket_id: 1u64 }.into())
+		System::assert_last_event(Event::BucketCreated { cluster_id, bucket_id: 1u64 }.into())
 	})
 }
 
@@ -45,25 +45,25 @@ fn create_two_buckets_works() {
 		System::set_block_number(1);
 
 		let cluster_id = ClusterId::from([1; 20]);
-		let account_1 = 1;
+		let account1 = 1;
 		let bucket_1_params = BucketParams { is_public: false };
 		let bucket_2_params = BucketParams { is_public: true };
 
 		// Buckets created
 		assert_ok!(DdcCustomers::create_bucket(
-			RuntimeOrigin::signed(account_1),
+			RuntimeOrigin::signed(account1),
 			cluster_id,
 			bucket_1_params.clone()
 		));
 		assert_eq!(System::events().len(), 1);
-		System::assert_last_event(Event::BucketCreated { bucket_id: 1u64 }.into());
+		System::assert_last_event(Event::BucketCreated { cluster_id, bucket_id: 1u64 }.into());
 		assert_ok!(DdcCustomers::create_bucket(
-			RuntimeOrigin::signed(account_1),
+			RuntimeOrigin::signed(account1),
 			cluster_id,
 			bucket_2_params.clone()
 		));
 		assert_eq!(System::events().len(), 2);
-		System::assert_last_event(Event::BucketCreated { bucket_id: 2u64 }.into());
+		System::assert_last_event(Event::BucketCreated { cluster_id, bucket_id: 2u64 }.into());
 
 		// Check storage
 		assert_eq!(BucketsCount::<Test>::get(), 2);
@@ -71,7 +71,7 @@ fn create_two_buckets_works() {
 			Buckets::<Test>::get(1),
 			Some(Bucket {
 				bucket_id: 1,
-				owner_id: account_1,
+				owner_id: account1,
 				cluster_id,
 				is_public: bucket_1_params.is_public,
 				is_removed: false,
@@ -81,267 +81,12 @@ fn create_two_buckets_works() {
 			Buckets::<Test>::get(2),
 			Some(Bucket {
 				bucket_id: 2,
-				owner_id: account_1,
+				owner_id: account1,
 				cluster_id,
 				is_public: bucket_2_params.is_public,
 				is_removed: false,
 			})
 		);
-	})
-}
-
-#[test]
-fn deposit_and_deposit_extra_works() {
-	ExtBuilder.build_and_execute(|| {
-		System::set_block_number(1);
-
-		let account_1 = 1;
-		let account_2 = 2;
-
-		// Deposit dust
-		assert_noop!(
-			DdcCustomers::deposit(RuntimeOrigin::signed(account_1), 0_u128),
-			Error::<Test>::InsufficientDeposit
-		);
-
-		// Deposit all tokens fails (should not kill account)
-		assert_noop!(
-			DdcCustomers::deposit(RuntimeOrigin::signed(account_1), 100_u128),
-			Error::<Test>::TransferFailed
-		);
-
-		let amount1 = 90_u128;
-		// Deposited
-		assert_ok!(DdcCustomers::deposit(RuntimeOrigin::signed(account_1), amount1));
-
-		// Check storage
-		assert_eq!(
-			Ledger::<Test>::get(account_1),
-			Some(AccountsLedger {
-				owner: account_1,
-				total: amount1,
-				active: amount1,
-				unlocking: Default::default(),
-			})
-		);
-
-		// Checking that event was emitted
-		System::assert_last_event(Event::Deposited { owner_id: account_1, amount: amount1 }.into());
-
-		// Deposit should fail when called the second time
-		assert_noop!(
-			DdcCustomers::deposit(RuntimeOrigin::signed(account_1), amount1),
-			Error::<Test>::AlreadyPaired
-		);
-
-		// Deposit extra fails if not owner
-		assert_noop!(
-			DdcCustomers::deposit_extra(RuntimeOrigin::signed(account_2), 10_u128),
-			Error::<Test>::NotOwner
-		);
-
-		// Deposit of an extra amount that is more than the customer's total balance fails
-		let extra_amount1 = 20_u128;
-		assert_noop!(
-			DdcCustomers::deposit_extra(RuntimeOrigin::signed(account_1), extra_amount1),
-			Error::<Test>::TransferFailed
-		);
-
-		let extra_amount2 = 5_u128;
-
-		// Deposited extra
-		assert_ok!(DdcCustomers::deposit_extra(RuntimeOrigin::signed(account_1), extra_amount2));
-
-		// Check storage
-		assert_eq!(
-			Ledger::<Test>::get(account_1),
-			Some(AccountsLedger {
-				owner: account_1,
-				total: amount1 + extra_amount2,
-				active: amount1 + extra_amount2,
-				unlocking: Default::default(),
-			})
-		);
-
-		// Checking that event was emitted
-		System::assert_last_event(
-			Event::Deposited { owner_id: account_1, amount: extra_amount2 }.into(),
-		);
-	})
-}
-
-#[test]
-fn charge_content_owner_works() {
-	ExtBuilder.build_and_execute(|| {
-		System::set_block_number(1);
-
-		let account_3: u128 = 3;
-		let vault: u128 = 4;
-		let deposit = 100_u128;
-
-		let balance_before_deposit = Balances::free_balance(account_3);
-		// Deposited
-		assert_ok!(DdcCustomers::deposit(RuntimeOrigin::signed(account_3), deposit));
-		let balance_after_deposit = Balances::free_balance(account_3);
-		assert_eq!(balance_before_deposit - deposit, balance_after_deposit);
-
-		let pallet_balance = Balances::free_balance(DdcCustomers::account_id());
-		assert_eq!(deposit, pallet_balance - Balances::minimum_balance());
-
-		// Check storage
-		assert_eq!(
-			Ledger::<Test>::get(account_3),
-			Some(AccountsLedger {
-				owner: account_3,
-				total: deposit,
-				active: deposit,
-				unlocking: Default::default(),
-			})
-		);
-
-		// Checking that event was emitted
-		System::assert_last_event(Event::Deposited { owner_id: account_3, amount: deposit }.into());
-
-		// successful transfer
-		let charge1 = 10;
-		let charged = DdcCustomers::charge_content_owner(account_3, vault, charge1).unwrap();
-		assert_eq!(charge1, charged);
-
-		let vault_balance = Balances::free_balance(vault);
-		assert_eq!(charged, vault_balance);
-
-		let account_balance = Balances::free_balance(account_3);
-		assert_eq!(balance_after_deposit, account_balance);
-
-		let pallet_balance_after_charge = Balances::free_balance(DdcCustomers::account_id());
-		assert_eq!(pallet_balance - charged, pallet_balance_after_charge);
-
-		// Check storage
-		assert_eq!(
-			Ledger::<Test>::get(account_3),
-			Some(AccountsLedger {
-				owner: account_3,
-				total: deposit - charge1,
-				active: deposit - charge1,
-				unlocking: Default::default(),
-			})
-		);
-
-		// Checking that event was emitted
-		System::assert_last_event(
-			Event::Charged { owner_id: account_3, charged, expected_to_charge: charged }.into(),
-		);
-
-		// failed transfer
-		let charge2 = 100u128;
-		let charge_result = DdcCustomers::charge_content_owner(account_3, vault, charge2).unwrap();
-		assert_eq!(
-			Ledger::<Test>::get(account_3),
-			Some(AccountsLedger {
-				owner: account_3,
-				total: 0,
-				active: 0,
-				unlocking: Default::default(),
-			})
-		);
-
-		// Checking that event was emitted
-		System::assert_last_event(
-			Event::Charged {
-				owner_id: account_3,
-				charged: deposit - charge1,
-				expected_to_charge: charge2,
-			}
-			.into(),
-		);
-
-		assert_eq!(
-			0,
-			Balances::free_balance(DdcCustomers::account_id()) - Balances::minimum_balance()
-		);
-		assert_eq!(charge_result, deposit - charge1);
-
-		assert_ok!(DdcCustomers::deposit_extra(RuntimeOrigin::signed(account_3), deposit));
-		assert_eq!(
-			Ledger::<Test>::get(account_3),
-			Some(AccountsLedger {
-				owner: account_3,
-				total: deposit,
-				active: deposit,
-				unlocking: Default::default(),
-			})
-		);
-
-		assert_eq!(
-			deposit,
-			Balances::free_balance(DdcCustomers::account_id()) - Balances::minimum_balance()
-		);
-	})
-}
-
-#[test]
-fn unlock_and_withdraw_deposit_works() {
-	ExtBuilder.build_and_execute(|| {
-		System::set_block_number(1);
-
-		let account_1 = 1;
-		let account_2 = 2;
-
-		// Deposited
-		assert_ok!(DdcCustomers::deposit(RuntimeOrigin::signed(account_1), 35_u128));
-		// So there is always positive balance within pallet
-		assert_ok!(DdcCustomers::deposit(RuntimeOrigin::signed(account_2), 10_u128));
-
-		// Unlock chunk
-		assert_ok!(DdcCustomers::unlock_deposit(RuntimeOrigin::signed(account_1), 1_u128));
-		System::set_block_number(2);
-
-		let unlocking_chunks = vec![UnlockChunk { value: 1, block: 11 }];
-		// Check storage
-		assert_eq!(
-			Ledger::<Test>::get(1),
-			Some(AccountsLedger {
-				owner: account_1,
-				total: 35_u128,
-				active: 34_u128,
-				unlocking: BoundedVec::try_from(unlocking_chunks).unwrap(),
-			})
-		);
-
-		// Reach max unlock chunks
-		for i in 1..32 {
-			assert_ok!(DdcCustomers::unlock_deposit(RuntimeOrigin::signed(account_1), 1_u128));
-			System::set_block_number(i + 2);
-		}
-
-		// No more chunks can be added
-		assert_noop!(
-			DdcCustomers::unlock_deposit(RuntimeOrigin::signed(account_1), 1_u128),
-			Error::<Test>::NoMoreChunks
-		);
-
-		// Set the block to withdraw all unlocked chunks
-		System::set_block_number(42);
-
-		assert_ok!(DdcCustomers::withdraw_unlocked_deposit(RuntimeOrigin::signed(account_1)));
-		// Check storage
-		assert_eq!(
-			Ledger::<Test>::get(1),
-			Some(AccountsLedger {
-				owner: account_1,
-				total: 3_u128,
-				active: 3_u128,
-				unlocking: Default::default(),
-			})
-		);
-
-		// Unlock remaining chunks & withdraw
-		assert_ok!(DdcCustomers::unlock_deposit(RuntimeOrigin::signed(account_1), 3_u128));
-		System::set_block_number(52);
-		assert_ok!(DdcCustomers::withdraw_unlocked_deposit(RuntimeOrigin::signed(account_1)));
-
-		// Check storage
-		assert_eq!(Ledger::<Test>::get(account_1), None);
 	})
 }
 
@@ -363,7 +108,7 @@ fn set_bucket_params_works() {
 
 		// Checking that event was emitted
 		assert_eq!(System::events().len(), 1);
-		System::assert_last_event(Event::BucketCreated { bucket_id: 1u64 }.into());
+		System::assert_last_event(Event::BucketCreated { cluster_id, bucket_id: 1u64 }.into());
 
 		let bucket_id = 1;
 		let update_bucket_params = BucketParams { is_public: true };
@@ -387,7 +132,7 @@ fn set_bucket_params_works() {
 
 		// Checking that event was emitted
 		assert_eq!(System::events().len(), 2);
-		System::assert_last_event(Event::BucketUpdated { bucket_id }.into());
+		System::assert_last_event(Event::BucketUpdated { cluster_id, bucket_id }.into());
 	})
 }
 
@@ -409,7 +154,7 @@ fn set_bucket_params_checks_work() {
 
 		// Checking that event was emitted
 		assert_eq!(System::events().len(), 1);
-		System::assert_last_event(Event::BucketCreated { bucket_id: 1u64 }.into());
+		System::assert_last_event(Event::BucketCreated { cluster_id, bucket_id: 1u64 }.into());
 		let bucket_id = 1;
 
 		let non_existent_bucket_id = 2;
@@ -440,28 +185,28 @@ fn remove_bucket_works() {
 		System::set_block_number(1);
 
 		let cluster_id = ClusterId::from([1; 20]);
-		let account_1 = 1;
-		let account_2 = 2;
+		let account1 = 1;
+		let account2 = 2;
 		let bucket_id_1 = 1;
 		let bucket_id_2 = 2;
 		let bucket_params = BucketParams { is_public: false };
 
 		// Bucket created
 		assert_ok!(DdcCustomers::create_bucket(
-			RuntimeOrigin::signed(account_1),
+			RuntimeOrigin::signed(account1),
 			cluster_id,
 			bucket_params.clone()
 		));
 
 		// Cannot remove someone else's bucket
 		assert_noop!(
-			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account_2), bucket_id_1),
+			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account2), bucket_id_1),
 			Error::<Test>::NotBucketOwner
 		);
 
 		// Cannot remove non existing bucket
 		assert_noop!(
-			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account_1), bucket_id_2),
+			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account1), bucket_id_2),
 			Error::<Test>::NoBucketWithId
 		);
 
@@ -471,7 +216,7 @@ fn remove_bucket_works() {
 			Buckets::<Test>::get(1),
 			Some(Bucket {
 				bucket_id: 1,
-				owner_id: account_1,
+				owner_id: account1,
 				cluster_id,
 				is_public: bucket_params.is_public,
 				is_removed: false,
@@ -479,7 +224,7 @@ fn remove_bucket_works() {
 		);
 
 		// Bucket removed
-		assert_ok!(DdcCustomers::remove_bucket(RuntimeOrigin::signed(account_1), bucket_id_1));
+		assert_ok!(DdcCustomers::remove_bucket(RuntimeOrigin::signed(account1), bucket_id_1));
 
 		// Check storage bucket is removed
 		assert_eq!(BucketsCount::<Test>::get(), 1);
@@ -487,7 +232,7 @@ fn remove_bucket_works() {
 			Buckets::<Test>::get(1),
 			Some(Bucket {
 				bucket_id: 1,
-				owner_id: account_1,
+				owner_id: account1,
 				cluster_id,
 				is_public: bucket_params.is_public,
 				is_removed: true,
@@ -496,11 +241,11 @@ fn remove_bucket_works() {
 
 		// Checking that event was emitted
 		assert_eq!(System::events().len(), 2);
-		System::assert_last_event(Event::BucketRemoved { bucket_id: 1u64 }.into());
+		System::assert_last_event(Event::BucketRemoved { cluster_id, bucket_id: 1u64 }.into());
 
 		// Cannot remove bucket twice
 		assert_noop!(
-			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account_1), bucket_id_1),
+			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account1), bucket_id_1),
 			Error::<Test>::AlreadyRemoved
 		);
 	})
@@ -510,8 +255,8 @@ fn remove_bucket_works() {
 fn remove_bucket_checks_with_multiple_buckets_works() {
 	ExtBuilder.build_and_execute(|| {
 		let cluster_id = ClusterId::from([1; 20]);
-		let account_1 = 1;
-		let account_2 = 2;
+		let account1 = 1;
+		let account2 = 2;
 		let bucket_id_1 = 1;
 		let bucket_id_2 = 2;
 		let private_bucket_params = BucketParams { is_public: false };
@@ -519,49 +264,49 @@ fn remove_bucket_checks_with_multiple_buckets_works() {
 
 		// Fail to remove non-existing buckets
 		assert_noop!(
-			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account_1), bucket_id_1),
+			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account1), bucket_id_1),
 			Error::<Test>::NoBucketWithId
 		);
 
 		assert_noop!(
-			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account_1), bucket_id_2),
+			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account1), bucket_id_2),
 			Error::<Test>::NoBucketWithId
 		);
 
 		// Bucket created
 		assert_ok!(DdcCustomers::create_bucket(
-			RuntimeOrigin::signed(account_1),
+			RuntimeOrigin::signed(account1),
 			cluster_id,
 			private_bucket_params.clone()
 		));
 
 		// Bucket created
 		assert_ok!(DdcCustomers::create_bucket(
-			RuntimeOrigin::signed(account_2),
+			RuntimeOrigin::signed(account2),
 			cluster_id,
 			public_bucket_params.clone()
 		));
 
 		// Fail to remove bucket with different owner
 		assert_noop!(
-			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account_1), bucket_id_2),
+			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account1), bucket_id_2),
 			Error::<Test>::NotBucketOwner
 		);
 
 		assert_noop!(
-			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account_2), bucket_id_1),
+			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account2), bucket_id_1),
 			Error::<Test>::NotBucketOwner
 		);
 
 		// Remove bucket with correct owner
-		assert_ok!(DdcCustomers::remove_bucket(RuntimeOrigin::signed(account_1), bucket_id_1));
+		assert_ok!(DdcCustomers::remove_bucket(RuntimeOrigin::signed(account1), bucket_id_1));
 
 		// Verify whether bucket has been removed
 		assert_eq!(
 			Buckets::<Test>::get(bucket_id_1),
 			Some(Bucket {
 				bucket_id: bucket_id_1,
-				owner_id: account_1,
+				owner_id: account1,
 				cluster_id,
 				is_public: private_bucket_params.is_public,
 				is_removed: true,
@@ -572,7 +317,7 @@ fn remove_bucket_checks_with_multiple_buckets_works() {
 			Buckets::<Test>::get(bucket_id_2),
 			Some(Bucket {
 				bucket_id: bucket_id_2,
-				owner_id: account_2,
+				owner_id: account2,
 				cluster_id,
 				is_public: public_bucket_params.is_public,
 				is_removed: false,
@@ -581,8 +326,54 @@ fn remove_bucket_checks_with_multiple_buckets_works() {
 
 		// Fail to remove already removed bucket
 		assert_noop!(
-			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account_1), bucket_id_1),
+			DdcCustomers::remove_bucket(RuntimeOrigin::signed(account1), bucket_id_1),
 			Error::<Test>::AlreadyRemoved
 		);
 	})
+}
+
+#[test]
+fn buckets_are_the_only_calls_customers_can_make() {
+	use polkadot_sdk::frame_support::traits::{GetCallIndex, GetCallName};
+
+	assert_eq!(
+		Call::<Test>::get_call_names(),
+		&["create_bucket", "set_bucket_params", "remove_bucket"]
+	);
+	assert_eq!(Call::<Test>::get_call_indices(), &[0, 6, 7]);
+}
+
+#[test]
+fn bucket_events_keep_their_encoded_indices() {
+	let cluster_id = ClusterId::from([1; 20]);
+	let bucket_id = 1;
+
+	assert_eq!(Event::<Test>::BucketCreated { cluster_id, bucket_id }.encode()[0], 4);
+	assert_eq!(Event::<Test>::BucketUpdated { cluster_id, bucket_id }.encode()[0], 5);
+	assert_eq!(Event::<Test>::BucketRemoved { cluster_id, bucket_id }.encode()[0], 6);
+}
+
+#[test]
+fn genesis_buckets_carry_no_deposit() {
+	use polkadot_sdk::sp_runtime::BuildStorage;
+
+	let cluster_id = ClusterId::from([1; 20]);
+	let owner = 1;
+	let bucket = Bucket::<Test> {
+		bucket_id: 1,
+		owner_id: owner,
+		cluster_id,
+		is_public: true,
+		is_removed: false,
+	};
+	let storage = crate::GenesisConfig::<Test> { buckets: vec![bucket.clone()] }
+		.build_storage()
+		.unwrap();
+
+	polkadot_sdk::sp_io::TestExternalities::new(storage).execute_with(|| {
+		assert_eq!(BucketsCount::<Test>::get(), 1);
+		assert_eq!(Buckets::<Test>::get(1), Some(bucket));
+		assert_eq!(ClusterLedger::<Test>::get(cluster_id, owner), None);
+		assert_eq!(Balances::free_balance(DdcCustomers::cluster_vault_id(&cluster_id)), 0);
+	});
 }

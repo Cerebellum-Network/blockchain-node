@@ -35,6 +35,8 @@ impl SubstrateCli for Cli {
 			"cere-mainnet" => Box::new(cere_service::chain_spec::cere_mainnet_config()?),
 			"cere-testnet" => Box::new(cere_service::chain_spec::cere_testnet_config()?),
 			"cere-qanet" => Box::new(cere_service::chain_spec::cere_qanet_config()?),
+			#[cfg(feature = "cere-native")]
+			"cere-thirdparty" => Box::new(cere_service::chain_spec::cere_thirdparty_config()?),
 			#[cfg(feature = "cere-dev-native")]
 			"cere-devnet" => Box::new(cere_service::chain_spec::cere_devnet_config()?),
 			#[cfg(feature = "cere-dev-native")]
@@ -148,38 +150,38 @@ pub fn run() -> polkadot_sdk::sc_cli::Result<()> {
             You can enable it with `--features runtime-benchmarks`."
 							.into())
 					} else {
-						#[cfg(all(feature = "cere-dev-native", not(feature = "cere-native")))]
+						// Dispatch by chain spec rather than by exclusive cfg combinations,
+						// so the binary built with both `cere-native` and `cere-dev-native`
+						// (the default) can still run benchmarks against the cere-dev runtime
+						// via `--chain=dev`.
+						#[cfg(feature = "cere-dev-native")]
 						if _chain_spec.is_cere_dev() {
-							runner.sync_run(|config| {
+							return runner.sync_run(|config| {
 								_cmd.run_with_spec::<polkadot_sdk::sp_runtime::traits::HashingFor<
 									cere_service::cere_dev_runtime::Block,
-								>, ()>(Some(config.chain_spec))
-							})
-						} else {
-							#[allow(unreachable_code)]
-							Err(Error::Service(ServiceError::Other(
-								"No runtime feature (cere-native, cere-dev-native) is enabled"
-									.to_string(),
-							)))
-						}
-
-						#[cfg(not(any(feature = "cere-dev-native", feature = "cere-native")))]
-						{
-							#[allow(unreachable_code)]
-							Err(Error::Service(ServiceError::Other(
-								"No runtime feature (cere-native, cere-dev-native) is enabled"
-									.to_string(),
-							)))
+								>, ddc_dac_host::ddc_dac::HostFunctions>(Some(
+									config.chain_spec,
+								))
+							});
 						}
 
 						#[cfg(feature = "cere-native")]
 						{
-							// This should never be reached due to the feature flags above
-							#[allow(unreachable_code)]
-							Err(Error::Service(ServiceError::Other(
-								"Unexpected runtime configuration".to_string(),
-							)))
+							runner.sync_run(|config| {
+								_cmd.run_with_spec::<polkadot_sdk::sp_runtime::traits::HashingFor<
+									cere_service::cere_runtime::Block,
+								>, ddc_dac_host::ddc_dac::HostFunctions>(Some(
+									config.chain_spec,
+								))
+							})
 						}
+
+						#[cfg(not(any(feature = "cere-dev-native", feature = "cere-native")))]
+						#[allow(unreachable_code)]
+						Err(Error::Service(ServiceError::Other(
+							"No runtime feature (cere-native, cere-dev-native) is enabled"
+								.to_string(),
+						)))
 					}
 				},
 				BenchmarkCmd::Block(cmd) => runner.sync_run(|config| {
@@ -225,6 +227,7 @@ pub fn run() -> polkadot_sdk::sc_cli::Result<()> {
 				cere_service::build_full::<polkadot_sdk::sc_network::Litep2pNetworkBackend>(
 					config,
 					cli.run.no_hardware_benchmarks,
+					cli.run.ocw_heap_pages,
 				)
 				.map(|full| full.task_manager)
 				.map_err(Error::Service)

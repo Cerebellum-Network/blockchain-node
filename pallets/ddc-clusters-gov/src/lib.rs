@@ -16,12 +16,12 @@
 #![allow(clippy::manual_inspect)]
 use codec::{Decode, DecodeWithMemTracking, Encode};
 #[cfg(feature = "runtime-benchmarks")]
-use ddc_primitives::traits::{node::NodeCreator, staking::StakerCreator};
+use ddc_primitives::traits::staking::StakerCreator;
 use ddc_primitives::{
 	traits::{
 		cluster::{ClusterCreator, ClusterManager, ClusterProtocol, ClusterQuery},
-		cluster_gov::{DefaultVote, MemberCount, SeatsConsensus},
-		node::NodeVisitor,
+		cluster_gov::{ClusterGovQuery, DefaultVote, MemberCount, SeatsConsensus},
+		node::NodeManager,
 		pallet::GetDdcOrigin,
 	},
 	ClusterId, ClusterNodeStatus, ClusterProtocolParams, ClusterStatus, NodePubKey,
@@ -53,6 +53,7 @@ mod tests;
 
 #[cfg(feature = "runtime-benchmarks")]
 mod benchmarking;
+pub mod migrations;
 pub mod weights;
 pub use weights::WeightInfo;
 
@@ -67,23 +68,23 @@ type ReferendumBlockNumberFor<T, I = ()> =
 pub type ReferendaCall<T> = polkadot_sdk::pallet_referenda::Call<T>;
 
 /// Info for keeping track of a proposal being voted on.
-#[derive(PartialEq, Eq, Clone, Encode, Decode, DecodeWithMemTracking, RuntimeDebug, TypeInfo)]
+#[derive(PartialEq, Eq, Clone, Encode, Decode, RuntimeDebug, TypeInfo)]
 pub struct Votes<AccountId, BlockNumber> {
 	/// The max number of members that can vote on this proposal.
 	seats: MemberCount,
 	/// The number of approval votes that are needed to pass the proposal.
 	threshold: MemberCount,
-	/// The current set of voters that approved it.
-	ayes: Vec<AccountId>,
-	/// The current set of voters that rejected it.
-	nays: Vec<AccountId>,
+	/// The seats that approved it: each voter with the member it voted as.
+	ayes: Vec<(AccountId, ClusterMember)>,
+	/// The seats that rejected it: each voter with the member it voted as.
+	nays: Vec<(AccountId, ClusterMember)>,
 	/// Block at which proposal was inited.
 	start: BlockNumber,
 	/// The hard end time of this vote.
 	end: BlockNumber,
 }
 
-#[derive(Clone, Encode, Decode, DecodeWithMemTracking, RuntimeDebug, TypeInfo, PartialEq)]
+#[derive(Clone, Encode, Decode, DecodeWithMemTracking, RuntimeDebug, TypeInfo, PartialEq, Eq)]
 pub enum ClusterMember {
 	ClusterManager,
 	NodeProvider(NodePubKey),
@@ -117,7 +118,7 @@ pub mod pallet {
 
 	/// The current storage version.
 	const STORAGE_VERSION: polkadot_sdk::frame_support::traits::StorageVersion =
-		polkadot_sdk::frame_support::traits::StorageVersion::new(0);
+		polkadot_sdk::frame_support::traits::StorageVersion::new(1);
 
 	#[pallet::pallet]
 	#[pallet::storage_version(STORAGE_VERSION)]
@@ -144,16 +145,18 @@ pub mod pallet {
 			+ Dispatchable<RuntimeOrigin = Self::RuntimeOrigin>
 			+ IsType<<Self as polkadot_sdk::pallet_referenda::Config>::RuntimeCall>
 			+ GetDispatchInfo;
-		type ClusterCreator: ClusterCreator<Self, BalanceOf<Self>>;
-		type ClusterManager: ClusterManager<Self>;
-		type ClusterProtocol: ClusterProtocol<Self, BalanceOf<Self>>;
-		type NodeVisitor: NodeVisitor<Self>;
+		type ClusterCreator: ClusterCreator<Self::AccountId, BlockNumberFor<Self>, BalanceOf<Self>>;
+		type ClusterManager: ClusterManager<Self::AccountId, BlockNumberFor<Self>>;
+		type ClusterProtocol: ClusterProtocol<
+			Self::AccountId,
+			BlockNumberFor<Self>,
+			BalanceOf<Self>,
+		>;
+		type NodeManager: NodeManager<Self::AccountId>;
 		type SeatsConsensus: SeatsConsensus;
 		type DefaultVote: DefaultVote;
 		type MinValidatedNodesCount: Get<u16>;
 		type ReferendumEnactmentDuration: Get<ReferendumBlockNumberFor<Self>>;
-		#[cfg(feature = "runtime-benchmarks")]
-		type NodeCreator: NodeCreator<Self>;
 		#[cfg(feature = "runtime-benchmarks")]
 		type StakerCreator: StakerCreator<Self, BalanceOf<Self>>;
 	}
@@ -176,6 +179,11 @@ pub mod pallet {
 	#[pallet::storage]
 	pub type SubmissionDeposits<T: Config> =
 		StorageMap<_, Identity, ReferendumIndex, SubmissionDeposit<T::AccountId>, OptionQuery>;
+
+	/// The last referendum a cluster's governance submitted.
+	#[pallet::storage]
+	pub type ClusterReferendum<T: Config> =
+		StorageMap<_, Identity, ClusterId, ReferendumIndex, OptionQuery>;
 
 	#[pallet::event]
 	#[pallet::generate_deposit(pub(crate) fn deposit_event)]
@@ -259,7 +267,11 @@ pub mod pallet {
 		pub fn propose_activate_cluster_protocol(
 			origin: OriginFor<T>,
 			cluster_id: ClusterId,
-			cluster_protocol_params: ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>,
+			cluster_protocol_params: ClusterProtocolParams<
+				BalanceOf<T>,
+				BlockNumberFor<T>,
+				T::AccountId,
+			>,
 		) -> DispatchResult {
 			let caller_id = ensure_signed(origin)?;
 			Self::ensure_cluster_manager(caller_id.clone(), cluster_id)?;
@@ -267,7 +279,7 @@ pub mod pallet {
 			ensure!(!<ClusterProposal<T>>::contains_key(cluster_id), Error::<T>::ActiveProposal);
 
 			let cluster_status =
-				<T::ClusterProtocol as ClusterQuery<T>>::get_cluster_status(&cluster_id)
+				<T::ClusterProtocol as ClusterQuery<T::AccountId>>::get_cluster_status(&cluster_id)
 					.map_err(|_| Error::<T>::NoCluster)?;
 			ensure!(cluster_status == ClusterStatus::Bonded, Error::<T>::UnexpectedState);
 
@@ -310,7 +322,11 @@ pub mod pallet {
 		pub fn propose_update_cluster_protocol(
 			origin: OriginFor<T>,
 			cluster_id: ClusterId,
-			cluster_protocol_params: ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>,
+			cluster_protocol_params: ClusterProtocolParams<
+				BalanceOf<T>,
+				BlockNumberFor<T>,
+				T::AccountId,
+			>,
 			member: ClusterMember,
 		) -> DispatchResult {
 			let caller_id = ensure_signed(origin)?;
@@ -319,7 +335,7 @@ pub mod pallet {
 			ensure!(!<ClusterProposal<T>>::contains_key(cluster_id), Error::<T>::ActiveProposal);
 
 			let cluster_status =
-				<T::ClusterProtocol as ClusterQuery<T>>::get_cluster_status(&cluster_id)
+				<T::ClusterProtocol as ClusterQuery<T::AccountId>>::get_cluster_status(&cluster_id)
 					.map_err(|_| Error::<T>::NoCluster)?;
 			ensure!(cluster_status == ClusterStatus::Activated, Error::<T>::UnexpectedState);
 
@@ -366,8 +382,8 @@ pub mod pallet {
 			member: ClusterMember,
 		) -> DispatchResult {
 			let caller_id = ensure_signed(origin)?;
-			Self::ensure_allowed_voter(caller_id.clone(), cluster_id, member)?;
-			let _ = Self::do_vote(caller_id, cluster_id, approve)?;
+			Self::ensure_allowed_voter(caller_id.clone(), cluster_id, member.clone())?;
+			let _ = Self::do_vote(caller_id, cluster_id, member, approve)?;
 			Ok(())
 		}
 
@@ -449,7 +465,11 @@ pub mod pallet {
 		pub fn activate_cluster_protocol(
 			origin: OriginFor<T>,
 			cluster_id: ClusterId,
-			cluster_protocol_params: ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>,
+			cluster_protocol_params: ClusterProtocolParams<
+				BalanceOf<T>,
+				BlockNumberFor<T>,
+				T::AccountId,
+			>,
 		) -> DispatchResult {
 			T::OpenGovActivatorOrigin::ensure_origin(origin)?;
 			T::ClusterProtocol::activate_cluster_protocol(&cluster_id)?;
@@ -461,7 +481,11 @@ pub mod pallet {
 		pub fn update_cluster_protocol(
 			origin: OriginFor<T>,
 			cluster_id: ClusterId,
-			cluster_protocol_params: ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>>,
+			cluster_protocol_params: ClusterProtocolParams<
+				BalanceOf<T>,
+				BlockNumberFor<T>,
+				T::AccountId,
+			>,
 		) -> DispatchResult {
 			T::OpenGovUpdaterOrigin::ensure_origin(origin)?;
 			T::ClusterProtocol::update_cluster_protocol(&cluster_id, cluster_protocol_params)
@@ -499,7 +523,7 @@ pub mod pallet {
 					if !is_validated_node {
 						Err(Error::<T>::NotValidatedNode.into())
 					} else {
-						let node_provider = T::NodeVisitor::get_node_provider_id(&node_pub_key)?;
+						let node_provider = T::NodeManager::get_node_provider_id(&node_pub_key)?;
 						if origin == node_provider {
 							Ok(())
 						} else {
@@ -523,7 +547,7 @@ pub mod pallet {
 					if node_state.status != ClusterNodeStatus::ValidationSucceeded {
 						Err(Error::<T>::NotValidatedNode.into())
 					} else {
-						let node_provider = T::NodeVisitor::get_node_provider_id(&node_pub_key)?;
+						let node_provider = T::NodeManager::get_node_provider_id(&node_pub_key)?;
 						if origin == node_provider {
 							let voting = ClusterProposalVoting::<T>::get(cluster_id)
 								.ok_or(Error::<T>::ProposalMissing)?;
@@ -543,20 +567,23 @@ pub mod pallet {
 		fn do_vote(
 			voter_id: T::AccountId,
 			cluster_id: ClusterId,
+			member: ClusterMember,
 			approve: bool,
 		) -> Result<bool, DispatchError> {
 			let mut voting =
 				ClusterProposalVoting::<T>::get(cluster_id).ok_or(Error::<T>::ProposalMissing)?;
 
-			let position_yes = voting.ayes.iter().position(|a| a == &voter_id);
-			let position_no = voting.nays.iter().position(|a| a == &voter_id);
+			// One vote per seat: an account holding several seats votes each of them.
+			let seat = (voter_id.clone(), member);
+			let position_yes = voting.ayes.iter().position(|a| a == &seat);
+			let position_no = voting.nays.iter().position(|a| a == &seat);
 
 			// Detects first vote of the member in the motion
 			let is_account_voting_first_time = position_yes.is_none() && position_no.is_none();
 
 			if approve {
 				if position_yes.is_none() {
-					voting.ayes.push(voter_id.clone());
+					voting.ayes.push(seat);
 				} else {
 					return Err(Error::<T>::DuplicateVote.into());
 				}
@@ -565,7 +592,7 @@ pub mod pallet {
 				}
 			} else {
 				if position_no.is_none() {
-					voting.nays.push(voter_id.clone());
+					voting.nays.push(seat);
 				} else {
 					return Err(Error::<T>::DuplicateVote.into());
 				}
@@ -632,7 +659,7 @@ pub mod pallet {
 			);
 
 			let cluster_manager = T::ClusterManager::get_manager_account_id(&cluster_id)?;
-			let cluster_manager_vote = voting.ayes.iter().any(|a| a == &cluster_manager);
+			let cluster_manager_vote = voting.ayes.iter().any(|(a, _)| a == &cluster_manager);
 
 			// default voting strategy.
 			let default = T::DefaultVote::default_vote(
@@ -690,6 +717,7 @@ pub mod pallet {
 
 			let referenda_index = polkadot_sdk::pallet_referenda::ReferendumCount::<T>::get() - 1;
 			Self::do_retain_submission_deposit(referenda_index, depositor, submission_deposit);
+			ClusterReferendum::<T>::insert(cluster_id, referenda_index);
 			let proposal_weight = post_info.actual_weight.unwrap_or(dispatch_weight);
 
 			Self::do_remove_proposal(cluster_id);
@@ -787,6 +815,18 @@ pub mod pallet {
 				amount,
 			});
 			Ok(())
+		}
+	}
+
+	impl<T: Config> ClusterGovQuery for Pallet<T> {
+		fn is_governance_ongoing(cluster_id: &ClusterId) -> bool {
+			ClusterProposal::<T>::contains_key(cluster_id)
+				|| ClusterReferendum::<T>::get(cluster_id).is_some_and(|index| {
+					matches!(
+						polkadot_sdk::pallet_referenda::ReferendumInfoFor::<T>::get(index),
+						Some(polkadot_sdk::pallet_referenda::ReferendumInfo::Ongoing(_))
+					)
+				})
 		}
 	}
 }
