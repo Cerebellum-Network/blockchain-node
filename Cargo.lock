@@ -2574,7 +2574,6 @@ dependencies = [
  "pallet-ismp",
  "pallet-ismp-runtime-api",
  "pallet-origins",
- "pallet-pool-withdrawal-fix",
  "parity-scale-codec",
  "polkadot-sdk",
  "scale-info",
@@ -2618,7 +2617,6 @@ dependencies = [
  "pallet-ismp",
  "pallet-ismp-runtime-api",
  "pallet-origins",
- "pallet-pool-withdrawal-fix",
  "parity-scale-codec",
  "polkadot-sdk",
  "scale-info",
@@ -11089,16 +11087,6 @@ dependencies = [
  "sp-io",
  "sp-runtime",
  "verifiable",
-]
-
-[[package]]
-name = "pallet-pool-withdrawal-fix"
-version = "8.8.0"
-dependencies = [
- "parity-scale-codec",
- "polkadot-sdk",
- "scale-info",
- "serde",
 ]
 
 [[package]]
