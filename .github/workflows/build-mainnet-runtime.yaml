@@ -1,10 +1,13 @@
 name: Build Mainnet runtime
 
 # Builds the cere runtime wasm that a Mainnet setCode carries, from a master commit, so the bytes are auditable.
-# Two builds of the same commit run in a digest-pinned container with fixed paths and no caches; `compare` fails
-# unless they are byte-identical, checks the wasm carries no try-runtime or benchmark exports, and only then
-# publishes the wasm, its hashes and its version, with a build provenance attestation.
-# Anyone can rebuild locally with the docker command in the build job and must get the same sha256.
+# - build-a, build-b: the plain wasm (default features) twice, in a digest-pinned container with fixed paths and no
+#   caches (scripts/mainnet/build-runtime.sh, the same command anyone runs locally).
+# - build-try + snapshot + try-runtime: the same commit built with try-runtime, run against a Mainnet snapshot taken
+#   in this run, with every Monday migration's success line required.
+# - compare: the plain builds are byte-identical, carry no try-runtime or benchmark exports, and match the try
+#   build in versions, metadata and runtime APIs (apart from TryRuntime).
+# - publish: needs all of the above; uploads the wasm with its hashes and version, and attests its provenance.
 
 on:
   workflow_dispatch:
@@ -30,6 +33,11 @@ env:
   # rust:1.91.0-bookworm (multi-arch index); 1.91.0 is the channel in rust-toolchain.toml.
   RUST_IMAGE: rust:1.91.0-bookworm@sha256:e187887ec511b3d93e45c0231d2f0fd59f1347526c58aa86343aa83c74f3e1a9
   WASM_PATH: target/release/wbuild/cere-runtime/cere_runtime.compact.compressed.wasm
+  MAINNET_WS: wss://archive.mainnet.cere.network:443
+  MAINNET_HTTP: https://archive.mainnet.cere.network
+  TRY_RUNTIME_CLI_TAG: v0.8.0
+  SUBWASM_VERSION: v0.21.3
+  SUBWASM_DEB_SHA256: 0560d1b8785be9a0d04cb0bf939feaaa621c2d0809f818225698d5c44198550c
 
 jobs:
   resolve:
@@ -65,12 +73,87 @@ jobs:
             echo "sha12=${sha:0:12}"
           } >> "$GITHUB_OUTPUT"
 
-  build:
-    name: Build (${{ matrix.builder }})
+  snapshot:
+    name: Mainnet snapshot and try-runtime CLI
     needs: resolve
-    strategy:
-      matrix:
-        builder: [a, b]
+    runs-on: cere-network-large-disk
+    steps:
+      - name: Build try-runtime-cli and snapshot the latest finalized block, in the pinned container
+        run: |
+          set -euo pipefail
+          echo "commit ${{ needs.resolve.outputs.sha }}"
+          mkdir -p out
+          docker run --rm -v "$PWD/out":/out -w /out -e CARGO_HOME=/cargo \
+            -e TRY_RUNTIME_CLI_TAG -e MAINNET_WS -e MAINNET_HTTP "$RUST_IMAGE" bash -c '
+            set -euo pipefail
+            apt-get -qq update && apt-get -qq install -y --no-install-recommends protobuf-compiler clang libclang-dev
+            cargo install --locked --root /out/cli --git https://github.com/paritytech/try-runtime-cli \
+              --tag "$TRY_RUNTIME_CLI_TAG" try-runtime-cli
+            /out/cli/bin/try-runtime --version > /out/cli/version.txt
+            rpc() { curl -sSf -H "Content-Type: application/json" \
+              -d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":[$2]}" "$MAINNET_HTTP"; }
+            hash=$(rpc chain_getFinalizedHead "" | sed -nE "s/.*\"result\":\"(0x[0-9a-f]{64})\".*/\1/p")
+            [ -n "$hash" ] || { echo "no finalized head"; exit 1; }
+            number=$(rpc chain_getHeader "\"$hash\"" | sed -nE "s/.*\"number\":\"(0x[0-9a-f]+)\".*/\1/p")
+            [ -n "$number" ] || { echo "no header for $hash"; exit 1; }
+            printf "block=%d\nhash=%s\n" "$number" "$hash" > /out/snapshot.txt
+            /out/cli/bin/try-runtime create-snapshot --uri "$MAINNET_WS" --at "$hash" /out/mainnet.snap'
+          cat out/cli/version.txt out/snapshot.txt
+          ls -l out/mainnet.snap
+          {
+            echo "## Mainnet snapshot"
+            echo "$(paste -sd ' ' out/snapshot.txt) (finalized), from ${MAINNET_WS}; $(cat out/cli/version.txt)"
+          } >> "$GITHUB_STEP_SUMMARY"
+      - name: Return the workspace to the runner user
+        if: always()
+        run: docker run --rm -v "$PWD":/w "$RUST_IMAGE" chown -R "$(id -u):$(id -g)" /w
+      - uses: actions/upload-artifact@v4
+        with:
+          name: mainnet-snapshot
+          path: |
+            out/mainnet.snap
+            out/snapshot.txt
+          retention-days: 90
+      - uses: actions/upload-artifact@v4
+        with:
+          name: try-runtime-cli
+          path: out/cli/
+          retention-days: 7
+
+  build-try:
+    name: Build (try-runtime)
+    needs: resolve
+    runs-on: cere-network-large-disk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Build the runtime with try-runtime in the pinned container
+        env:
+          # GH_READ_TOKEN reaches git inside the container through its environment form only; never a build-arg.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://${{ secrets.GH_READ_TOKEN }}:x-oauth-basic@github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/
+        run: |
+          set -euo pipefail
+          scripts/mainnet/build-runtime.sh "$RUST_IMAGE" try-runtime
+          mkdir -p out
+          cp "$WASM_PATH" toolchain.txt out/
+          sha256sum out/cere_runtime.compact.compressed.wasm | tee out/sha256.txt
+      - name: Return the workspace to the runner user
+        if: always()
+        run: docker run --rm -v "$PWD":/w "$RUST_IMAGE" chown -R "$(id -u):$(id -g)" /w
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-try
+          path: out/
+          retention-days: 7
+
+  build-a:
+    name: Build (plain, a)
+    needs: resolve
     runs-on: cere-network-large-disk
     steps:
       - uses: actions/checkout@v4
@@ -80,39 +163,205 @@ jobs:
           persist-credentials: false
       - name: Build the runtime in the pinned container
         env:
-          # GH_READ_TOKEN reaches git inside the container through its environment form only (private ddc git
-          # dependencies); it is never a docker build-arg and nothing persists on the runner.
           GIT_CONFIG_COUNT: "1"
           GIT_CONFIG_KEY_0: url.https://${{ secrets.GH_READ_TOKEN }}:x-oauth-basic@github.com/.insteadOf
           GIT_CONFIG_VALUE_0: https://github.com/
         run: |
           set -euo pipefail
-          docker run --rm \
-            -v "$PWD":/build -w /build \
-            -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/build/target \
-            -e CARGO_NET_GIT_FETCH_WITH_CLI=true \
-            -e GIT_CONFIG_COUNT -e GIT_CONFIG_KEY_0 -e GIT_CONFIG_VALUE_0 \
-            "$RUST_IMAGE" \
-            bash -c 'set -euo pipefail
-              apt-get -qq update && apt-get -qq install -y --no-install-recommends protobuf-compiler clang libclang-dev
-              rustup target add wasm32-unknown-unknown && rustup component add rust-src
-              { rustc -V; cargo -V; } > /build/toolchain.txt
-              cargo build --locked --release -p cere-runtime'
+          scripts/mainnet/build-runtime.sh "$RUST_IMAGE"
           mkdir -p out
           cp "$WASM_PATH" toolchain.txt out/
           sha256sum out/cere_runtime.compact.compressed.wasm | tee out/sha256.txt
       - name: Return the workspace to the runner user
         if: always()
-        run: docker run --rm -v "$PWD":/build "$RUST_IMAGE" chown -R "$(id -u):$(id -g)" /build
+        run: docker run --rm -v "$PWD":/w "$RUST_IMAGE" chown -R "$(id -u):$(id -g)" /w
       - uses: actions/upload-artifact@v4
         with:
-          name: build-${{ matrix.builder }}
+          name: build-a
           path: out/
           retention-days: 7
 
+  build-b:
+    name: Build (plain, b)
+    needs: resolve
+    runs-on: cere-network-large-disk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Build the runtime in the pinned container
+        env:
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://${{ secrets.GH_READ_TOKEN }}:x-oauth-basic@github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/
+        run: |
+          set -euo pipefail
+          scripts/mainnet/build-runtime.sh "$RUST_IMAGE"
+          mkdir -p out
+          cp "$WASM_PATH" toolchain.txt out/
+          sha256sum out/cere_runtime.compact.compressed.wasm | tee out/sha256.txt
+      - name: Return the workspace to the runner user
+        if: always()
+        run: docker run --rm -v "$PWD":/w "$RUST_IMAGE" chown -R "$(id -u):$(id -g)" /w
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-b
+          path: out/
+          retention-days: 7
+
+  try-runtime:
+    name: Try-runtime on the Mainnet snapshot
+    needs: [resolve, snapshot, build-try]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: try-runtime-cli
+          path: cli
+      - uses: actions/download-artifact@v4
+        with:
+          name: mainnet-snapshot
+          path: snap
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-try
+          path: try
+      - name: Two passes, as check-try-runtime.yaml runs them
+        env:
+          RUST_LOG: runtime=info,frame_support=info,try-runtime::cli=info
+        run: |
+          set -euo pipefail
+          chmod +x cli/bin/try-runtime
+          upgrade() {
+            cli/bin/try-runtime --runtime try/cere_runtime.compact.compressed.wasm \
+              on-runtime-upgrade --disable-idempotency-checks --disable-spec-version-check --blocktime 6000 "$@" \
+              snap --path snap/mainnet.snap
+          }
+          echo "::group::Pass 1: single-block migrations, pre/post checks on pre-upgrade state"
+          upgrade --disable-mbm-checks --checks pre-and-post 2>&1 | tee pass1.log
+          echo "::endgroup::"
+          echo "::group::Pass 2: block production and multi-block migrations, no checks"
+          upgrade --checks none 2>&1 | tee pass2.log
+          echo "::endgroup::"
+      - name: Every Monday migration printed its success line in pass 1
+        run: |
+          set -euo pipefail
+          missing=0
+          {
+            echo "## try-runtime"
+            echo "try-runtime-cli: $(cat cli/version.txt); snapshot: $(paste -sd ' ' snap/snapshot.txt)"
+            echo "pass 1 and pass 2 exit 0. Pass 1 markers (scripts/mainnet/try-runtime-markers.txt):"
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+          while IFS= read -r marker; do
+            case "$marker" in ''|'#'*) continue ;; esac
+            if line=$(grep -m1 -E "$marker" pass1.log); then
+              echo "found: ${line#*] }" | tee -a "$GITHUB_STEP_SUMMARY"
+            else
+              echo "MISSING: $marker" | tee -a "$GITHUB_STEP_SUMMARY"
+              missing=1
+            fi
+          done < scripts/mainnet/try-runtime-markers.txt
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          if [ "$missing" -ne 0 ]; then
+            echo "::error::a Monday migration did not print its success line"
+            exit 1
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: try-runtime-logs
+          path: pass*.log
+          retention-days: 90
+
   compare:
-    name: Compare and publish
-    needs: [resolve, build]
+    name: Compare
+    needs: [resolve, build-a, build-b, build-try, try-runtime]
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-a
+          path: a
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-b
+          path: b
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-try
+          path: try
+      - name: Tools
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq update && sudo apt-get -qq install -y wabt zstd
+          curl -sSfL -o subwasm.deb \
+            "https://github.com/chevdor/subwasm/releases/download/${SUBWASM_VERSION}/subwasm_linux_amd64_${SUBWASM_VERSION}.deb"
+          echo "${SUBWASM_DEB_SHA256}  subwasm.deb" | sha256sum -c
+          sudo dpkg -i subwasm.deb
+          subwasm --version
+      - name: The two plain builds are byte-identical
+        run: |
+          set -euo pipefail
+          sha256sum a/cere_runtime.compact.compressed.wasm b/cere_runtime.compact.compressed.wasm
+          cmp a/cere_runtime.compact.compressed.wasm b/cere_runtime.compact.compressed.wasm
+          cmp a/toolchain.txt b/toolchain.txt
+          cmp a/toolchain.txt try/toolchain.txt
+      - name: Exports (plain has no try-runtime or benchmark exports; try has TryRuntime)
+        run: |
+          set -euo pipefail
+          # The compressed blob is an 8-byte prefix followed by a zstd frame.
+          for x in a try; do
+            tail -c +9 "$x/cere_runtime.compact.compressed.wasm" | zstd -dq -o "$x/code.wasm"
+            wasm-objdump -x -j Export "$x/code.wasm" | sed -n 's/.* -> "\(.*\)"$/\1/p' > "$x/exports.txt"
+            echo "$x: $(wc -l < "$x/exports.txt") exports"
+            # The listing must find an export every runtime has.
+            grep -qx 'Core_version' "$x/exports.txt" || { echo "::error::Core_version not found in $x: the export listing is broken"; exit 1; }
+          done
+          if grep -E '^(TryRuntime_|Benchmark_)' a/exports.txt; then
+            echo "::error::try-runtime or benchmark exports in the plain wasm"
+            exit 1
+          fi
+          grep -qx 'TryRuntime_on_runtime_upgrade' try/exports.txt || { echo "::error::the try wasm lacks TryRuntime_on_runtime_upgrade"; exit 1; }
+          echo "plain: no TryRuntime_/Benchmark_ exports (Core_version found); try: TryRuntime_on_runtime_upgrade found" | tee export-check.txt
+      - name: The try build is the plain build plus TryRuntime
+        run: |
+          set -euo pipefail
+          for x in a try; do subwasm meta --format json "$x/code.wasm" > "$x/meta.json"; done
+          python3 scripts/mainnet/runtime_wasm.py equivalent \
+            --plain-code a/code.wasm --try-code try/code.wasm \
+            --plain-meta a/meta.json --try-meta try/meta.json | tee equivalence.txt
+      - name: Record
+        run: |
+          set -euo pipefail
+          mkdir -p dist
+          cp a/cere_runtime.compact.compressed.wasm dist/
+          python3 scripts/mainnet/runtime_wasm.py info \
+            --wasm dist/cere_runtime.compact.compressed.wasm --code a/code.wasm > dist/info.txt
+          {
+            echo "try_wasm_sha256=$(sha256sum try/cere_runtime.compact.compressed.wasm | cut -d' ' -f1)"
+            echo "export_check=$(cat export-check.txt)"
+            echo "equivalence=$(cat equivalence.txt)"
+          } >> dist/info.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compared
+          path: dist/
+          retention-days: 7
+
+  publish:
+    name: Publish
+    needs: [resolve, snapshot, try-runtime, compare]
     runs-on: ubuntu-24.04
     permissions:
       contents: read
@@ -129,88 +378,19 @@ jobs:
           persist-credentials: false
       - uses: actions/download-artifact@v4
         with:
-          name: build-a
-          path: a
+          name: compared
+          path: dist
       - uses: actions/download-artifact@v4
         with:
-          name: build-b
-          path: b
-      - name: Tools
-        run: sudo apt-get -qq update && sudo apt-get -qq install -y wabt zstd
-      - name: The two builds are byte-identical
+          name: mainnet-snapshot
+          path: snap
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-a
+          path: a
+      - name: Summary
         run: |
           set -euo pipefail
-          sha256sum a/cere_runtime.compact.compressed.wasm b/cere_runtime.compact.compressed.wasm
-          cmp a/cere_runtime.compact.compressed.wasm b/cere_runtime.compact.compressed.wasm
-          cmp a/toolchain.txt b/toolchain.txt
-          mkdir -p dist
-          cp a/cere_runtime.compact.compressed.wasm dist/
-      - name: No try-runtime or benchmark exports
-        run: |
-          set -euo pipefail
-          wasm=dist/cere_runtime.compact.compressed.wasm
-          # The compressed blob is an 8-byte prefix followed by a zstd frame.
-          tail -c +9 "$wasm" | zstd -dq -o code.wasm
-          wasm-objdump -x -j Export code.wasm | sed -n 's/.* -> "\(.*\)"$/\1/p' > exports.txt
-          echo "$(wc -l < exports.txt) exports"
-          # Positive control: the search must find an export every runtime has.
-          grep -qx 'Core_version' exports.txt || { echo "::error::Core_version not found: the export listing is broken"; exit 1; }
-          if grep -E '^(TryRuntime_|Benchmark_)' exports.txt; then
-            echo "::error::try-runtime or benchmark exports present"
-            exit 1
-          fi
-          echo "no TryRuntime_/Benchmark_ exports (Core_version found)" | tee export-check.txt
-      - name: Hashes and runtime version
-        run: |
-          set -euo pipefail
-          python3 - <<'EOF' > info.txt
-          import hashlib
-          wasm = open("dist/cere_runtime.compact.compressed.wasm", "rb").read()
-          code = open("code.wasm", "rb").read()
-
-          def leb(b, i):
-              r = s = 0
-              while True:
-                  x = b[i]; i += 1; r |= (x & 0x7F) << s; s += 7
-                  if x < 0x80:
-                      return r, i
-
-          def compact(b, i):
-              m = b[i] & 3
-              if m == 0: return b[i] >> 2, i + 1
-              if m == 1: return int.from_bytes(b[i:i + 2], "little") >> 2, i + 2
-              if m == 2: return int.from_bytes(b[i:i + 4], "little") >> 2, i + 4
-              n = (b[i] >> 2) + 4
-              return int.from_bytes(b[i + 1:i + 1 + n], "little"), i + 1 + n
-
-          # The runtime_version custom section holds the SCALE-encoded RuntimeVersion that Core_version returns.
-          i, section = 8, None
-          while i < len(code):
-              sid = code[i]; size, i = leb(code, i + 1); end = i + size
-              if sid == 0:
-                  n, j = leb(code, i)
-                  if code[j:j + n] == b"runtime_version":
-                      section = code[j + n:end]
-              i = end
-          assert section is not None, "runtime_version custom section not found"
-          v = section
-          n, i = compact(v, 0); spec_name = v[i:i + n].decode(); i += n
-          n, i = compact(v, i); impl_name = v[i:i + n].decode(); i += n
-          u32 = lambda k: int.from_bytes(v[k:k + 4], "little")
-          authoring, spec, impl_ = u32(i), u32(i + 4), u32(i + 8); i += 12
-          n, i = compact(v, i); i += n * 12
-          tx, state = u32(i), v[i + 4]
-          print(f"spec_name={spec_name}")
-          print(f"impl_name={impl_name}")
-          print(f"spec_version={spec}")
-          print(f"impl_version={impl_}")
-          print(f"authoring_version={authoring}")
-          print(f"transaction_version={tx}")
-          print(f"state_version={state}")
-          print(f"sha256={hashlib.sha256(wasm).hexdigest()}")
-          print(f"blake2_256=0x{hashlib.blake2b(wasm, digest_size=32).hexdigest()}")
-          print(f"size={len(wasm)}")
-          EOF
           {
             echo "commit=${SHA}"
             echo "tree=$(git rev-parse "${SHA}^{tree}")"
@@ -218,19 +398,18 @@ jobs:
             echo "image=${RUST_IMAGE}"
             echo "toolchain=$(paste -sd ';' a/toolchain.txt)"
             echo "features=default"
-            echo "export_check=$(cat export-check.txt)"
+            echo "snapshot=$(paste -sd ' ' snap/snapshot.txt)"
             if [ "${ALLOW_NON_MASTER}" = "true" ]; then echo "status=NOT FOR MAINNET (dry run)"; fi
-          } >> info.txt
-          cp info.txt dist/
+          } >> dist/info.txt
           {
             echo "## cere runtime ${SHA12}"
             if [ "${ALLOW_NON_MASTER}" = "true" ]; then echo "**NOT FOR MAINNET: dry run of a commit that is not on master.**"; fi
             echo '```'
-            cat info.txt
+            cat dist/info.txt
             echo '```'
             echo "blake2_256 is the code hash authorize_upgrade takes and the hash of \`:code\` after setCode."
           } >> "$GITHUB_STEP_SUMMARY"
-          cat info.txt
+          cat dist/info.txt
       - uses: actions/upload-artifact@v4
         with:
           name: cere-runtime-${{ needs.resolve.outputs.sha12 }}
