@@ -3,7 +3,7 @@
 /// Authorizes nodes to join a DDC cluster from a list of node public keys kept by the admin.
 /// pallet-ddc-clusters calls `is_authorized` when a node provider joins the cluster.
 #[ink::contract]
-mod node_provider_auth_white_list {
+mod node_provider_auth {
 	use ink::{prelude::vec::Vec, storage::Mapping};
 
 	type NodePubKey = Vec<u8>;
