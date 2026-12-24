@@ -1,0 +1,243 @@
+name: Build Mainnet runtime
+
+# Builds the cere runtime wasm that a Mainnet setCode carries, from a master commit, so the bytes are auditable.
+# Two builds of the same commit run in a digest-pinned container with fixed paths and no caches; `compare` fails
+# unless they are byte-identical, checks the wasm carries no try-runtime or benchmark exports, and only then
+# publishes the wasm, its hashes and its version, with a build provenance attestation.
+# Anyone can rebuild locally with the docker command in the build job and must get the same sha256.
+
+on:
+  workflow_dispatch:
+    inputs:
+      ref:
+        description: "Commit SHA to build; must be on master"
+        required: true
+        type: string
+      allow_non_master:
+        description: "Dry run: build a commit that is not on master (stamped NOT FOR MAINNET, no attestation)"
+        required: true
+        default: false
+        type: boolean
+
+permissions:
+  contents: read
+
+concurrency:
+  group: build-mainnet-runtime-${{ inputs.ref }}
+  cancel-in-progress: false
+
+env:
+  # rust:1.91.0-bookworm (multi-arch index); 1.91.0 is the channel in rust-toolchain.toml.
+  RUST_IMAGE: rust:1.91.0-bookworm@sha256:e187887ec511b3d93e45c0231d2f0fd59f1347526c58aa86343aa83c74f3e1a9
+  WASM_PATH: target/release/wbuild/cere-runtime/cere_runtime.compact.compressed.wasm
+
+jobs:
+  resolve:
+    name: Resolve the commit
+    runs-on: ubuntu-24.04
+    outputs:
+      sha: ${{ steps.ref.outputs.sha }}
+      sha12: ${{ steps.ref.outputs.sha12 }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - name: The commit is on master
+        id: ref
+        env:
+          REF: ${{ inputs.ref }}
+          ALLOW_NON_MASTER: ${{ inputs.allow_non_master }}
+        run: |
+          set -euo pipefail
+          sha=$(git rev-parse --verify "${REF}^{commit}")
+          echo "resolved ${REF} -> ${sha}"
+          if git merge-base --is-ancestor "${sha}" origin/master; then
+            echo "${sha} is on master"
+          elif [ "${ALLOW_NON_MASTER}" = "true" ]; then
+            echo "::warning::${sha} is not on master: dry run, NOT FOR MAINNET"
+          else
+            echo "::error::${sha} is not an ancestor of origin/master"
+            exit 1
+          fi
+          {
+            echo "sha=${sha}"
+            echo "sha12=${sha:0:12}"
+          } >> "$GITHUB_OUTPUT"
+
+  build:
+    name: Build (${{ matrix.builder }})
+    needs: resolve
+    strategy:
+      matrix:
+        builder: [a, b]
+    runs-on: cere-network-large-disk
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          submodules: recursive
+          persist-credentials: false
+      - name: Build the runtime in the pinned container
+        env:
+          # GH_READ_TOKEN reaches git inside the container through its environment form only (private ddc git
+          # dependencies); it is never a docker build-arg and nothing persists on the runner.
+          GIT_CONFIG_COUNT: "1"
+          GIT_CONFIG_KEY_0: url.https://${{ secrets.GH_READ_TOKEN }}:x-oauth-basic@github.com/.insteadOf
+          GIT_CONFIG_VALUE_0: https://github.com/
+        run: |
+          set -euo pipefail
+          docker run --rm \
+            -v "$PWD":/build -w /build \
+            -e CARGO_HOME=/cargo -e CARGO_TARGET_DIR=/build/target \
+            -e CARGO_NET_GIT_FETCH_WITH_CLI=true \
+            -e GIT_CONFIG_COUNT -e GIT_CONFIG_KEY_0 -e GIT_CONFIG_VALUE_0 \
+            "$RUST_IMAGE" \
+            bash -c 'set -euo pipefail
+              apt-get -qq update && apt-get -qq install -y --no-install-recommends protobuf-compiler clang libclang-dev
+              rustup target add wasm32-unknown-unknown && rustup component add rust-src
+              { rustc -V; cargo -V; } > /build/toolchain.txt
+              cargo build --locked --release -p cere-runtime'
+          mkdir -p out
+          cp "$WASM_PATH" toolchain.txt out/
+          sha256sum out/cere_runtime.compact.compressed.wasm | tee out/sha256.txt
+      - name: Return the workspace to the runner user
+        if: always()
+        run: docker run --rm -v "$PWD":/build "$RUST_IMAGE" chown -R "$(id -u):$(id -g)" /build
+      - uses: actions/upload-artifact@v4
+        with:
+          name: build-${{ matrix.builder }}
+          path: out/
+          retention-days: 7
+
+  compare:
+    name: Compare and publish
+    needs: [resolve, build]
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    env:
+      SHA: ${{ needs.resolve.outputs.sha }}
+      SHA12: ${{ needs.resolve.outputs.sha12 }}
+      ALLOW_NON_MASTER: ${{ inputs.allow_non_master }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.resolve.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-a
+          path: a
+      - uses: actions/download-artifact@v4
+        with:
+          name: build-b
+          path: b
+      - name: Tools
+        run: sudo apt-get -qq update && sudo apt-get -qq install -y wabt zstd
+      - name: The two builds are byte-identical
+        run: |
+          set -euo pipefail
+          sha256sum a/cere_runtime.compact.compressed.wasm b/cere_runtime.compact.compressed.wasm
+          cmp a/cere_runtime.compact.compressed.wasm b/cere_runtime.compact.compressed.wasm
+          cmp a/toolchain.txt b/toolchain.txt
+          mkdir -p dist
+          cp a/cere_runtime.compact.compressed.wasm dist/
+      - name: No try-runtime or benchmark exports
+        run: |
+          set -euo pipefail
+          wasm=dist/cere_runtime.compact.compressed.wasm
+          # The compressed blob is an 8-byte prefix followed by a zstd frame.
+          tail -c +9 "$wasm" | zstd -dq -o code.wasm
+          wasm-objdump -x -j Export code.wasm | sed -n 's/.* -> "\(.*\)"$/\1/p' > exports.txt
+          echo "$(wc -l < exports.txt) exports"
+          # Positive control: the search must find an export every runtime has.
+          grep -qx 'Core_version' exports.txt || { echo "::error::Core_version not found: the export listing is broken"; exit 1; }
+          if grep -E '^(TryRuntime_|Benchmark_)' exports.txt; then
+            echo "::error::try-runtime or benchmark exports present"
+            exit 1
+          fi
+          echo "no TryRuntime_/Benchmark_ exports (Core_version found)" | tee export-check.txt
+      - name: Hashes and runtime version
+        run: |
+          set -euo pipefail
+          python3 - <<'EOF' > info.txt
+          import hashlib
+          wasm = open("dist/cere_runtime.compact.compressed.wasm", "rb").read()
+          code = open("code.wasm", "rb").read()
+
+          def leb(b, i):
+              r = s = 0
+              while True:
+                  x = b[i]; i += 1; r |= (x & 0x7F) << s; s += 7
+                  if x < 0x80:
+                      return r, i
+
+          def compact(b, i):
+              m = b[i] & 3
+              if m == 0: return b[i] >> 2, i + 1
+              if m == 1: return int.from_bytes(b[i:i + 2], "little") >> 2, i + 2
+              if m == 2: return int.from_bytes(b[i:i + 4], "little") >> 2, i + 4
+              n = (b[i] >> 2) + 4
+              return int.from_bytes(b[i + 1:i + 1 + n], "little"), i + 1 + n
+
+          # The runtime_version custom section holds the SCALE-encoded RuntimeVersion that Core_version returns.
+          i, section = 8, None
+          while i < len(code):
+              sid = code[i]; size, i = leb(code, i + 1); end = i + size
+              if sid == 0:
+                  n, j = leb(code, i)
+                  if code[j:j + n] == b"runtime_version":
+                      section = code[j + n:end]
+              i = end
+          assert section is not None, "runtime_version custom section not found"
+          v = section
+          n, i = compact(v, 0); spec_name = v[i:i + n].decode(); i += n
+          n, i = compact(v, i); impl_name = v[i:i + n].decode(); i += n
+          u32 = lambda k: int.from_bytes(v[k:k + 4], "little")
+          authoring, spec, impl_ = u32(i), u32(i + 4), u32(i + 8); i += 12
+          n, i = compact(v, i); i += n * 12
+          tx, state = u32(i), v[i + 4]
+          print(f"spec_name={spec_name}")
+          print(f"impl_name={impl_name}")
+          print(f"spec_version={spec}")
+          print(f"impl_version={impl_}")
+          print(f"authoring_version={authoring}")
+          print(f"transaction_version={tx}")
+          print(f"state_version={state}")
+          print(f"sha256={hashlib.sha256(wasm).hexdigest()}")
+          print(f"blake2_256=0x{hashlib.blake2b(wasm, digest_size=32).hexdigest()}")
+          print(f"size={len(wasm)}")
+          EOF
+          {
+            echo "commit=${SHA}"
+            echo "tree=$(git rev-parse "${SHA}^{tree}")"
+            echo "cargo_lock_sha256=$(sha256sum Cargo.lock | cut -d' ' -f1)"
+            echo "image=${RUST_IMAGE}"
+            echo "toolchain=$(paste -sd ';' a/toolchain.txt)"
+            echo "features=default"
+            echo "export_check=$(cat export-check.txt)"
+            if [ "${ALLOW_NON_MASTER}" = "true" ]; then echo "status=NOT FOR MAINNET (dry run)"; fi
+          } >> info.txt
+          cp info.txt dist/
+          {
+            echo "## cere runtime ${SHA12}"
+            if [ "${ALLOW_NON_MASTER}" = "true" ]; then echo "**NOT FOR MAINNET: dry run of a commit that is not on master.**"; fi
+            echo '```'
+            cat info.txt
+            echo '```'
+            echo "blake2_256 is the code hash authorize_upgrade takes and the hash of \`:code\` after setCode."
+          } >> "$GITHUB_STEP_SUMMARY"
+          cat info.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: cere-runtime-${{ needs.resolve.outputs.sha12 }}
+          path: dist/
+          retention-days: 90
+      - name: Attest build provenance
+        if: inputs.allow_non_master != true
+        uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4.2.2
+        with:
+          subject-path: dist/cere_runtime.compact.compressed.wasm
