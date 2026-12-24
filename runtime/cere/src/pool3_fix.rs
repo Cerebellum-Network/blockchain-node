@@ -540,6 +540,8 @@ pub fn pool_1_plan(reads: &mut u64) -> Result<Pool1, Skip> {
 		payee: ledger.payee,
 		total_delegated: ledger.total_delegated,
 		unclaimed_withdrawals: POOL_1_UNCLAIMED_FIXED,
+		// The member's lost 199.999987491 CERE (6Q4PC7vf…, whose withdraw at #21,956,896 released 0) is
+		// refunded by a standalone transfer, not by this migration.
 		pending_slash: POOL_1_PENDING_SLASH_FIXED,
 	}))
 }
