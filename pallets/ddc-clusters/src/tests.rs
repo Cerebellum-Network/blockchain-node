@@ -433,7 +433,7 @@ fn add_join_and_delete_node_works() {
 			let _ = Balances::deposit_creating(&alice, 1_000_000_000_000);
 
 			// Load the contract code.
-			let wasm = &include_bytes!("./test_data/node_provider_auth_white_list.wasm")[..];
+			let wasm = &include_bytes!("./test_data/node_provider_auth.wasm")[..];
 			let wasm_hash = <Test as Config>::Hashing::hash(wasm);
 			let contract_args = encode_constructor();
 
@@ -1359,7 +1359,7 @@ fn auth_query_is_read_only() {
 const WHITE_LIST_GAS_LIMIT: Weight = Weight::from_parts(100_000_000_000, 1024 * 1024);
 
 fn deploy_white_list(admin: &AccountId) -> AccountId {
-	let wasm = include_bytes!("./test_data/node_provider_auth_white_list.wasm");
+	let wasm = include_bytes!("./test_data/node_provider_auth.wasm");
 	let constructor = hex!("9bae9d5e").to_vec();
 	let _ = Balances::deposit_creating(admin, 1_000_000_000_000);
 	assert_ok!(Contracts::instantiate_with_code(

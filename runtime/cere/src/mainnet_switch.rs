@@ -19,9 +19,12 @@ type Bn5 = crate::legacy_billing::PruneLegacyBilling<DdcPayouts>;
 type Bn6 = crate::hold_reindex::ReindexDelegatedStakingHolds;
 type Bn7 = crate::scheduler_cleanup::RemoveStaleAgenda;
 type Bn2 = pallet_ddc_nodes::migrations::v0_v3::MigrateV0ToV3<Runtime>;
+type Pool3 = crate::pool3_fix::FixPool3AgentLedger;
+type Pool1 = crate::pool3_fix::FixPool1AgentLedger;
 
-/// The steps in the order they run. DdcNodes v0 -> v3 is last because it changes the predicate.
-pub type Steps = (Bn3, Bn4, Bn5, Bn6, Bn7, Bn2);
+/// The steps in the order they run. DdcNodes v0 -> v3 changes the predicate, which is read before any step,
+/// so the pool fixes after it still run on the switch and never on a later upgrade.
+pub type Steps = (Bn3, Bn4, Bn5, Bn6, Bn7, Bn2, Pool3, Pool1);
 
 pub fn pre_switch() -> bool {
 	DdcNodes::on_chain_storage_version() == StorageVersion::new(0)
@@ -329,6 +332,8 @@ mod tests {
 				crate::hold_reindex::ReindexDelegatedStakingHolds,
 				crate::scheduler_cleanup::RemoveStaleAgenda,
 				pallet_ddc_nodes::migrations::v0_v3::MigrateV0ToV3<Runtime>,
+				crate::pool3_fix::FixPool3AgentLedger,
+				crate::pool3_fix::FixPool1AgentLedger,
 			)>()
 		);
 	}
