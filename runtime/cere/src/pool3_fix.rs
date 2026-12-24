@@ -248,6 +248,10 @@ pub fn plan(reads: &mut u64) -> Result<Plan, Skip> {
 			.ok_or(Mismatch("a delegator to pool 3 is not a pool 3 member"))?;
 		members.push((who.clone(), *a, member.total_balance()));
 	}
+	let delegated = delegators.iter().fold(0u128, |s, (_, a)| s.saturating_add(*a));
+	if delegated != ledger.total_delegated {
+		return Err(Mismatch("pool 3's delegations do not sum to total_delegated"));
+	}
 	if members.iter().any(|(_, a, b)| a.abs_diff(*b) > ROUNDING_MAX) {
 		return Err(Mismatch(
 			"a delegator's delegation differs from their pool balance by more than ROUNDING_MAX",
@@ -1150,6 +1154,22 @@ mod tests {
 		mainnet().execute_with(|| {
 			Delegators::<Runtime>::remove(proxy());
 			assert_skipped("pool 3's proxy is not a delegator");
+		});
+	}
+
+	#[test]
+	fn skips_when_total_delegated_is_above_the_delegations() {
+		mainnet().execute_with(|| {
+			Agents::<Runtime>::mutate(agent(), |l| l.as_mut().unwrap().total_delegated += 1);
+			assert_skipped("pool 3's delegations do not sum to total_delegated");
+		});
+	}
+
+	#[test]
+	fn skips_when_total_delegated_is_below_the_delegations() {
+		mainnet().execute_with(|| {
+			Agents::<Runtime>::mutate(agent(), |l| l.as_mut().unwrap().total_delegated -= 1);
+			assert_skipped("pool 3's delegations do not sum to total_delegated");
 		});
 	}
 
