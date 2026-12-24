@@ -94,7 +94,7 @@ where
 		}
 
 		// Load the contract code.
-		let wasm = &include_bytes!("./test_data/node_provider_auth_white_list.wasm")[..];
+		let wasm = &include_bytes!("./test_data/node_provider_auth.wasm")[..];
 		let _wasm_hash = <T as polkadot_sdk::frame_system::Config>::Hashing::hash(wasm);
 		let contract_args = encode_constructor();
 

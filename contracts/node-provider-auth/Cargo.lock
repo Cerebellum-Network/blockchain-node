@@ -782,7 +782,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "node_provider_auth_white_list"
+name = "node_provider_auth"
 version = "5.1.0"
 dependencies = [
  "base64ct",
