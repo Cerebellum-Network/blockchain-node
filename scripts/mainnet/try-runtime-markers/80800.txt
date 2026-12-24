@@ -1,5 +1,6 @@
-# Lines pass 1 of the build-mainnet-runtime try-runtime job must print, one per Monday migration step; each is
-# printed only after its step succeeded. Extended regular expressions, one per line.
+# Lines pass 1 of the build-mainnet-runtime try-runtime job must print for a spec 80800 wasm, one per migration step
+# of that release; each is printed only after its step succeeded. Extended regular expressions, one per line.
+# A new spec_version needs its own <spec_version>.txt (comments only if the release has no migrations to prove).
 runtime::session-keys\] session keys upgraded to five keys
 runtime::mainnet-switch\] try-runtime: pre_switch = true
 runtime::legacy-billing\] removed [0-9]+ legacy billing keys; DdcPayouts storage version set to 8
