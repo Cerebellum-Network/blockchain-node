@@ -6,6 +6,9 @@
 #                              session.setKeys call for the stash to sign in Polkadot.js Apps
 #   check  --stash <address>   where the stash's ddcVerification key stands: on chain, active, whitelisted, verifying
 #
+# Both first check that this node is the one producing blocks for the stash: its own log must show a block it sealed
+# that is on the chain, with the stash as the block's BABE author. rotate stops otherwise; check warns.
+#
 # docs/mainnet/session-keys-simple.md explains them. The helper talks only to the node's own RPC. It never reads,
 # prints or stores a secret key, and it never submits a transaction.
 set -euo pipefail
@@ -32,6 +35,10 @@ readonly QUEUED_KEYS="0xcec5070d609dd3497f72bde07fc96ba0e0cdd062e6eaf24295ad4ccf
 readonly VALIDATOR_SET="0xbcc9756078b797c3f088cbb56cd62cfd7d9fe37370ac390779f35763d98106e8"
 readonly INSPECTOR_WHITELIST="0xbcc9756078b797c3f088cbb56cd62cfd859dfe9592b7379ee586b3d882996162"
 readonly INSPECTORS_SET="0xbcc9756078b797c3f088cbb56cd62cfd5ea6e03e7e289d820c07f80df3782160"
+readonly SESSION_VALIDATORS="0xcec5070d609dd3497f72bde07fc96ba088dcde934c658227ee1dfafcd6e16903"
+# how far back the node's log is searched for a block it sealed, and how many of its latest such blocks are checked
+readonly SIGNER_LOG_WINDOW="24h"
+readonly SIGNER_BLOCKS_CHECKED=20
 readonly KEYS_PAGE_SIZE=1000
 
 say()  { printf '%s\n' "$*"; }
@@ -43,7 +50,7 @@ usage: sudo bash session-keys-helper.sh rotate --stash <stash address>
        sudo bash session-keys-helper.sh check  --stash <stash address>
 options:
   --container <name>   the node container, if the helper finds more than one
-  --rpc <url>          the node's RPC URL, instead of finding it from the container
+  --rpc <url>          the node's RPC URL, instead of finding it from the container's settings
   --dev                testing only: accept a chain other than Cere Mainnet
 EOF
 }
@@ -67,8 +74,7 @@ rpc() {
 hex_result() { tr -d '"'; }
 
 find_rpc() {
-	[ -n "$RPC" ] && return 0
-	command -v docker >/dev/null 2>&1 || die "docker not found: run this on the server that runs your node, or give --rpc"
+	command -v docker >/dev/null 2>&1 || die "docker not found: run this on the server that runs your node"
 	if [ -z "$CONTAINER" ]; then
 		local found
 		found=$(docker ps --format '{{.Names}} {{.Image}}' | awk -v r="$IMAGE_REPO" 'index($2, r) == 1 {print $1}' \
@@ -77,6 +83,7 @@ find_rpc() {
 		[ "$(printf '%s\n' "$found" | wc -l)" -eq 1 ] || die "more than one validator container: $(printf '%s' "$found" | tr '\n' ' '). Give --container <name>"
 		CONTAINER=$found
 	fi
+	[ -z "$RPC" ] || { say "node: container $CONTAINER, RPC $RPC"; return 0; }
 	local cmd port host_port ip
 	cmd=$(docker inspect --format '{{json .Config.Cmd}} {{json .Args}}' "$CONTAINER") || die "no container $CONTAINER"
 	port=$(printf '%s' "$cmd" | sed -n 's/.*--rpc-port[= ]\([0-9][0-9]*\).*/\1/p' | head -1)
@@ -180,6 +187,55 @@ print("yes" if any(b[i + entry - 32:i + entry] == want for i in range(off, len(b
 PY
 }
 
+sealed_by_stash() {
+	# STASH_PUBLIC -> the number of the newest block this node's log says it sealed that is on the chain and was authored
+	# as the stash (BABE pre-digest authority index -> Session::Validators at that block); nothing if there is none
+	local pub=${1#0x} lines n h canon header validators
+	lines=$(docker logs --since "$SIGNER_LOG_WINDOW" "$CONTAINER" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' \
+		| sed -n 's/.*Pre-sealed block for proposal at \([0-9][0-9]*\)\. Hash now \(0x[0-9a-f]\{64\}\).*/\1 \2/p' \
+		| tail -n "$SIGNER_BLOCKS_CHECKED" | sort -rn) || true
+	while read -r n h; do
+		[ -n "$n" ] || continue
+		canon=$(rpc chain_getBlockHash "[$n]" | hex_result)
+		[ "$canon" = "$h" ] || continue
+		header=$(rpc chain_getHeader "[\"$h\"]")
+		validators=$(rpc state_getStorage "[\"$SESSION_VALIDATORS\",\"$h\"]" | hex_result)
+		if python3 -I - "$header" "$validators" "$pub" <<'PY'
+import json, re, sys
+header, validators, want = sys.argv[1], sys.argv[2], sys.argv[3]
+logs = json.loads(header)["digest"]["logs"]
+index = None
+for log in logs:
+    b = bytes.fromhex(log[2:])
+    # PreRuntime (6), engine "BABE", then a Vec<u8>: compact length (1 or 2 bytes), the PreDigest variant, authority_index
+    if b[:5] == b"\x06BABE":
+        data = b[5 + {0: 1, 1: 2}.get(b[5] & 3, 4):]
+        if data and data[0] in (1, 2, 3):
+            index = int.from_bytes(data[1:5], "little")
+if index is None or not validators.startswith("0x"):
+    sys.exit(1)
+v = bytes.fromhex(validators[2:])
+off = {0: 1, 1: 2, 2: 4}.get(v[0] & 3, 1)
+entry = v[off + 32 * index:off + 32 * (index + 1)]
+sys.exit(0 if entry == bytes.fromhex(want) else 1)
+PY
+		then
+			printf '%s' "$n"
+			return 0
+		fi
+	done <<EOF
+$lines
+EOF
+	return 0
+}
+
+signer_block() {
+	# -> the block number proving this node produces blocks for the stash, or nothing
+	local pub
+	pub=$(stash_public "$STASH") || exit 1
+	sealed_by_stash "$pub"
+}
+
 current_keys() {
 	# STASH -> its NextKeys hex; stops if the stash has none or if this node does not hold its four block-production keys
 	local pub keys i t
@@ -202,6 +258,10 @@ rotate() {
 	local keys fifth blob i t name call
 	keys=$(current_keys)
 	say "stash $STASH: this node holds its current block-production keys"
+	local block
+	block=$(signer_block)
+	[ -n "$block" ] || die "this node's log shows no block that it sealed for $STASH in the last $SIGNER_LOG_WINDOW. Run this only on the node that produces blocks for this stash (not a standby or a copy). If this is that node, it may simply have had no slot yet: wait an hour and run it again. Nothing was changed"
+	say "this node produces blocks for $STASH (it sealed block #$block)"
 	fifth=$(key_at "$keys" 4)
 	if [ "$(has_key "$fifth" 'cer!')" = true ]; then
 		say ""
@@ -250,6 +310,13 @@ check() {
 	check_chain
 	local keys fifth held queued active listed verifying
 	keys=$(current_keys)
+	local block
+	block=$(signer_block)
+	if [ -n "$block" ]; then
+		say "this node produces blocks for $STASH (it sealed block #$block)"
+	else
+		say "WARNING: this node's log shows no block that it sealed for $STASH in the last $SIGNER_LOG_WINDOW. If another node produces this stash's blocks, run check there: the answers below are about THIS node's keystore."
+	fi
 	fifth=$(key_at "$keys" 4)
 	held=$(has_key "$fifth" 'cer!')
 	queued=$(in_queued "$fifth")
@@ -264,7 +331,9 @@ check() {
 	say "    on the inspector whitelist:          $listed"
 	say "    verifying (active and whitelisted):  $verifying"
 	say ""
-	if [ "$held" != true ]; then
+	if [ -z "$block" ]; then
+		say "Next: run this check on the node that produces blocks for $STASH, and rotate only there."
+	elif [ "$held" != true ]; then
 		say "Next: the key on chain is not this node's. Run: sudo bash $0 rotate --stash $STASH, and sign the call it prints."
 	elif [ "$verifying" = yes ]; then
 		say "Done: this validator takes part in DDC verification."
