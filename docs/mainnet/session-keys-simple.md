@@ -2,7 +2,7 @@
 MAINTAINER NOTES. Quick guide for Cere's own 8 Mainnet validators (only they get a real ddcVerification key at
 first; every other validator keeps the placeholder the upgrade wrote and is told later). session-key-update.md
 stays the full reference and the manual path. Placeholder: <SUPPORT_CHANNEL>, as in the full guide. The helper URL
-is pinned to commit 6cbeae77 on this branch: merge the PR with a merge commit, not a squash, or the pin
+is pinned to commit 5a9ceea8 on this branch: merge the PR with a merge commit, not a squash, or the pin
 stops resolving.
 Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, spec 80800 since #28,569,184):
 - SessionKeys = grandpa, babe, im_online, authority_discovery, ddc_verification (runtime/cere/src/lib.rs:580-588);
@@ -21,10 +21,14 @@ Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, s
   "❌ Error collecting validator verification key: FailedToCollectVerificationKey"; the ddc-verification OCW logs
   "⚠️ This validator holds no verification key of the inspector set, skipping verification" at trace level only.
 - Each Cere validator stash is its own controller and signs setKeys itself (no sudo).
-- The helper refuses to rotate unless the node's own log (last 24 h) shows a block it sealed ("Pre-sealed block for
-  proposal at N. Hash now H", sc-consensus-slots 0.54.0 lib.rs:405-411, info level) that is on the chain and whose
-  BABE pre-digest authority index maps, through Session::Validators at that block, to the stash. A standby or a
-  copy that holds the keys but does not author fails it; check warns instead of stopping.
+- The helper refuses to rotate unless the node's own log (last 5 h, at most 200,000 lines, 120 s cap) shows a block it
+  sealed ("Pre-sealed block for proposal at N. Hash now H", sc-consensus-slots 0.54.0 lib.rs:405-411, info level)
+  that is on the chain and whose BABE pre-digest authority index maps, through Session::Validators, to the stash. The
+  validators are read at the best block when the seal is in the current session (Babe::EpochStart; sessions follow
+  BABE epochs, runtime lib.rs:611-612), else at the seal's own block if it is at most 200 blocks old, so a node with
+  the default 256-block state pruning can answer. A standby or a copy that holds the keys but does not author fails
+  it; check warns instead of stopping. Each other outcome (log unreadable, no seal yet in this session, seals not on
+  the chain, timeout) has its own message.
 -->
 
 # [Quick guide] Set the DDC verification key on Cere's Mainnet validators
@@ -62,7 +66,7 @@ production carries on without a gap.
 > session key. The helper only sees public keys. You sign the one transaction yourself, in Polkadot.js Apps.
 
 > 💡 The helper is open source, in Cere's public `blockchain-node` repository:
-> [the helper at commit `6cbeae77`](https://github.com/Cerebellum-Network/blockchain-node/blob/6cbeae77ab480d380448a2a767ea57287d65f20d/docs/mainnet/session-keys-helper.sh).
+> [the helper at commit `5a9ceea8`](https://github.com/Cerebellum-Network/blockchain-node/blob/5a9ceea8137336c32d42ae5cb754610f24e05a40/docs/mainnet/session-keys-helper.sh).
 > You can read every line before you run it.
 
 **What it sends.** Nothing leaves the server. It talks only to your node's own RPC, on the server itself.
@@ -88,11 +92,11 @@ public keys.
 On the validator's server:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/6cbeae77ab480d380448a2a767ea57287d65f20d/docs/mainnet/session-keys-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/5a9ceea8137336c32d42ae5cb754610f24e05a40/docs/mainnet/session-keys-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum session-keys-helper.sh` must print
-`321d94ffb012917e8bd64d3b311ad7ff851a2045e0d720b42802f31c845f9d19`.
+`addf9ff90baaed0fb7044b4862c6da23b93de117b14cc933a74851e1812accf2`.
 
 ## Step 2: create the keys on your node
 
@@ -106,15 +110,16 @@ The helper:
 
 1. finds your validator container and its RPC;
 2. checks that the node is on Cere Mainnet, runs runtime 80800 or higher, and is in sync;
-3. checks that this node holds your stash's current block-production keys, and that its own log shows a block it
-   produced for this stash in the last 24 hours (a standby or a copy of the node fails this);
+3. checks that this node holds your stash's current block-production keys, and that its own log shows a recent block
+   it produced for this stash (a standby or a copy of the node fails this);
 4. asks the node for five new session keys and checks that its keystore holds all five, including the `cer!` key;
 5. prints the five public keys and a Polkadot.js link with the `session.setKeys` call.
 
 If it prints `Nothing to do`, this stash already has a key that this node holds: go to Step 4.
 
 If it prints `STOP:`, nothing was changed. Read the line: it says what to fix (for example the wrong stash, a
-node still syncing, or a node that has not produced a block for this stash in the last 24 hours).
+node still syncing, a node that has not produced a block for this stash yet in this session: wait 30 minutes and run
+it again).
 
 ## Step 3: sign the call with your stash
 
