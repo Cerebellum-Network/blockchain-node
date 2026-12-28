@@ -7,7 +7,8 @@
 #   check  --stash <address>   where the stash's ddcVerification key stands: on chain, active, whitelisted, verifying
 #
 # Both first check that this node is the one producing blocks for the stash: its own log must show a block it sealed
-# that is on the chain, with the stash as the block's BABE author. rotate stops otherwise; check warns.
+# that is on the chain, with the stash as the block's BABE author, read from state every node keeps (the current
+# session's validators, or the block's own state if it is recent). rotate stops otherwise; check warns.
 #
 # docs/mainnet/session-keys-simple.md explains them. The helper talks only to the node's own RPC. It never reads,
 # prints or stores a secret key, and it never submits a transaction.
@@ -36,9 +37,16 @@ readonly VALIDATOR_SET="0xbcc9756078b797c3f088cbb56cd62cfd7d9fe37370ac390779f357
 readonly INSPECTOR_WHITELIST="0xbcc9756078b797c3f088cbb56cd62cfd859dfe9592b7379ee586b3d882996162"
 readonly INSPECTORS_SET="0xbcc9756078b797c3f088cbb56cd62cfd5ea6e03e7e289d820c07f80df3782160"
 readonly SESSION_VALIDATORS="0xcec5070d609dd3497f72bde07fc96ba088dcde934c658227ee1dfafcd6e16903"
-# how far back the node's log is searched for a block it sealed, and how many of its latest such blocks are checked
-readonly SIGNER_LOG_WINDOW="24h"
-readonly SIGNER_BLOCKS_CHECKED=20
+readonly EPOCH_START="0x1cb6f36e027abb2091cfb5110ab5087fe90e2fbf2d792cb324bffa9427fe1f0e"
+# the node's log is read back this far (a session is 4 hours) and at most this many lines, within this many seconds
+readonly SIGNER_LOG_WINDOW="5h"
+readonly SIGNER_LOG_TAIL=200000
+readonly SIGNER_LOG_TIMEOUT=120
+# the newest blocks the node sealed that are checked, newest first
+readonly SIGNER_BLOCKS_CHECKED=30
+# a seal before the current session is attributed with the state at its own block only if it is this recent:
+# a node with the default state pruning keeps the state of the last 256 blocks
+readonly RECENT_STATE_BLOCKS=200
 readonly KEYS_PAGE_SIZE=1000
 
 say()  { printf '%s\n' "$*"; }
@@ -68,6 +76,15 @@ rpc() {
 				*) die "the node's RPC answered $1 with an error: $(printf '%s' "$out" | sed -n 's/.*"message":"\([^"]*\)".*/\1/p')" ;;
 			esac ;;
 	esac
+	printf '%s' "$out" | sed -n 's/.*"result":\(.*\)}$/\1/p'
+}
+
+rpc_try() {
+	# METHOD PARAMS_JSON -> the "result" of the node's RPC, or nothing if it answers with an error (e.g. pruned state)
+	local out
+	out=$(curl -s -m 30 -H 'Content-Type: application/json' \
+		-d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2}" "$RPC") || return 0
+	case "$out" in *'"error"'*) return 0 ;; esac
 	printf '%s' "$out" | sed -n 's/.*"result":\(.*\)}$/\1/p'
 }
 
@@ -188,24 +205,61 @@ PY
 }
 
 sealed_by_stash() {
-	# STASH_PUBLIC -> the number of the newest block this node's log says it sealed that is on the chain and was authored
-	# as the stash (BABE pre-digest authority index -> Session::Validators at that block); nothing if there is none
-	local pub=${1#0x} lines n h canon header validators
-	lines=$(docker logs --since "$SIGNER_LOG_WINDOW" "$CONTAINER" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' \
-		| sed -n 's/.*Pre-sealed block for proposal at \([0-9][0-9]*\)\. Hash now \(0x[0-9a-f]\{64\}\).*/\1 \2/p' \
-		| tail -n "$SIGNER_BLOCKS_CHECKED" | sort -rn) || true
+	# STASH_PUBLIC -> one line: "sealed N" (this node sealed canonical block N as the stash), "other" (its seals are
+	# another validator's), "old" (its sealed blocks are on the chain, but none the helper can attribute from state the
+	# node still has), "fork" (none of its sealed blocks is on the chain), "none" (no seal in the log), "timeout", or
+	# "logs <docker's message>" (the log cannot be read)
+	local pub=${1#0x} lines rc=0 started=$SECONDS best_hash best epoch_start now_validators n h canon header vals res
+	local seen="" canonical="" other=""
+	if command -v timeout >/dev/null 2>&1; then
+		lines=$({ timeout "$SIGNER_LOG_TIMEOUT" docker logs --since "$SIGNER_LOG_WINDOW" --tail "$SIGNER_LOG_TAIL" "$CONTAINER" 2>&1; } \
+			| sed -n 's/.*Pre-sealed block for proposal at \([0-9][0-9]*\)\. Hash now \(0x[0-9a-f]\{64\}\).*/\1 \2/p') || rc=$?
+	else
+		lines=$({ docker logs --since "$SIGNER_LOG_WINDOW" --tail "$SIGNER_LOG_TAIL" "$CONTAINER" 2>&1; } \
+			| sed -n 's/.*Pre-sealed block for proposal at \([0-9][0-9]*\)\. Hash now \(0x[0-9a-f]\{64\}\).*/\1 \2/p') || rc=$?
+	fi
+	# a killed docker logs exits 1 (not timeout's 124), so a timeout is told apart by the time it took
+	if [ "$rc" -ne 0 ] && [ $((SECONDS - started)) -ge "$SIGNER_LOG_TIMEOUT" ]; then printf 'timeout'; return 0; fi
+	if [ "$rc" -ne 0 ]; then
+		# docker's own error text, only if reading fails again (a working read would print the node's log instead)
+		local err
+		if err=$(docker logs --tail 1 "$CONTAINER" 2>&1 >/dev/null); then err="docker logs exit code $rc"; fi
+		printf 'logs %s' "$(printf '%s\n' "$err" | tail -1 | cut -c1-200)"
+		return 0
+	fi
+	[ -n "$lines" ] || { printf 'none'; return 0; }
+	# everything below is read at one fixed best block, whose state every node has
+	best_hash=$(rpc chain_getBlockHash '[]' | hex_result)
+	best=$(rpc chain_getHeader "[\"$best_hash\"]" | sed -n 's/.*"number":"0x\([0-9a-f]*\)".*/\1/p')
+	best=$((16#$best))
+	epoch_start=$(rpc state_getStorage "[\"$EPOCH_START\",\"$best_hash\"]" | hex_result)
+	# (previous, current) epoch start blocks, two little-endian u32; not stored yet (null) during the first session
+	case "$epoch_start" in
+		0x????????????????) epoch_start=$(python3 -I -c 'import sys; print(int.from_bytes(bytes.fromhex(sys.argv[1][10:18]), "little"))' "$epoch_start") ;;
+		*) epoch_start=0 ;;
+	esac
+	now_validators=$(rpc state_getStorage "[\"$SESSION_VALIDATORS\",\"$best_hash\"]" | hex_result)
 	while read -r n h; do
-		[ -n "$n" ] || continue
+		[ -n "$n" ] && [ "$n" -le "$best" ] || continue
+		seen=1
 		canon=$(rpc chain_getBlockHash "[$n]" | hex_result)
 		[ "$canon" = "$h" ] || continue
+		canonical=1
+		if [ "$n" -ge "$epoch_start" ]; then
+			vals=$now_validators
+		elif [ $((best - n)) -le "$RECENT_STATE_BLOCKS" ]; then
+			vals=$(rpc_try state_getStorage "[\"$SESSION_VALIDATORS\",\"$h\"]" | hex_result)
+			[ -n "$vals" ] || continue
+		else
+			continue
+		fi
 		header=$(rpc chain_getHeader "[\"$h\"]")
-		validators=$(rpc state_getStorage "[\"$SESSION_VALIDATORS\",\"$h\"]" | hex_result)
-		if python3 -I - "$header" "$validators" "$pub" <<'PY'
-import json, re, sys
+		res=0
+		python3 -I - "$header" "$vals" "$pub" <<'PY' || res=$?
+import json, sys
 header, validators, want = sys.argv[1], sys.argv[2], sys.argv[3]
-logs = json.loads(header)["digest"]["logs"]
 index = None
-for log in logs:
+for log in json.loads(header)["digest"]["logs"]:
     b = bytes.fromhex(log[2:])
     # PreRuntime (6), engine "BABE", then a Vec<u8>: compact length (1 or 2 bytes), the PreDigest variant, authority_index
     if b[:5] == b"\x06BABE":
@@ -213,27 +267,44 @@ for log in logs:
         if data and data[0] in (1, 2, 3):
             index = int.from_bytes(data[1:5], "little")
 if index is None or not validators.startswith("0x"):
-    sys.exit(1)
+    sys.exit(2)
 v = bytes.fromhex(validators[2:])
 off = {0: 1, 1: 2, 2: 4}.get(v[0] & 3, 1)
 entry = v[off + 32 * index:off + 32 * (index + 1)]
 sys.exit(0 if entry == bytes.fromhex(want) else 1)
 PY
-		then
-			printf '%s' "$n"
-			return 0
-		fi
+		case "$res" in
+			0) printf 'sealed %s' "$n"; return 0 ;;
+			1) other=1 ;;
+		esac
 	done <<EOF
-$lines
+$(printf '%s\n' "$lines" | tail -n "$SIGNER_BLOCKS_CHECKED" | sort -rn)
 EOF
-	return 0
+	if [ -n "$other" ]; then printf 'other'
+	elif [ -n "$canonical" ]; then printf 'old'
+	elif [ -n "$seen" ]; then printf 'fork'
+	else printf 'none'
+	fi
 }
 
-signer_block() {
-	# -> the block number proving this node produces blocks for the stash, or nothing
+signer_status() {
+	# -> sealed_by_stash's answer for the stash
 	local pub
 	pub=$(stash_public "$STASH") || exit 1
 	sealed_by_stash "$pub"
+}
+
+signer_problem() {
+	# STATUS -> what it means and what to do, for a status other than "sealed N"
+	case "$1" in
+		none) say "this node's log shows no block that it sealed in the last $SIGNER_LOG_WINDOW (no 'Pre-sealed block' line). Run this only on the node that produces blocks for $STASH, not on a standby or a copy. If this is that node, its log level must include info lines (no -l warn), and a node started in the last few minutes may not have had a slot yet: wait 30 minutes and run it again" ;;
+		other) say "the blocks this node sealed were produced for another validator, not $STASH. Run this on the node that produces blocks for $STASH" ;;
+		old) say "no recent block from this node in the current session yet (its earlier blocks need old chain state that a pruned node no longer has). Wait 30 minutes and run it again" ;;
+		fork) say "none of the blocks this node sealed recently is on the chain (they were dropped for other blocks). Wait 30 minutes and run it again; if it keeps happening, check that this node is in sync with the network" ;;
+		timeout) say "reading this node's log took longer than $SIGNER_LOG_TIMEOUT seconds. Run it again; if it keeps happening, the container's log is very large: set up log rotation for it" ;;
+		logs*) say "cannot read this node's log with docker logs (${1#logs }). The helper needs it to confirm that this node produces the blocks of $STASH: run it with sudo, on a container whose log driver supports reading (json-file, local or journald)" ;;
+		*) say "unexpected answer from the log check: $1" ;;
+	esac
 }
 
 current_keys() {
@@ -258,10 +329,12 @@ rotate() {
 	local keys fifth blob i t name call
 	keys=$(current_keys)
 	say "stash $STASH: this node holds its current block-production keys"
-	local block
-	block=$(signer_block)
-	[ -n "$block" ] || die "this node's log shows no block that it sealed for $STASH in the last $SIGNER_LOG_WINDOW. Run this only on the node that produces blocks for this stash (not a standby or a copy). If this is that node, it may simply have had no slot yet: wait an hour and run it again. Nothing was changed"
-	say "this node produces blocks for $STASH (it sealed block #$block)"
+	local status
+	status=$(signer_status)
+	case "$status" in
+		sealed*) say "this node produces blocks for $STASH (it sealed block #${status#sealed })" ;;
+		*) die "$(signer_problem "$status"). Nothing was changed" ;;
+	esac
 	fifth=$(key_at "$keys" 4)
 	if [ "$(has_key "$fifth" 'cer!')" = true ]; then
 		say ""
@@ -310,13 +383,12 @@ check() {
 	check_chain
 	local keys fifth held queued active listed verifying
 	keys=$(current_keys)
-	local block
-	block=$(signer_block)
-	if [ -n "$block" ]; then
-		say "this node produces blocks for $STASH (it sealed block #$block)"
-	else
-		say "WARNING: this node's log shows no block that it sealed for $STASH in the last $SIGNER_LOG_WINDOW. If another node produces this stash's blocks, run check there: the answers below are about THIS node's keystore."
-	fi
+	local status block=""
+	status=$(signer_status)
+	case "$status" in
+		sealed*) block=${status#sealed }; say "this node produces blocks for $STASH (it sealed block #$block)" ;;
+		*) say "WARNING: $(signer_problem "$status"). The answers below are about THIS node's keystore." ;;
+	esac
 	fifth=$(key_at "$keys" 4)
 	held=$(has_key "$fifth" 'cer!')
 	queued=$(in_queued "$fifth")
@@ -331,8 +403,10 @@ check() {
 	say "    on the inspector whitelist:          $listed"
 	say "    verifying (active and whitelisted):  $verifying"
 	say ""
-	if [ -z "$block" ]; then
+	if [ -z "$block" ] && { [ "$status" = none ] || [ "$status" = other ]; }; then
 		say "Next: run this check on the node that produces blocks for $STASH, and rotate only there."
+	elif [ -z "$block" ]; then
+		say "Next: see the WARNING at the top, then run check again."
 	elif [ "$held" != true ]; then
 		say "Next: the key on chain is not this node's. Run: sudo bash $0 rotate --stash $STASH, and sign the call it prints."
 	elif [ "$verifying" = yes ]; then
