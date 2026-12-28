@@ -1,123 +1,160 @@
 <!--
-MAINTAINER NOTES. Short version of session-key-update.md (guide #2) for operators who set up their node
-with Cere's earlier validator guide. The full guide stays the reference. Placeholders, as in the full
-guide: <SUPPORT_CHANNEL> (P4); P1 (81000) and P3 (the Apps link) are filled. The helper URL is pinned to commit 45bb16f6,
-which added the helper; merge with a merge commit so it stays in dev history. The link to session-key-update.md resolves (#844 is merged).
+MAINTAINER NOTES. Quick guide for Cere's own 8 Mainnet validators (only they get a real ddcVerification key at
+first; every other validator keeps the placeholder the upgrade wrote and is told later). session-key-update.md
+stays the full reference and the manual path. Placeholder: <SUPPORT_CHANNEL>, as in the full guide. The helper URL
+is pinned to commit 6cbeae77 on this branch: merge the PR with a merge commit, not a squash, or the pin
+stops resolving.
+Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, spec 80800 since #28,569,184):
+- SessionKeys = grandpa, babe, im_online, authority_discovery, ddc_verification (runtime/cere/src/lib.rs:580-588);
+  session.setKeys is pallet 10, call 0 (lib.rs:1948), so the call data is 0x0a00 ++ 160 key bytes ++ 0x00 (empty
+  proof); checked against live Mainnet metadata. KeyDeposit 0 (lib.rs:620).
+- author_rotateKeys (sc-rpc 50.0.0 author/mod.rs:117-129) calls the best block's generate_session_keys
+  (lib.rs:2605-2607), so on a synced node it returns all five keys in one 160-byte blob and puts their secrets in
+  the node's keystore. It is an unsafe RPC method; Cere's validators run --rpc-methods unsafe with no published
+  RPC port, so the helper reaches it at the container's address.
+- The whitelist (ddcVerification.setInspectorWhitelist, Root or the DAC authority 6TSnSP9X…) must name at least 6
+  keys (irf.min 3 + backups.min 3, lib.rs:1669-1672), each a session validator's queued or next ddcVerification
+  key (lib.rs:1632-1652): Cere whitelists once at least 6 of the 8 have set their keys. The inspector set is
+  recomputed at each new session from the session's active keys on the whitelist.
+- Until a node's key is in the inspector set, the ddc-payouts OCW logs at error level on every block
+  "🚨 Unexpected number of session verification keys is found. Expected: 1, Actual: 0" and
+  "❌ Error collecting validator verification key: FailedToCollectVerificationKey"; the ddc-verification OCW logs
+  "⚠️ This validator holds no verification key of the inspector set, skipping verification" at trace level only.
+- Each Cere validator stash is its own controller and signs setKeys itself (no sudo).
+- The helper refuses to rotate unless the node's own log (last 24 h) shows a block it sealed ("Pre-sealed block for
+  proposal at N. Hash now H", sc-consensus-slots 0.54.0 lib.rs:405-411, info level) that is on the chain and whose
+  BABE pre-digest authority index maps, through Session::Validators at that block, to the stash. A standby or a
+  copy that holds the keys but does not author fails it; check warns instead of stopping.
 -->
 
-# Add your new Cere Mainnet session key (short version)
+# [Quick guide] Set the DDC verification key on Cere's Mainnet validators
 
-For: Cere Mainnet validators who run their node with Docker Compose as Cere's instructions set it up:
-the 2024 validator instructions or the earlier public guide (`nodes-installation-scripts`). Folder and container
-names differ from server to server; the helper finds your node from the files. Other setups: use the
-[full guide](session-key-update.md).
+For: Cere's own 8 Mainnet validators, run with Docker Compose. Every other validator has nothing to do for
+now: Cere will tell them when.
+
+Do it: now. Mainnet runs runtime **80800** since block #28,569,184 (December 28, 2026), and the DAC
+authority is set.
 
 ## Why
 
-The Mainnet upgrade added a fifth session key, used for DDC verification. Your validator has a
-placeholder for it that cannot sign anything. This replaces it with a real key that your node holds.
-Your other four keys stay exactly as they are.
+The runtime upgrade gave every validator a fifth session key, `ddcVerification` (key type `cer!`), as a
+placeholder that no node holds. A validator takes part in DDC verification only once its real key is on chain,
+in its node's keystore, and on the inspector whitelist that Cere's DAC authority keeps. This guide does the
+first two; Cere does the third.
 
-## Before you start
+The helper asks your node for a new set of all five session keys. The node keeps its current keys too, and the
+chain switches to the new ones two session changes after you submit them (sessions last 4 hours), so block
+production carries on without a gap.
 
-- Your node runs client 8.8.0 (see the short upgrade guide).
-- In Polkadot.js Apps (`https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws`), the runtime version shown at the top left is
-  **81000** or higher. Before that, these steps do not work.
-- You can sign with your **stash** account (or with a proxy of it of type `Any` or `NonTransfer`).
+## What you need
+
+- A login to the validator's server, with `sudo`, in an interactive terminal.
+- The validator's **stash** account in your Polkadot.js browser extension. Each of Cere's validator stashes is
+  its own controller, so the stash signs.
+- A little CERE free on the stash for one transaction fee (there is no key deposit).
+- The node running client 8.8.0 and in sync.
+- About 10 minutes, then up to 8 hours until the key is in use.
 
 ## Is this safe to run?
 
-**The helper leaves no secret in any log, in its output or in a file of its own. The new key's secret phrase exists
-only in the memory of the key-generation container (no network, no Docker log) until your node's own binary writes it
-into your node's keystore, where every session key lives. `insert-key` does not change your settings file and makes no
-backup of it.**
+> 🛡️ **The helper never reads, prints or stores a secret key, and it never submits a transaction.** Your node
+> creates the new keys itself (`author_rotateKeys`) and keeps their secrets in its own keystore, as it does for every
+> session key. The helper only sees public keys. You sign the one transaction yourself, in Polkadot.js Apps.
 
-The helper is open source, in Cere's public `blockchain-node` repository:
-[the helper at commit `45bb16f6`](https://github.com/Cerebellum-Network/blockchain-node/blob/45bb16f6f447eae71aec0c4da98d44ab651c1c44/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh). To confirm your copy is exactly that one,
-`sha256sum cere-upgrade-helper.sh` must print `17df783d9b55e81b293d43a014d334c2ba08eaa5f04e0008974d195e4e6b0966`.
+> 💡 The helper is open source, in Cere's public `blockchain-node` repository:
+> [the helper at commit `6cbeae77`](https://github.com/Cerebellum-Network/blockchain-node/blob/6cbeae77ab480d380448a2a767ea57287d65f20d/docs/mainnet/session-keys-helper.sh).
+> You can read every line before you run it.
 
-When it creates your new key, the helper generates the key and puts it into your node's keystore inside a short-lived
-container that has **no network and no log driver**. It uses your node's own image and binary, and the container sees
-your node's volumes and nothing more. The secret phrase is never shown, never logged, and never written to a file on
-your server. Your node keeps it in its keystore, as it does for every session key. Only the public key comes out. To
-show you the values to paste, the helper reads your stash's public keys from your node's own RPC on the local loopback
-address. It never sends a key, a seed or a secret phrase off the server.
+**What it sends.** Nothing leaves the server. It talks only to your node's own RPC, on the server itself.
 
-**Limits:** the phrase lives only in memory, which can be written to swap and which root on your server can read while
-the container runs. The checksum above is published in the same repository as the helper, so it shows that your copy is
-the published one. It cannot protect you if the repository itself were compromised. The helper runs with `sudo` and
-controls Docker, which is as powerful as root on your server.
+**What it reads.** Which container runs your validator, and its RPC address. From the node: the chain, the
+runtime version, whether it is in sync, your stash's session keys on chain, and whether the keystore holds given
+public keys.
 
-## Step 1: create the key on your node
+**What it writes.** Nothing on disk. Your node writes the new keys into its keystore when the helper asks it to.
 
-On the server, in the folder your `docker-compose.yaml` is in (for example `~/cere-network`):
+**What it prints.** Public keys and a Polkadot.js link with the `session.setKeys` call.
+
+**Limits:**
+- `author_rotateKeys` is an RPC method that changes the keystore, so the node must allow such methods on its RPC,
+  which should be reachable only from the server itself. If it does not allow them, the helper stops and nothing
+  changes.
+- The checksum below is published in the same repository as the helper. It shows that your copy is the published
+  one. It cannot protect you if the repository itself were compromised.
+- The helper runs with `sudo` and uses Docker, which is as powerful as root on your server.
+
+## Step 1: get the helper
+
+On the validator's server:
 
 ```sh
-cd ~/cere-network                         # the folder your docker-compose.yaml is in
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/45bb16f6f447eae71aec0c4da98d44ab651c1c44/scripts/mainnet/upgrade-helper/cere-upgrade-helper.sh                      # skip if you still have it from the upgrade
-sudo bash cere-upgrade-helper.sh insert-key --stash <your stash address>   # refuses before the runtime upgrade
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/6cbeae77ab480d380448a2a767ea57287d65f20d/docs/mainnet/session-keys-helper.sh
 ```
 
-If you download it again, `sha256sum cere-upgrade-helper.sh` must print `17df783d9b55e81b293d43a014d334c2ba08eaa5f04e0008974d195e4e6b0966`.
+Optional check that the file is the reviewed one: `sha256sum session-keys-helper.sh` must print
+`321d94ffb012917e8bd64d3b311ad7ff851a2045e0d720b42802f31c845f9d19`.
 
-The helper creates a new key, puts it into your node's keystore and checks that the key file is there.
-It then reads your stash's four current keys from the chain through your node's own RPC (on this
-server's local address, `127.0.0.1`), checks that this node holds them (it asks the node, or, if the
-node's RPC allows only safe methods, looks for the key files), and prints **all five values to paste
-in Step 3**, plus the same keys as one value in case a form asks for that. If this node
-does not hold them, the address is not this node's stash (for example a controller): the helper says so
-and prints nothing to paste. These are public keys only. The secret part is never
-shown, logged or stored anywhere except your node's keystore; you do not need it.
+## Step 2: create the keys on your node
 
-If it prints `STOP:` because the runtime upgrade has not happened yet, wait for it. If it prints `STOP:`
-because nothing answers on your node's RPC, check that the node is running and has finished starting
-(`docker ps`, `docker logs --tail 20 <container>`), then run the same command again. Any other `STOP:`:
-see the full guide, or contact us at `<SUPPORT_CHANNEL>`.
+Run it only on the validator that actually produces blocks for that stash.
 
-**Do not use "rotate keys" (`author_rotateKeys`)**: it replaces all five keys and can stop your
-validator.
+```sh
+sudo bash session-keys-helper.sh rotate --stash <your stash address>
+```
 
-## Step 2: check the values (only if the helper could not print them)
+The helper:
 
-The helper prints the five values for you. Only if it says it could not read your current keys: in
-Polkadot.js Apps (`https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws`), **Developer → Chain state**, choose `session` → `nextKeys`, select your
-**stash** account and press `+`. Note the four values `grandpa`, `babe`, `imOnline` and
-`authorityDiscovery`.
+1. finds your validator container and its RPC;
+2. checks that the node is on Cere Mainnet, runs runtime 80800 or higher, and is in sync;
+3. checks that this node holds your stash's current block-production keys, and that its own log shows a block it
+   produced for this stash in the last 24 hours (a standby or a copy of the node fails this);
+4. asks the node for five new session keys and checks that its keystore holds all five, including the `cer!` key;
+5. prints the five public keys and a Polkadot.js link with the `session.setKeys` call.
 
-## Step 3: submit the keys from your stash
+If it prints `Nothing to do`, this stash already has a key that this node holds: go to Step 4.
 
-**Developer → Extrinsics**, account: your **stash**, call `session` → `setKeys`:
+If it prints `STOP:`, nothing was changed. Read the line: it says what to fix (for example the wrong stash, a
+node still syncing, or a node that has not produced a block for this stash in the last 24 hours).
 
-- `grandpa`, `babe`, `imOnline`, `authorityDiscovery`: the four values the helper printed (or from Step 2),
-  unchanged;
-- the fifth field (`ddcVerification`): the new public key the helper printed;
-- `proof`: `0x`.
+## Step 3: sign the call with your stash
 
-Submit and sign with the stash.
+Open the link the helper printed. Polkadot.js Apps opens **Developer → Extrinsics → Decode** and must show
+`session.setKeys` with the five keys the helper printed and `proof` `0x`. Choose your **stash** as the account,
+open the **Submission** tab and press **Submit Transaction**. Sign in the extension.
 
-If your stash is kept offline behind a proxy, use `proxy` → `proxy` from the proxy account instead, with
-`real` = your stash and `call` = the `session.setKeys` above. Afterwards, check that the events include
-`proxy.ProxyExecuted` with `Ok`: the outer transaction can succeed while the inner call failed. A proxy
-with a delay cannot use `proxy.proxy` directly; it has to announce the call first (see the full guide).
+The transaction must show `ExtrinsicSuccess`.
 
 ## Step 4: check
 
-Look at `session` → `nextKeys` for your stash again. The fifth value must now be your new public key and
-the other four unchanged. Sessions last 4 hours. The new key is queued at the next session change and
-used from the one after it, so it is in use within about 8 hours of your transaction (at least 4).
+```sh
+sudo bash session-keys-helper.sh check --stash <your stash address>
+```
 
-This key lets your validator take part in DDC verification. It does so only once Cere has added your
-validator to the list of validators allowed to do it. Cere does this after you set the key; you do
-not need to submit anything else. If you want to know when, ask us at `<SUPPORT_CHANNEL>`.
+It shows where your key stands:
+
+- `in this node's keystore: yes`: the key on chain is this node's.
+- `queued for the next session`, then `active in this session`: the chain takes it up over the next two session
+  changes.
+- `on the inspector whitelist`: Cere's DAC authority has added it. Cere does this once at least 6 of its 8
+  validators have set their keys.
+- `verifying (active and whitelisted): yes`: done. The validator takes part in DDC verification.
+
+Until then, your node logs two error lines on every block from the DDC payouts worker:
+`Unexpected number of session verification keys is found. Expected: 1, Actual: 0` and
+`Error collecting validator verification key`. They are expected and harmless, and they stop once `check` says
+`verifying: yes`.
 
 ## If something goes wrong
 
-- **`DuplicatedKey`**: check two things, in this order.
-  1. You signed with the stash (or through `proxy.proxy` with `real` = your stash). A call from any
-     other account always fails this way. Submit it again from the stash, with the same key.
-  2. The four keys you copied in Step 2 are your **stash's** `nextKeys`, not another account's. Copy them
-     again from the stash and submit again, with the same new key.
-  Only if both are right and the call still fails, someone may have copied your new key from an earlier
-  pending transaction: run `insert-key` once more for a fresh key and submit that.
-- The transaction fails for another reason: see the full guide, or contact us at `<SUPPORT_CHANNEL>`
-  before you change any other key.
+- **Before you sign**, nothing has changed on chain. You can run Step 2 again: it creates a fresh set, and only
+  the link it printed last matters.
+- **The transaction failed**, or `check` still says `in this node's keystore: no` after it succeeded: it was
+  probably signed by an account other than the stash. Run Step 2 again and sign the new link with the stash.
+- **Anything else**: contact us at `<SUPPORT_CHANNEL>` before you change any key.
+
+## Two things never to do
+
+- **Never run a second node with this validator's keystore** at the same time as this one, and never copy the
+  keystore to another server. Two nodes signing with the same keys is an offence that can be slashed.
+- **Never post the output of `docker inspect` or your node's full command line anywhere public.** It can contain
+  your node's private network key. If we ask for details, send the helper's output only: it shows public keys only.
