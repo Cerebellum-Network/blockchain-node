@@ -10,12 +10,12 @@ P1 <E_SPEC_VERSION> — FILLED: 80800, the release runtime (blockchain-node mast
    its own helper, docs/mainnet/session-keys-helper.sh.
    What:    the runtime spec_version of the upgrade that adds the fifth session key, as
             `state_getRuntimeVersion` reports it after the upgrade.
-   Who:     the runtime version bump of the release runtime (BN-10).
+   Who:     the runtime version bump of the release runtime.
    Why:     the procedure only works once the chain runs that runtime: before it, Session::set_keys
             takes four keys and a five-key call is refused. Operators check the number first.
    Needs:   the runtime upgrade enacted on Mainnet and the post-upgrade checks passed.
 
-P2 <R_IMAGE_DIGEST> — FILLED as guide #1 does it (ruling K5b): the tag cerebellumnetwork/pos-node:8.8.0, with
+P2 <R_IMAGE_DIGEST> — FILLED as guide #1 does it: the tag cerebellumnetwork/pos-node:8.8.0, with
    the digest sha256:63a9e8e88166a9855d32f63662b3a6e53566ac795f6792edff84d6ba1dc7f485 in parentheses as an optional check. If an arm64 image is published under the
    same tag, the tag's digest becomes the multi-arch index digest: update it here and in guide #1.
    What:    the same image as guide #1 (its P2).
@@ -55,7 +55,7 @@ session.nextKeys; proxy.proxy(real, forceProxyType, call); Session and Proxy kee
   (runtime/cere/src/lib.rs, `pub struct SessionKeys`).
 - The upgrade gives every validator the placeholder ddc_verification key "cer!" (0x63657221) followed
   by bytes 4..32 of its stash account (`transform_session_keys`). Nobody holds its secret. The
-  runtime's key map ships empty (owner ruling L4), so this includes Cere's own validators: they set
+  runtime's key map ships empty, so this includes Cere's own validators: they set
   their keys first, with the quick guide. The migration (`session_keys::UpgradeSessionKeys`) writes it into NextKeys and
   QueuedKeys for every stash, with a KeyOwner entry for it.
 - A validator that never calls set_keys keeps the placeholder. Session keys do not gate the staking
@@ -90,7 +90,7 @@ session.nextKeys; proxy.proxy(real, forceProxyType, call); Session and Proxy kee
 
 PREREQUISITES FOR PUBLISHING THIS GUIDE, IN ORDER
  1. The runtime upgrade enacted on Mainnet and its post-upgrade checks passed -> P1.
- 2. Cere's own validators have set their real keys with the quick guide (they go first, ruling L4): each
+ 2. Cere's own validators have set their real keys with the quick guide (they go first): each
     one's nextKeys holds its real key, and author_hasKey answers true on its signing node.
  3. A dry run on a test network by someone following only this text sets a real key.
  4. All placeholders filled, the page re-checked, then handed to Marketing -> P5.

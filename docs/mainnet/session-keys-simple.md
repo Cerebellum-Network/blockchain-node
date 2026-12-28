@@ -1,8 +1,8 @@
 <!--
-MAINTAINER NOTES. Quick guide for Cere's own 8 Mainnet validators (T126: only they get a real ddcVerification key
-at first; every other validator keeps the placeholder the upgrade wrote and is told later). session-key-update.md
+MAINTAINER NOTES. Quick guide for Cere's own 8 Mainnet validators (only they get a real ddcVerification key at
+first; every other validator keeps the placeholder the upgrade wrote and is told later). session-key-update.md
 stays the full reference and the manual path. Placeholder: <SUPPORT_CHANNEL>, as in the full guide. The helper URL
-is pinned to commit 49d9d1f5 on this branch: merge the PR with a merge commit, not a squash, or the pin
+is pinned to commit 6cbeae77 on this branch: merge the PR with a merge commit, not a squash, or the pin
 stops resolving.
 Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, spec 80800 since #28,569,184):
 - SessionKeys = grandpa, babe, im_online, authority_discovery, ddc_verification (runtime/cere/src/lib.rs:580-588);
@@ -21,6 +21,10 @@ Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, s
   "❌ Error collecting validator verification key: FailedToCollectVerificationKey"; the ddc-verification OCW logs
   "⚠️ This validator holds no verification key of the inspector set, skipping verification" at trace level only.
 - Each Cere validator stash is its own controller and signs setKeys itself (no sudo).
+- The helper refuses to rotate unless the node's own log (last 24 h) shows a block it sealed ("Pre-sealed block for
+  proposal at N. Hash now H", sc-consensus-slots 0.54.0 lib.rs:405-411, info level) that is on the chain and whose
+  BABE pre-digest authority index maps, through Session::Validators at that block, to the stash. A standby or a
+  copy that holds the keys but does not author fails it; check warns instead of stopping.
 -->
 
 # [Quick guide] Set the DDC verification key on Cere's Mainnet validators
@@ -58,7 +62,7 @@ production carries on without a gap.
 > session key. The helper only sees public keys. You sign the one transaction yourself, in Polkadot.js Apps.
 
 > 💡 The helper is open source, in Cere's public `blockchain-node` repository:
-> [the helper at commit `49d9d1f5`](https://github.com/Cerebellum-Network/blockchain-node/blob/49d9d1f53ab82e11cf21d94e5aed9d5afd2600a5/docs/mainnet/session-keys-helper.sh).
+> [the helper at commit `6cbeae77`](https://github.com/Cerebellum-Network/blockchain-node/blob/6cbeae77ab480d380448a2a767ea57287d65f20d/docs/mainnet/session-keys-helper.sh).
 > You can read every line before you run it.
 
 **What it sends.** Nothing leaves the server. It talks only to your node's own RPC, on the server itself.
@@ -72,8 +76,9 @@ public keys.
 **What it prints.** Public keys and a Polkadot.js link with the `session.setKeys` call.
 
 **Limits:**
-- `author_rotateKeys` is an RPC method that changes the keystore. Cere's validators already allow such methods on
-  an RPC port that is not published outside the server.
+- `author_rotateKeys` is an RPC method that changes the keystore, so the node must allow such methods on its RPC,
+  which should be reachable only from the server itself. If it does not allow them, the helper stops and nothing
+  changes.
 - The checksum below is published in the same repository as the helper. It shows that your copy is the published
   one. It cannot protect you if the repository itself were compromised.
 - The helper runs with `sudo` and uses Docker, which is as powerful as root on your server.
@@ -83,13 +88,15 @@ public keys.
 On the validator's server:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/49d9d1f53ab82e11cf21d94e5aed9d5afd2600a5/docs/mainnet/session-keys-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/6cbeae77ab480d380448a2a767ea57287d65f20d/docs/mainnet/session-keys-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum session-keys-helper.sh` must print
-`3e8bcbbf88a2ba72983bb265334a0bfca054504647ff2fedd5470571f3d17595`.
+`321d94ffb012917e8bd64d3b311ad7ff851a2045e0d720b42802f31c845f9d19`.
 
 ## Step 2: create the keys on your node
+
+Run it only on the validator that actually produces blocks for that stash.
 
 ```sh
 sudo bash session-keys-helper.sh rotate --stash <your stash address>
@@ -99,14 +106,15 @@ The helper:
 
 1. finds your validator container and its RPC;
 2. checks that the node is on Cere Mainnet, runs runtime 80800 or higher, and is in sync;
-3. checks that this node holds your stash's current block-production keys, so it is really this stash's node;
+3. checks that this node holds your stash's current block-production keys, and that its own log shows a block it
+   produced for this stash in the last 24 hours (a standby or a copy of the node fails this);
 4. asks the node for five new session keys and checks that its keystore holds all five, including the `cer!` key;
 5. prints the five public keys and a Polkadot.js link with the `session.setKeys` call.
 
 If it prints `Nothing to do`, this stash already has a key that this node holds: go to Step 4.
 
-If it prints `STOP:`, nothing was changed. Read the line: it says what to fix (for example the wrong stash, or a
-node still syncing).
+If it prints `STOP:`, nothing was changed. Read the line: it says what to fix (for example the wrong stash, a
+node still syncing, or a node that has not produced a block for this stash in the last 24 hours).
 
 ## Step 3: sign the call with your stash
 
