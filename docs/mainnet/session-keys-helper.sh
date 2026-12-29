@@ -149,6 +149,7 @@ find_node() {
 	[ -n "$BASE_ARG" ] || [ -n "$KEYSTORE_ARG" ] || die "the node's command line sets neither --base-path nor --keystore-path and has no volume at $DATA_DIR_IN_CONTAINER, so the helper cannot find its keystore: follow the full guide ($FULL_GUIDE)"
 	if [ -n "$KEYSTORE_ARG" ]; then
 		KEYSTORE=$(host_path "$KEYSTORE_ARG")
+		KEYSTORE_IN=$KEYSTORE_ARG
 	else
 		local base chains
 		base=$(host_path "$BASE_ARG")
@@ -156,6 +157,7 @@ find_node() {
 		chains=$(ls "$base/chains" 2>/dev/null || true)
 		[ "$(printf '%s\n' "$chains" | grep -c .)" -eq 1 ] || die "expected one chain folder in $base/chains, found: ${chains:-none} (run the helper with sudo if it is not readable): follow the full guide ($FULL_GUIDE)"
 		KEYSTORE="$base/chains/$chains/keystore"
+		KEYSTORE_IN="$BASE_ARG/chains/$chains/keystore"
 	fi
 	[ -n "$KEYSTORE" ] && [ -d "$KEYSTORE" ] || die "cannot find the node's keystore on this server (${KEYSTORE:-${KEYSTORE_ARG:-not on a volume}}; run the helper with sudo if it is not readable): follow the full guide ($FULL_GUIDE)"
 	say "node: container $CONTAINER, keystore $KEYSTORE"
@@ -455,7 +457,7 @@ IN
 insert_key() {
 	find_node
 	check_chain
-	local keys fifth pub public status image platform call i name
+	local keys fifth pub public status image platform call i name owner sibling new_file
 	keys=$(current_keys)
 	say "stash $STASH: this node holds its current block-production keys"
 	status=$(signer_status)
@@ -471,15 +473,18 @@ insert_key() {
 		exit 0
 	fi
 
-	say "creating the new ddcVerification key in the node's keystore"
+	# the key file gets the keystore's owner, so a node run as root or as any other user can read it
+	owner=$(stat -c '%u:%g' "$KEYSTORE") || die "cannot read the owner of $KEYSTORE. Nothing was changed"
+	sibling="$KEYSTORE/$(printf '%s' "$KEY_TYPES_HEX" | cut -d' ' -f2)${keys:$KEY_HEX_LEN:$KEY_HEX_LEN}"
+	say "creating the new ddcVerification key in the node's keystore (as its owner, $owner)"
 	# The secret phrase never reaches a log, a host file or this shell. A throw-away container of the node's image, with
 	# the node's volumes, no network and no log driver, generates the key and inserts it with the node's own binary.
 	# Inside it the phrase lives in a bash variable and a 0600 file in that container's own /dev/shm (memory), which is
 	# overwritten and disappears with the container. Only the public key comes back.
 	image=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")
 	platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null || true)
-	public=$(docker run --rm -i --log-driver none --network none ${platform:+--platform "$platform"} --volumes-from "$CONTAINER" --entrypoint bash "$image" \
-		-s -- "$BASE_ARG" "$CHAIN_ARG" "$KEYSTORE_ARG" "$DDC_KEY_TYPE" <<'IN_CONTAINER'
+	public=$(docker run --rm -i --log-driver none --network none --user "$owner" ${platform:+--platform "$platform"} --volumes-from "$CONTAINER" --entrypoint bash "$image" \
+		-s -- "$CHAIN_ARG" "$KEYSTORE_IN" "$DDC_KEY_TYPE" <<'IN_CONTAINER'
 set +x
 set -eu
 umask 077
@@ -497,15 +502,18 @@ set -C
 printf '%s' "$phrase" > "$f"
 set +C
 trap 'printf "%*s" "${#phrase}" "" > "$f"; phrase=""' EXIT
-args=(/usr/local/bin/cere key insert --chain "$2" --key-type "$4" --scheme sr25519 --suri "$f")
-[ -n "$1" ] && args+=(--base-path "$1")
-[ -n "$3" ] && args+=(--keystore-path "$3")
-"${args[@]}" > /dev/null
+# the exact folder the helper checks afterwards
+/usr/local/bin/cere key insert --chain "$1" --keystore-path "$2" --key-type "$3" --scheme sr25519 --suri "$f" > /dev/null
 printf '%s\n' "$pub"
 IN_CONTAINER
 ) || die "could not create or insert the key. Nothing to submit"
 	printf '%s' "$public" | grep -qE '^0x[0-9a-f]{64}$' || die "unexpected answer from the key step. Nothing to submit"
-	[ "$(has_key "$public" "$DDC_KEY_TYPE_HEX")" = true ] || die "the new key's file is not in $KEYSTORE: the key did not reach the node's keystore. Nothing to submit"
+	new_file="$KEYSTORE/$DDC_KEY_TYPE_HEX${public#0x}"
+	[ "$(has_key "$public" "$DDC_KEY_TYPE_HEX")" = true ] || die "the key step reported success, but the new key's file is not in $KEYSTORE. Nothing to submit, and your node's existing keys are untouched; contact support before trying again"
+	if [ "$(stat -c '%u:%g %a' "$new_file")" != "$(stat -c '%u:%g %a' "$sibling")" ]; then
+		rm -f -- "$new_file"
+		die "the new key's file did not get the owner and mode of your node's other key files ($(stat -c '%u:%g %a' "$sibling")), so the helper removed it again. Nothing was changed: follow the full guide ($FULL_GUIDE)"
+	fi
 
 	call="0x${SET_KEYS_CALL_PREFIX}${keys:0:$((4 * KEY_HEX_LEN))}${public#0x}${EMPTY_PROOF}"
 	say ""
@@ -574,7 +582,7 @@ check() {
 
 CMD="${1:-}"
 [ $# -gt 0 ] && shift
-STASH="" CONTAINER="" RPC="" DEV="" COMMAND="" CHAIN_ARG="" KEYSTORE_ARG="" BASE_ARG="" KEYSTORE=""
+STASH="" CONTAINER="" RPC="" DEV="" COMMAND="" CHAIN_ARG="" KEYSTORE_ARG="" BASE_ARG="" KEYSTORE="" KEYSTORE_IN=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--stash) STASH="${2:-}"; shift 2 ;;
