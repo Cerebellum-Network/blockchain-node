@@ -234,7 +234,7 @@ benchmarks! {
 	verify {
 		assert!(ClusterBonded::<T>::contains_key(&cluster_reserve_id));
 		assert!(ClusterLedger::<T>::contains_key(&cluster_manager_id));
-		let amount = T::ClusterBondingAmount::get();
+		let amount = DdcStaking::<T>::cluster_bond_amount();
 		assert_has_event::<T>(Event::Bonded(cluster_reserve_id, amount).into());
 	}
 
@@ -278,7 +278,7 @@ benchmarks! {
 
 	}: _(RawOrigin::Signed(cluster_manager_id.clone()), cluster_id)
 	verify {
-		let amount = T::ClusterBondingAmount::get();
+		let amount = DdcStaking::<T>::cluster_bond_amount();
 		assert_last_event::<T>(Event::Unbonded(cluster_reserve_id, amount).into());
 	}
 
@@ -328,7 +328,60 @@ benchmarks! {
 	verify {
 		assert!(!ClusterBonded::<T>::contains_key(&cluster_reserve_id));
 		assert!(!ClusterLedger::<T>::contains_key(&cluster_manager_id));
-		let amount = T::ClusterBondingAmount::get();
+		let amount = DdcStaking::<T>::cluster_bond_amount();
 		assert_last_event::<T>(Event::Withdrawn(cluster_reserve_id, amount).into());
+	}
+
+	set_cluster_bond_amount {
+		let amount: BalanceOf<T> = T::Currency::minimum_balance().saturating_mul(1_000u32.into());
+	}: _(RawOrigin::Root, amount)
+	verify {
+		assert_eq!(ClusterBondAmount::<T>::get(), Some(amount));
+	}
+
+	bond_extra_cluster {
+		let cluster_id = ClusterId::from([1; 20]);
+		let cluster_manager_id = create_funded_user_with_balance::<T>("cluster-controller", 0, 1_000_000);
+		let cluster_reserve_id = create_funded_user_with_balance::<T>("cluster-stash", 0, 1_000_000);
+		let customer_deposit_contract = create_funded_user_with_balance::<T>("customer-deposit-contract", 0, 1_000_000);
+
+		T::ClusterCreator::create_cluster(
+			cluster_id,
+			cluster_manager_id.clone(),
+			cluster_reserve_id.clone(),
+			ClusterParams {
+				node_provider_auth_contract: None,
+				erasure_coding_required: 0,
+				erasure_coding_total: 0,
+				replication_total: 0,
+			},
+			ClusterProtocolParams {
+				treasury_share: Perquintill::default(),
+				validators_share: Perquintill::default(),
+				cluster_reserve_share: Perquintill::default(),
+				storage_bond_size: 100u32.into(),
+				storage_chill_delay: 50u32.into(),
+				storage_unbonding_delay: 50u32.into(),
+				cost_per_mb_stored: 10,
+				cost_per_mb_streamed: 10,
+				cost_per_put_request: 10,
+				cost_per_get_request: 10,
+				cost_per_gpu_unit: 0,
+				cost_per_cpu_unit: 0,
+				cost_per_ram_unit: 0,
+				customer_deposit_contract,
+			}
+		)?;
+
+		DdcStaking::<T>::bond_cluster(RawOrigin::Signed(cluster_reserve_id.clone()).into(), cluster_id)?;
+		let extra = T::Currency::minimum_balance();
+
+		whitelist_account!(cluster_reserve_id);
+
+	}: _(RawOrigin::Signed(cluster_reserve_id.clone()), cluster_id, extra)
+	verify {
+		let total = DdcStaking::<T>::cluster_bond_amount() + extra;
+		assert_eq!(ClusterLedger::<T>::get(&cluster_manager_id).map(|ledger| ledger.total), Some(total));
+		assert_last_event::<T>(Event::Bonded(cluster_reserve_id, extra).into());
 	}
 }

@@ -36,6 +36,7 @@ use ddc_primitives::traits::{
 	node::NodeManager,
 	staking::{ClusterBondController, StakerCreator, StakingVisitor, StakingVisitorError},
 };
+use ddc_primitives::ClusterStatus;
 pub use ddc_primitives::{ClusterId, ClusterNodesCount, NodePubKey, NodeType};
 pub use pallet::*;
 use polkadot_sdk::frame_support::{
@@ -190,6 +191,7 @@ pub mod pallet {
 
 		type NodeManager: NodeManager<Self::AccountId>;
 
+		/// The amount a new cluster bond locks while `ClusterBondAmount` is unset.
 		type ClusterBondingAmount: Get<BalanceOf<Self>>;
 
 		type ClusterUnboningDelay: Get<BlockNumberFor<Self>>;
@@ -235,6 +237,10 @@ pub mod pallet {
 	pub type NominatedStash<T: Config> =
 		StorageMap<_, Blake2_128Concat, NodePubKey, (T::AccountId, T::AccountId)>;
 
+	/// The amount a new cluster bond locks; `ClusterBondingAmount` applies while none is set.
+	#[pallet::storage]
+	pub type ClusterBondAmount<T: Config> = StorageValue<_, BalanceOf<T>, OptionQuery>;
+
 	#[pallet::genesis_config]
 	pub struct GenesisConfig<T: Config> {
 		#[allow(clippy::type_complexity)]
@@ -274,7 +280,7 @@ pub mod pallet {
 			}
 
 			for &(ref cluster_stash, ref cluster_controller, _cluster) in &self.clusters {
-				let amount = T::ClusterBondingAmount::get();
+				let amount = Pallet::<T>::cluster_bond_amount();
 
 				assert!(
 					!<ClusterBonded<T>>::contains_key(cluster_stash),
@@ -336,6 +342,8 @@ pub mod pallet {
 		/// An account that unbonded tokens below the minimum value set for the cluster his
 		/// DDC node was assigned to \[stash\]
 		Left(T::AccountId),
+		/// The amount a new cluster bond locks was set. \[amount\]
+		ClusterBondAmountSet(BalanceOf<T>),
 	}
 
 	#[pallet::error]
@@ -394,6 +402,8 @@ pub mod pallet {
 		NotNodeProvider,
 		/// The node's provider did not nominate this stash for the node.
 		StashNotNominated,
+		/// The cluster is neither bonded nor activated.
+		ClusterNotBonded,
 	}
 
 	#[pallet::call]
@@ -868,7 +878,7 @@ pub mod pallet {
 				Err(Error::<T>::AlreadyPaired)?
 			}
 
-			let amount = T::ClusterBondingAmount::get();
+			let amount = Self::cluster_bond_amount();
 
 			// Reject a bond which is considered to be _dust_.
 			if amount < T::Currency::minimum_balance() {
@@ -1009,9 +1019,82 @@ pub mod pallet {
 
 			Ok(())
 		}
+
+		/// Set the amount a new cluster bond locks. Clusters already bonded keep their bond.
+		///
+		/// The dispatch origin for this call must be _Root_.
+		///
+		/// Emits `ClusterBondAmountSet`.
+		#[pallet::call_index(12)]
+		#[pallet::weight(T::WeightInfo::set_cluster_bond_amount())]
+		pub fn set_cluster_bond_amount(
+			origin: OriginFor<T>,
+			amount: BalanceOf<T>,
+		) -> DispatchResult {
+			ensure_root(origin)?;
+			ensure!(amount >= T::Currency::minimum_balance(), Error::<T>::InsufficientBond);
+
+			ClusterBondAmount::<T>::put(amount);
+			Self::deposit_event(Event::<T>::ClusterBondAmountSet(amount));
+
+			Ok(())
+		}
+
+		/// Add `value` of the reserve's free balance to a bonded or activated cluster's bond.
+		///
+		/// The dispatch origin for this call must be _Signed_ by the cluster's reserve, the
+		/// stash of its bond.
+		///
+		/// Emits `Bonded`.
+		#[pallet::call_index(13)]
+		#[pallet::weight(T::WeightInfo::bond_extra_cluster())]
+		pub fn bond_extra_cluster(
+			origin: OriginFor<T>,
+			cluster_id: ClusterId,
+			#[pallet::compact] value: BalanceOf<T>,
+		) -> DispatchResult {
+			let cluster_stash = ensure_signed(origin)?;
+			let (controller, stash) =
+				<T::ClusterProtocol as ClusterQuery<T::AccountId>>::get_manager_and_reserve_id(
+					&cluster_id,
+				)?;
+			ensure!(stash == cluster_stash, Error::<T>::NotStash);
+
+			let status = <T::ClusterProtocol as ClusterQuery<T::AccountId>>::get_cluster_status(
+				&cluster_id,
+			)?;
+			ensure!(
+				matches!(status, ClusterStatus::Bonded | ClusterStatus::Activated),
+				Error::<T>::ClusterNotBonded
+			);
+
+			let bonded_controller =
+				<ClusterBonded<T>>::get(&stash).ok_or(Error::<T>::ClusterNotBonded)?;
+			ensure!(bonded_controller == controller, Error::<T>::BondInconsistent);
+			let mut ledger =
+				<ClusterLedger<T>>::get(&controller).ok_or(Error::<T>::ClusterNotBonded)?;
+			ensure!(ledger.stash == stash, Error::<T>::BondInconsistent);
+
+			ensure!(!value.is_zero(), Error::<T>::InsufficientBond);
+			let total = ledger.total.checked_add(&value).ok_or(Error::<T>::ArithmeticOverflow)?;
+			ensure!(T::Currency::free_balance(&stash) >= total, Error::<T>::InsufficientBond);
+
+			ledger.total = total;
+			ledger.active =
+				ledger.active.checked_add(&value).ok_or(Error::<T>::ArithmeticOverflow)?;
+			Self::update_cluster_ledger(&controller, &ledger);
+			Self::deposit_event(Event::<T>::Bonded(stash, value));
+
+			Ok(())
+		}
 	}
 
 	impl<T: Config> Pallet<T> {
+		/// The amount a new cluster bond locks.
+		pub fn cluster_bond_amount() -> BalanceOf<T> {
+			ClusterBondAmount::<T>::get().unwrap_or_else(T::ClusterBondingAmount::get)
+		}
+
 		/// Update the ledger for a node controller.
 		///
 		/// This will also update the stash lock.
@@ -1176,7 +1259,7 @@ pub mod pallet {
 			cluster_id: ClusterId,
 		) -> DispatchResult {
 			ClusterBonded::<T>::insert(&cluster_stash, &cluster_controller);
-			let amount = T::ClusterBondingAmount::get();
+			let amount = Self::cluster_bond_amount();
 			Self::deposit_event(Event::<T>::Bonded(cluster_stash.clone(), amount));
 			let ledger = StakingLedger {
 				stash: cluster_stash,
