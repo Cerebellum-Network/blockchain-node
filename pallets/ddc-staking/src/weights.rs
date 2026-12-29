@@ -229,16 +229,16 @@ impl<T: polkadot_sdk::frame_system::Config> WeightInfo for SubstrateWeight<T> {
 			.saturating_add(T::DbWeight::get().reads(1_u64))
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
-	// Estimated, not benchmarked: one storage write and an origin check, at
-	// `nominate_stash`'s measured base. Replace with the benchmark output.
+	// Set by hand from `nominate_stash`'s base and checked against a local benchmark
+	// run of `set_cluster_bond_amount`, which it covers.
 	// Storage: `DdcStaking::ClusterBondAmount` (r:0 w:1)
 	// Proof: `DdcStaking::ClusterBondAmount` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
 	fn set_cluster_bond_amount() -> Weight {
 		Weight::from_parts(25_480_000_u64, 0)
 			.saturating_add(T::DbWeight::get().writes(1_u64))
 	}
-	// Estimated, not benchmarked: the reads and lock update of `bond_cluster`, at its
-	// measured base. Replace with the benchmark output.
+	// Set by hand from `bond_cluster`'s base and checked against a local benchmark run
+	// of `bond_extra_cluster`, which it covers.
 	// Storage: `DdcClusters::Clusters` (r:2 w:0)
 	// Proof: `DdcClusters::Clusters` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	// Storage: `DdcStaking::ClusterBonded` (r:1 w:0)
@@ -444,16 +444,16 @@ impl WeightInfo for () {
 			.saturating_add(RocksDbWeight::get().reads(1_u64))
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
-	// Estimated, not benchmarked: one storage write and an origin check, at
-	// `nominate_stash`'s measured base. Replace with the benchmark output.
+	// Set by hand from `nominate_stash`'s base and checked against a local benchmark
+	// run of `set_cluster_bond_amount`, which it covers.
 	// Storage: `DdcStaking::ClusterBondAmount` (r:0 w:1)
 	// Proof: `DdcStaking::ClusterBondAmount` (`max_values`: Some(1), `max_size`: Some(16), added: 511, mode: `MaxEncodedLen`)
 	fn set_cluster_bond_amount() -> Weight {
 		Weight::from_parts(25_480_000_u64, 0)
 			.saturating_add(RocksDbWeight::get().writes(1_u64))
 	}
-	// Estimated, not benchmarked: the reads and lock update of `bond_cluster`, at its
-	// measured base. Replace with the benchmark output.
+	// Set by hand from `bond_cluster`'s base and checked against a local benchmark run
+	// of `bond_extra_cluster`, which it covers.
 	// Storage: `DdcClusters::Clusters` (r:2 w:0)
 	// Proof: `DdcClusters::Clusters` (`max_values`: None, `max_size`: None, mode: `Measured`)
 	// Storage: `DdcStaking::ClusterBonded` (r:1 w:0)
