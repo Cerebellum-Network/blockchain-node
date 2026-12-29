@@ -304,3 +304,21 @@ pub mod v1 {
 		}
 	}
 }
+
+/// Stops a try-runtime upgrade check while any cluster proposal is open. A stored proposal holds a
+/// call carrying `ClusterProtocolParams`, which stops decoding when that struct changes layout.
+pub struct EnsureNoOpenProposals<T>(PhantomData<T>);
+
+impl<T: Config> OnRuntimeUpgrade for EnsureNoOpenProposals<T> {
+	fn on_runtime_upgrade() -> Weight {
+		Weight::zero()
+	}
+
+	#[cfg(feature = "try-runtime")]
+	fn pre_upgrade(
+	) -> Result<polkadot_sdk::sp_std::vec::Vec<u8>, polkadot_sdk::sp_runtime::DispatchError> {
+		let open = crate::ClusterProposal::<T>::iter_keys().count();
+		ensure!(open == 0, "a cluster proposal is open and would stop decoding after the upgrade");
+		Ok(polkadot_sdk::sp_std::vec::Vec::new())
+	}
+}

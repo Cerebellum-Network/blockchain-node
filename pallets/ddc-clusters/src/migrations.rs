@@ -1026,7 +1026,7 @@ pub mod v7 {
 			on_chain_version
 		);
 
-		if on_chain_version == 6 && current_version == 7 {
+		if on_chain_version == 6 && current_version >= 7 {
 			let mut translated = 0u64;
 			let count = v5::Clusters::<T>::iter().count();
 			info!(
@@ -1101,10 +1101,10 @@ pub mod v7 {
 			let current_version = Pallet::<T>::in_code_storage_version();
 			let on_chain_version = Pallet::<T>::on_chain_storage_version();
 
-			ensure!(current_version == 7, "must_upgrade");
+			ensure!(current_version >= 7, "must_upgrade");
 			ensure!(
-				current_version == on_chain_version,
-				"after migration, the current_version and on_chain_version should be the same"
+				on_chain_version >= 7,
+				"after migration, the on_chain_version should be at least 7"
 			);
 			Ok(())
 		}
@@ -1260,6 +1260,257 @@ pub mod v7 {
 				assert_eq!(migrated.status, ClusterStatus::Activated);
 				assert_eq!(migrated.last_paid_era, stored.last_paid_era);
 				assert_eq!(migrated.props.replication_total, stored.props.replication_total);
+			});
+		}
+	}
+}
+
+pub mod v8 {
+	use super::*;
+	use crate::{BalanceOf, ClustersGovParams};
+	use ddc_primitives::ClusterProtocolParams;
+	use polkadot_sdk::frame_support::{pallet_prelude::*, traits::Get, weights::Weight};
+	use polkadot_sdk::sp_std::marker::PhantomData;
+	#[cfg(feature = "try-runtime")]
+	use polkadot_sdk::sp_std::vec::Vec;
+
+	type OldParams<T> = v6::ClusterProtocolParams<
+		BalanceOf<T>,
+		BlockNumberFor<T>,
+		<T as polkadot_sdk::frame_system::Config>::AccountId,
+	>;
+
+	/// Appends `min_monthly_yield` to every stored cluster protocol params, set to 0.
+	pub fn migrate_to_v8<T: Config>() -> Weight {
+		let on_chain_version = Pallet::<T>::on_chain_storage_version();
+		let current_version = Pallet::<T>::in_code_storage_version();
+
+		info!(
+			target: LOG_TARGET,
+			"Running migration with current storage version {:?} / onchain {:?}",
+			current_version,
+			on_chain_version
+		);
+
+		if on_chain_version == 7 && current_version >= 8 {
+			let mut translated = 0u64;
+
+			ClustersGovParams::<T>::translate::<OldParams<T>, _>(
+				|cluster_id: ClusterId, old: OldParams<T>| {
+					info!(target: LOG_TARGET, "     Migrating protocol params for cluster {:?} ...", cluster_id);
+					translated.saturating_inc();
+
+					Some(ClusterProtocolParams {
+						treasury_share: old.treasury_share,
+						validators_share: old.validators_share,
+						cluster_reserve_share: old.cluster_reserve_share,
+						storage_bond_size: old.storage_bond_size,
+						storage_chill_delay: old.storage_chill_delay,
+						storage_unbonding_delay: old.storage_unbonding_delay,
+						cost_per_mb_stored: old.cost_per_mb_stored,
+						cost_per_mb_streamed: old.cost_per_mb_streamed,
+						cost_per_put_request: old.cost_per_put_request,
+						cost_per_get_request: old.cost_per_get_request,
+						cost_per_gpu_unit: old.cost_per_gpu_unit,
+						cost_per_cpu_unit: old.cost_per_cpu_unit,
+						cost_per_ram_unit: old.cost_per_ram_unit,
+						customer_deposit_contract: old.customer_deposit_contract,
+						min_monthly_yield: 0,
+					})
+				},
+			);
+
+			StorageVersion::new(8).put::<Pallet<T>>();
+			info!(
+				target: LOG_TARGET,
+				"Upgraded {} records, storage to version {:?}",
+				translated,
+				current_version
+			);
+
+			T::DbWeight::get().reads_writes(translated + 1, translated + 1)
+		} else {
+			info!(target: LOG_TARGET, " >>> Unused migration!");
+			T::DbWeight::get().reads(1)
+		}
+	}
+
+	pub struct MigrateToV8<T>(PhantomData<T>);
+
+	impl<T: Config> OnRuntimeUpgrade for MigrateToV8<T> {
+		fn on_runtime_upgrade() -> Weight {
+			migrate_to_v8::<T>()
+		}
+
+		#[cfg(feature = "try-runtime")]
+		fn pre_upgrade() -> Result<Vec<u8>, polkadot_sdk::sp_runtime::DispatchError> {
+			if Pallet::<T>::on_chain_storage_version() != 7 {
+				return Ok(Vec::<(ClusterId, OldParams<T>)>::new().encode());
+			}
+			let old: Vec<(ClusterId, OldParams<T>)> = v6::ClustersGovParams::<T>::iter().collect();
+			Ok(old.encode())
+		}
+
+		#[cfg(feature = "try-runtime")]
+		fn post_upgrade(
+			prev_state: Vec<u8>,
+		) -> Result<(), polkadot_sdk::sp_runtime::DispatchError> {
+			let old: Vec<(ClusterId, OldParams<T>)> = Decode::decode(&mut &prev_state[..])
+				.map_err(|_| "pre_upgrade state does not decode")?;
+
+			ensure!(
+				old.len() as u64 == ClustersGovParams::<T>::iter_keys().count() as u64 ||
+					old.is_empty(),
+				"the cluster protocol params count before and after the migration should be the same"
+			);
+			for (cluster_id, before) in old {
+				let after = ClustersGovParams::<T>::get(cluster_id)
+					.ok_or("cluster protocol params missing after the migration")?;
+				ensure!(
+					after.treasury_share == before.treasury_share
+						&& after.validators_share == before.validators_share
+						&& after.cluster_reserve_share == before.cluster_reserve_share
+						&& after.storage_bond_size == before.storage_bond_size
+						&& after.storage_chill_delay == before.storage_chill_delay
+						&& after.storage_unbonding_delay == before.storage_unbonding_delay
+						&& after.cost_per_mb_stored == before.cost_per_mb_stored
+						&& after.cost_per_mb_streamed == before.cost_per_mb_streamed
+						&& after.cost_per_put_request == before.cost_per_put_request
+						&& after.cost_per_get_request == before.cost_per_get_request
+						&& after.cost_per_gpu_unit == before.cost_per_gpu_unit
+						&& after.cost_per_cpu_unit == before.cost_per_cpu_unit
+						&& after.cost_per_ram_unit == before.cost_per_ram_unit
+						&& after.customer_deposit_contract == before.customer_deposit_contract,
+					"a cluster protocol param changed in the migration"
+				);
+				ensure!(after.min_monthly_yield == 0, "min_monthly_yield must start at 0");
+			}
+
+			let current_version = Pallet::<T>::in_code_storage_version();
+			let on_chain_version = Pallet::<T>::on_chain_storage_version();
+			ensure!(current_version >= 8, "must_upgrade");
+			ensure!(
+				on_chain_version >= 8,
+				"after migration, the on_chain_version should be at least 8"
+			);
+			Ok(())
+		}
+	}
+
+	#[cfg(test)]
+	mod test {
+		use super::*;
+		use crate::mock::{AccountId, ExtBuilder, Test};
+
+		fn stored_params(seed: u8) -> OldParams<Test> {
+			v6::ClusterProtocolParams {
+				treasury_share: Perquintill::from_percent(1),
+				validators_share: Perquintill::from_percent(2),
+				cluster_reserve_share: Perquintill::from_percent(3),
+				storage_bond_size: 650_000,
+				storage_chill_delay: 100_800,
+				storage_unbonding_delay: 100_801,
+				cost_per_mb_stored: 10_742_187_500_000,
+				cost_per_mb_streamed: 11,
+				cost_per_put_request: 12,
+				cost_per_get_request: 13,
+				cost_per_gpu_unit: 14,
+				cost_per_cpu_unit: 15,
+				cost_per_ram_unit: 16,
+				customer_deposit_contract: AccountId::from([seed; 32]),
+			}
+		}
+
+		fn migrated(old: OldParams<Test>) -> ClusterProtocolParams<u128, u64, AccountId> {
+			ClusterProtocolParams {
+				treasury_share: old.treasury_share,
+				validators_share: old.validators_share,
+				cluster_reserve_share: old.cluster_reserve_share,
+				storage_bond_size: old.storage_bond_size,
+				storage_chill_delay: old.storage_chill_delay,
+				storage_unbonding_delay: old.storage_unbonding_delay,
+				cost_per_mb_stored: old.cost_per_mb_stored,
+				cost_per_mb_streamed: old.cost_per_mb_streamed,
+				cost_per_put_request: old.cost_per_put_request,
+				cost_per_get_request: old.cost_per_get_request,
+				cost_per_gpu_unit: old.cost_per_gpu_unit,
+				cost_per_cpu_unit: old.cost_per_cpu_unit,
+				cost_per_ram_unit: old.cost_per_ram_unit,
+				customer_deposit_contract: old.customer_deposit_contract,
+				min_monthly_yield: 0,
+			}
+		}
+
+		fn a_v7_chain_with(clusters: &[ClusterId]) {
+			StorageVersion::new(7).put::<Pallet<Test>>();
+			let _ = v6::ClustersGovParams::<Test>::clear(u32::MAX, None);
+			for (i, cluster_id) in clusters.iter().enumerate() {
+				v6::ClustersGovParams::<Test>::insert(cluster_id, stored_params(i as u8 + 1));
+			}
+		}
+
+		#[test]
+		fn every_cluster_keeps_its_params_and_gets_a_zero_min_monthly_yield() {
+			ExtBuilder.build_and_execute(|| {
+				let clusters = [ClusterId::from([10; 20]), ClusterId::from([11; 20])];
+				a_v7_chain_with(&clusters);
+
+				MigrateToV8::<Test>::on_runtime_upgrade();
+
+				assert_eq!(StorageVersion::get::<Pallet<Test>>(), 8);
+				for (i, cluster_id) in clusters.iter().enumerate() {
+					assert_eq!(
+						ClustersGovParams::<Test>::get(cluster_id),
+						Some(migrated(stored_params(i as u8 + 1)))
+					);
+				}
+				assert_eq!(ClustersGovParams::<Test>::iter_keys().count(), 2);
+			});
+		}
+
+		#[test]
+		fn a_v6_chain_runs_v7_then_v8_in_one_upgrade() {
+			ExtBuilder.build_and_execute(|| {
+				let cluster_id = ClusterId::from([10; 20]);
+				a_v7_chain_with(&[cluster_id]);
+				let _ = v5::Clusters::<Test>::clear(u32::MAX, None);
+				StorageVersion::new(6).put::<Pallet<Test>>();
+
+				<(v7::MigrateToV7<Test>, MigrateToV8<Test>)>::on_runtime_upgrade();
+
+				assert_eq!(StorageVersion::get::<Pallet<Test>>(), 8);
+				assert_eq!(
+					ClustersGovParams::<Test>::get(cluster_id),
+					Some(migrated(stored_params(1)))
+				);
+			});
+		}
+
+		#[test]
+		fn the_migration_does_nothing_once_the_storage_is_at_v8() {
+			ExtBuilder.build_and_execute(|| {
+				let cluster_id = ClusterId::from([10; 20]);
+				a_v7_chain_with(&[cluster_id]);
+				MigrateToV8::<Test>::on_runtime_upgrade();
+				let after_first = ClustersGovParams::<Test>::get(cluster_id);
+
+				MigrateToV8::<Test>::on_runtime_upgrade();
+
+				assert_eq!(ClustersGovParams::<Test>::get(cluster_id), after_first);
+			});
+		}
+
+		#[cfg(feature = "try-runtime")]
+		#[test]
+		fn the_migration_checks_pass_when_the_migration_runs_twice() {
+			ExtBuilder.build_and_execute(|| {
+				a_v7_chain_with(&[ClusterId::from([10; 20]), ClusterId::from([11; 20])]);
+
+				for _ in 0..2 {
+					let state = MigrateToV8::<Test>::pre_upgrade().unwrap();
+					MigrateToV8::<Test>::on_runtime_upgrade();
+					MigrateToV8::<Test>::post_upgrade(state).unwrap();
+				}
 			});
 		}
 	}

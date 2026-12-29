@@ -352,6 +352,7 @@ impl ExtBuilder {
 			cost_per_cpu_unit: 0,
 			cost_per_ram_unit: 0,
 			customer_deposit_contract,
+			min_monthly_yield: 0,
 		};
 
 		let node_pub_key = NodePubKey::StoragePubKey(AccountId::from([0; 32]));

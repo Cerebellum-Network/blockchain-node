@@ -50,7 +50,7 @@ use polkadot_sdk::frame_system::pallet_prelude::*;
 use polkadot_sdk::sp_core::crypto::UncheckedFrom;
 use polkadot_sdk::sp_runtime::{
 	traits::{CheckedSub, Saturating},
-	SaturatedConversion,
+	Perquintill, SaturatedConversion,
 };
 use polkadot_sdk::sp_std::prelude::*;
 
@@ -77,7 +77,7 @@ pub mod pallet {
 
 	/// The current storage version.
 	const STORAGE_VERSION: polkadot_sdk::frame_support::traits::StorageVersion =
-		polkadot_sdk::frame_support::traits::StorageVersion::new(7);
+		polkadot_sdk::frame_support::traits::StorageVersion::new(8);
 
 	#[pallet::pallet]
 	#[pallet::storage_version(STORAGE_VERSION)]
@@ -214,6 +214,8 @@ pub mod pallet {
 		ReserveNominationExpired,
 		NotNominatedReserve,
 		NotNominationParty,
+		/// The treasury, validators and cluster reserve shares add up to more than 100%.
+		ProtocolSharesExceed100Percent,
 	}
 
 	#[pallet::storage]
@@ -661,6 +663,7 @@ pub mod pallet {
 			);
 
 			ensure!(!Clusters::<T>::contains_key(cluster_id), Error::<T>::ClusterAlreadyExists);
+			Self::ensure_protocol_shares_within_100_percent(&initial_protocol_params)?;
 			let cluster =
 				Cluster::new(cluster_id, cluster_manager_id, cluster_reserve_id, cluster_params);
 
@@ -670,6 +673,21 @@ pub mod pallet {
 			Self::deposit_event(Event::<T>::ClusterProtocolParamsSet { cluster_id });
 			ClustersNodesStats::<T>::insert(cluster_id, ClusterNodesStats::default());
 
+			Ok(())
+		}
+
+		/// The treasury, validators and cluster reserve shares must leave the providers a
+		/// non-negative share: their sum may be at most 100%.
+		fn ensure_protocol_shares_within_100_percent(
+			params: &ClusterProtocolParams<BalanceOf<T>, BlockNumberFor<T>, T::AccountId>,
+		) -> DispatchResult {
+			let sum = u128::from(params.treasury_share.deconstruct())
+				+ u128::from(params.validators_share.deconstruct())
+				+ u128::from(params.cluster_reserve_share.deconstruct());
+			ensure!(
+				sum <= u128::from(Perquintill::one().deconstruct()),
+				Error::<T>::ProtocolSharesExceed100Percent
+			);
 			Ok(())
 		}
 
@@ -736,6 +754,7 @@ pub mod pallet {
 				ClustersGovParams::<T>::contains_key(cluster_id),
 				Error::<T>::ClusterProtocolParamsNotSet
 			);
+			Self::ensure_protocol_shares_within_100_percent(&cluster_protocol_params)?;
 
 			ClustersGovParams::<T>::insert(cluster_id, cluster_protocol_params);
 			Self::deposit_event(Event::<T>::ClusterProtocolParamsSet { cluster_id: *cluster_id });

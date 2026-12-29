@@ -168,7 +168,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80073,
+	spec_version: 80079,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -1514,7 +1514,7 @@ impl pallet_ddc_payouts::Config for Runtime {
 }
 
 parameter_types! {
-	pub const ClusterBondingAmount: Balance = 100 * GRAND;
+	pub const ClusterBondingAmount: Balance = 20_000 * GRAND;
 	pub const ClusterUnboningDelay: BlockNumber = 28 * DAYS;
 }
 
@@ -2116,7 +2116,15 @@ pub type CheckedExtrinsic = generic::CheckedExtrinsic<AccountId, RuntimeCall, Tx
 // 	>,
 // );
 
-type Migrations = (RemoveChainBridge, RemoveErc721, RemoveErc20, RemovePoolWithdrawalFix);
+type Migrations = (
+	RemoveChainBridge,
+	RemoveErc721,
+	RemoveErc20,
+	RemovePoolWithdrawalFix,
+	pallet_ddc_clusters_gov::migrations::EnsureNoOpenProposals<Runtime>,
+	pallet_ddc_clusters::migrations::v7::MigrateToV7<Runtime>,
+	pallet_ddc_clusters::migrations::v8::MigrateToV8<Runtime>,
+);
 
 parameter_types! {
 	pub const ChainBridgePalletName: &'static str = "ChainBridge";
@@ -2848,6 +2856,14 @@ mod tests {
 				DdcVerification::set_inspector_whitelist(RuntimeOrigin::root(), keys(6)),
 				pallet_ddc_verification::Error::<Runtime>::NotASessionKey
 			);
+		});
+	}
+
+	#[test]
+	fn the_cluster_bond_is_20m_cere_while_no_amount_is_stored() {
+		polkadot_sdk::sp_io::TestExternalities::default().execute_with(|| {
+			assert_eq!(pallet_ddc_staking::ClusterBondAmount::<Runtime>::get(), None);
+			assert_eq!(DdcStaking::cluster_bond_amount(), 20_000_000 * DOLLARS);
 		});
 	}
 
