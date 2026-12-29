@@ -20,7 +20,7 @@ shopt -s inherit_errexit
 readonly MAINNET_GENESIS="0x81443836a9a24caaa23f1241897d1235717535711d1d3fe24eae4fdc942c092c"
 readonly MIN_SPEC_VERSION=80800
 readonly APPS_URL="https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws"
-readonly FULL_GUIDE="docs/mainnet/session-key-update.md in Cere's blockchain-node repository"
+readonly SUPPORT="Nothing was changed: contact Cere support"
 readonly PUBLIC_RPC="https://rpc.mainnet.cere.network"
 readonly IMAGE_REPO="cerebellumnetwork/pos-node"
 readonly LABEL_PROJECT_DIR="com.docker.compose.project.working_dir"
@@ -119,7 +119,7 @@ host_path() {
 }
 
 find_node() {
-	command -v docker >/dev/null 2>&1 || die "docker not found. The helper works with a node that runs in Docker; for any other setup follow the full guide ($FULL_GUIDE)"
+	command -v docker >/dev/null 2>&1 || die "docker not found. The helper works only with a node that runs in Docker. $SUPPORT"
 	if [ -z "$CONTAINER" ]; then
 		local found here
 		# first: a node container started with Docker Compose from this folder, as in the node-client upgrade guide
@@ -131,7 +131,7 @@ find_node() {
 				| while read -r c; do docker inspect --format '{{.Path}} {{join .Args " "}}' "$c" | grep -q -- '--validator' && printf '%s\n' "$c"; done)
 		fi
 		case "$(printf '%s\n' "$found" | grep -c .)" in
-			0) die "no running $IMAGE_REPO container with --validator on this server. If your node runs in Docker under another image name, give --container <name>; if it does not run in Docker, follow the full guide ($FULL_GUIDE)" ;;
+			0) die "no running $IMAGE_REPO container with --validator on this server. If your node runs in Docker under another image name, give --container <name>; the helper works only with a node that runs in Docker. $SUPPORT" ;;
 			1) CONTAINER=$found ;;
 			*) die "more than one validator container on this server: $(printf '%s' "$found" | tr '\n' ' '). Run the helper in the folder of the node's docker-compose.yaml, or give --container <name>" ;;
 		esac
@@ -143,23 +143,23 @@ find_node() {
 	KEYSTORE_ARG=$(flag_value --keystore-path "$COMMAND")
 	BASE_ARG=$(flag_value --base-path "$COMMAND")
 	[ -n "$BASE_ARG" ] || BASE_ARG=$(flag_value -d "$COMMAND")
-	[ -n "$CHAIN_ARG" ] || die "cannot find the node's --chain value in its command line: follow the full guide ($FULL_GUIDE)"
+	[ -n "$CHAIN_ARG" ] || die "cannot find the node's --chain value in its command line. $SUPPORT"
 	# no base path flag: the image's /data volume, as in the node-client upgrade helper; the keystore checks below prove it
 	if [ -z "$BASE_ARG" ] && [ -z "$KEYSTORE_ARG" ] && [ -n "$(host_path "$DATA_DIR_IN_CONTAINER")" ]; then BASE_ARG=$DATA_DIR_IN_CONTAINER; fi
-	[ -n "$BASE_ARG" ] || [ -n "$KEYSTORE_ARG" ] || die "the node's command line sets neither --base-path nor --keystore-path and has no volume at $DATA_DIR_IN_CONTAINER, so the helper cannot find its keystore: follow the full guide ($FULL_GUIDE)"
+	[ -n "$BASE_ARG" ] || [ -n "$KEYSTORE_ARG" ] || die "the node's command line sets neither --base-path nor --keystore-path and has no volume at $DATA_DIR_IN_CONTAINER, so the helper cannot find its keystore. $SUPPORT"
 	if [ -n "$KEYSTORE_ARG" ]; then
 		KEYSTORE=$(host_path "$KEYSTORE_ARG")
 		KEYSTORE_IN=$KEYSTORE_ARG
 	else
 		local base chains
 		base=$(host_path "$BASE_ARG")
-		[ -n "$base" ] || die "the node's base path $BASE_ARG is not on a volume of $CONTAINER: follow the full guide ($FULL_GUIDE)"
+		[ -n "$base" ] || die "the node's base path $BASE_ARG is not on a volume of $CONTAINER. $SUPPORT"
 		chains=$(ls "$base/chains" 2>/dev/null || true)
-		[ "$(printf '%s\n' "$chains" | grep -c .)" -eq 1 ] || die "expected one chain folder in $base/chains, found: ${chains:-none} (run the helper with sudo if it is not readable): follow the full guide ($FULL_GUIDE)"
+		[ "$(printf '%s\n' "$chains" | grep -c .)" -eq 1 ] || die "expected one chain folder in $base/chains, found: ${chains:-none} (run the helper with sudo if it is not readable). $SUPPORT"
 		KEYSTORE="$base/chains/$chains/keystore"
 		KEYSTORE_IN="$BASE_ARG/chains/$chains/keystore"
 	fi
-	[ -n "$KEYSTORE" ] && [ -d "$KEYSTORE" ] || die "cannot find the node's keystore on this server (${KEYSTORE:-${KEYSTORE_ARG:-not on a volume}}; run the helper with sudo if it is not readable): follow the full guide ($FULL_GUIDE)"
+	[ -n "$KEYSTORE" ] && [ -d "$KEYSTORE" ] || die "cannot find the node's keystore on this server (${KEYSTORE:-${KEYSTORE_ARG:-not on a volume}}; run the helper with sudo if it is not readable). $SUPPORT"
 	say "node: container $CONTAINER, keystore $KEYSTORE"
 	find_rpc
 }
@@ -457,7 +457,7 @@ IN
 insert_key() {
 	find_node
 	check_chain
-	local keys fifth pub public status image platform call i name owner sibling new_file
+	local keys fifth pub public status image platform call i name owner owners writer sibling new_file
 	keys=$(current_keys)
 	say "stash $STASH: this node holds its current block-production keys"
 	status=$(signer_status)
@@ -473,17 +473,24 @@ insert_key() {
 		exit 0
 	fi
 
-	# the key file gets the keystore's owner, so a node run as root or as any other user can read it
-	owner=$(stat -c '%u:%g' "$KEYSTORE") || die "cannot read the owner of $KEYSTORE. Nothing was changed"
+	# The new key file is written as the keystore folder's owner (who can create files in it) and then gets the owner of
+	# the node's existing key files (the folder's owner if it holds none), so the node reads it whichever user it runs as.
+	writer=$(stat -L -c '%u:%g' "$KEYSTORE") || die "cannot read the owner of $KEYSTORE. $SUPPORT"
+	owners=$(find "$KEYSTORE" -mindepth 1 -maxdepth 1 -type f -exec stat -c '%u:%g' {} + | sort -u) || die "cannot read the owner of the key files in $KEYSTORE. $SUPPORT"
+	case "$(printf '%s' "$owners" | grep -c .)" in
+		0) owner=$writer ;;
+		1) owner=$owners ;;
+		*) die "the key files in $KEYSTORE have different owners ($(printf '%s' "$owners" | tr '\n' ' ')), so the helper cannot tell which user your node runs as. $SUPPORT" ;;
+	esac
 	sibling="$KEYSTORE/$(printf '%s' "$KEY_TYPES_HEX" | cut -d' ' -f2)${keys:$KEY_HEX_LEN:$KEY_HEX_LEN}"
-	say "creating the new ddcVerification key in the node's keystore (as its owner, $owner)"
+	say "creating the new ddcVerification key in the node's keystore (owner $owner)"
 	# The secret phrase never reaches a log, a host file or this shell. A throw-away container of the node's image, with
 	# the node's volumes, no network and no log driver, generates the key and inserts it with the node's own binary.
 	# Inside it the phrase lives in a bash variable and a 0600 file in that container's own /dev/shm (memory), which is
 	# overwritten and disappears with the container. Only the public key comes back.
 	image=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")
 	platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null || true)
-	public=$(docker run --rm -i --log-driver none --network none --user "$owner" ${platform:+--platform "$platform"} --volumes-from "$CONTAINER" --entrypoint bash "$image" \
+	public=$(docker run --rm -i --log-driver none --network none --user "$writer" ${platform:+--platform "$platform"} --volumes-from "$CONTAINER" --entrypoint bash "$image" \
 		-s -- "$CHAIN_ARG" "$KEYSTORE_IN" "$DDC_KEY_TYPE" <<'IN_CONTAINER'
 set +x
 set -eu
@@ -510,9 +517,13 @@ IN_CONTAINER
 	printf '%s' "$public" | grep -qE '^0x[0-9a-f]{64}$' || die "unexpected answer from the key step. Nothing to submit"
 	new_file="$KEYSTORE/$DDC_KEY_TYPE_HEX${public#0x}"
 	[ "$(has_key "$public" "$DDC_KEY_TYPE_HEX")" = true ] || die "the key step reported success, but the new key's file is not in $KEYSTORE. Nothing to submit, and your node's existing keys are untouched; contact support before trying again"
+	if [ "$owner" != "$writer" ] && ! chown "$owner" "$new_file"; then
+		rm -f -- "$new_file"
+		die "could not give the new key's file the owner of your node's other key files ($owner), so the helper removed it again. $SUPPORT"
+	fi
 	if [ "$(stat -c '%u:%g %a' "$new_file")" != "$(stat -c '%u:%g %a' "$sibling")" ]; then
 		rm -f -- "$new_file"
-		die "the new key's file did not get the owner and mode of your node's other key files ($(stat -c '%u:%g %a' "$sibling")), so the helper removed it again. Nothing was changed: follow the full guide ($FULL_GUIDE)"
+		die "the new key's file did not get the owner and mode of your node's other key files ($(stat -c '%u:%g %a' "$sibling")), so the helper removed it again. $SUPPORT"
 	fi
 
 	call="0x${SET_KEYS_CALL_PREFIX}${keys:0:$((4 * KEY_HEX_LEN))}${public#0x}${EMPTY_PROOF}"

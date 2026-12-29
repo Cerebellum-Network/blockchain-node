@@ -1,7 +1,7 @@
 <!--
 MAINTAINER NOTES. Quick guide for every Cere Mainnet validator, in the form of node-client-upgrade-simple.md.
-session-key-update.md stays the full reference and the manual path; every case the helper refuses sends the reader
-there. Placeholder: <SUPPORT_CHANNEL>, as in the full guide. The helper URL is pinned to commit 845bd5af on this
+session-key-update.md is not published for now: every case the helper refuses sends the reader to Cere support.
+Placeholder: <SUPPORT_CHANNEL>, as in session-key-update.md. The helper URL is pinned to commit 51334cf8 on this
 branch: merge the PR with a merge commit, not a squash, or the pin stops resolving.
 Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, spec 80800 since #28,569,184):
 - SessionKeys = grandpa, babe, im_online, authority_discovery, ddc_verification (runtime/cere/src/lib.rs:580-588);
@@ -14,9 +14,11 @@ Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, s
   session.DuplicatedKey and changes nothing (tested).
 - The helper creates only the ddc_verification key, as guide #1's insert-key does: the node's own binary
   (`cere key insert`) in a throw-away container with the node's volumes, no network and no log driver. The four
-  current keys stay. That container runs as the keystore folder's owner and inserts into the exact keystore folder the
-  helper then checks, so the file gets the owner and mode of the other key files (tested with a node run as root and
-  one run as the image's uid 1000); if it did not, the helper removes it and stops. The running node reads keys from
+  current keys stay. That container runs as the keystore folder's owner (who can create files there) and inserts into
+  the exact keystore folder the helper then checks; the helper then gives the file the owner of the existing key files
+  (they must all have one owner), so it gets the owner and mode of the other key files. Tested: folder and files root;
+  folder and files uid 1000; folder root with files uid 1000 (a real Cere layout), with the node run as root and as
+  1000. If the owner or mode still differs, the helper removes the file and stops. The running node reads keys from
   its keystore folder, so it uses the new key without a restart (tested: the OCW error lines stopped at the session
   where the key became active, same container start).
 - RPC is used for public chain data only (safe methods). Client 8.8.0 refuses --rpc-external on a validator, so a
@@ -41,8 +43,8 @@ Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, s
 
 For: every Cere Mainnet validator whose node runs in Docker: with Docker Compose as Cere's instructions set it up
 (Cere's 2024 validator instructions, or the earlier public guide `nodes-installation-scripts`), or as a single
-`docker run` container. The helper finds your node container itself. If your node does not run in Docker, use the
-[full guide](session-key-update.md).
+`docker run` container. The helper finds your node container itself. If your node does not run in Docker, contact
+Cere support at `<SUPPORT_CHANNEL>`.
 
 Do it: now. Mainnet runs runtime **80800** since block #28,569,184 (December 28, 2026).
 
@@ -74,7 +76,7 @@ Your four current session keys stay as they are. Block production and finality a
 > then. The helper only sees the public key. You submit the one transaction yourself, in Polkadot.js Apps.
 
 > 💡 The helper is open source, in Cere's public `blockchain-node` repository:
-> [the helper at commit `845bd5af`](https://github.com/Cerebellum-Network/blockchain-node/blob/845bd5afa575b818794b05684106f62c34c1a89c/docs/mainnet/session-keys-helper.sh).
+> [the helper at commit `51334cf8`](https://github.com/Cerebellum-Network/blockchain-node/blob/51334cf80a76189c80c3eaf2e8e17166e9aa9d07/docs/mainnet/session-keys-helper.sh).
 > You can read every line before you run it.
 
 **What it sends.** It never sends a key, a seed or a secret phrase off the server. It reads public chain data (your
@@ -103,11 +105,11 @@ On the validator's server, go to the folder your `docker-compose.yaml` is in, if
 `~/cere-network`), and download the helper:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/845bd5afa575b818794b05684106f62c34c1a89c/docs/mainnet/session-keys-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/51334cf80a76189c80c3eaf2e8e17166e9aa9d07/docs/mainnet/session-keys-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum session-keys-helper.sh` must print
-`7246cf8d97b94895fdc82460ce6161b20b8a7e5f6a2319d8d31db6cbd59696c8`.
+`f1de3334d1556da7083c796320e553e65d5a409022e5b17a465203a411b78241`.
 
 ## Step 2: create the key on your node
 
@@ -138,7 +140,7 @@ what to fix. For example:
   another Mainnet RPC you trust). Do not open your node's RPC for this;
 - more than one validator container on the server: run it in the folder of the node's `docker-compose.yaml`, or add
   `--container <name>`;
-- a setup the helper does not recognise: follow the [full guide](session-key-update.md).
+- a setup the helper does not recognise: contact Cere support at `<SUPPORT_CHANNEL>`.
 
 ## Step 3: submit the call from your stash
 
