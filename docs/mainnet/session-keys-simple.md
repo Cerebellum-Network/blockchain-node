@@ -1,7 +1,7 @@
 <!--
 MAINTAINER NOTES. Quick guide for every Cere Mainnet validator, in the form of node-client-upgrade-simple.md.
 session-key-update.md stays the full reference and the manual path; every case the helper refuses sends the reader
-there. Placeholder: <SUPPORT_CHANNEL>, as in the full guide. The helper URL is pinned to commit 52d62537 on this
+there. Placeholder: <SUPPORT_CHANNEL>, as in the full guide. The helper URL is pinned to commit 845bd5af on this
 branch: merge the PR with a merge commit, not a squash, or the pin stops resolving.
 Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, spec 80800 since #28,569,184):
 - SessionKeys = grandpa, babe, im_online, authority_discovery, ddc_verification (runtime/cere/src/lib.rs:580-588);
@@ -14,8 +14,11 @@ Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, s
   session.DuplicatedKey and changes nothing (tested).
 - The helper creates only the ddc_verification key, as guide #1's insert-key does: the node's own binary
   (`cere key insert`) in a throw-away container with the node's volumes, no network and no log driver. The four
-  current keys stay. The running node reads keys from its keystore folder, so it uses the new key without a restart
-  (tested: the OCW error lines stopped at the session where the key became active, same container start).
+  current keys stay. That container runs as the keystore folder's owner and inserts into the exact keystore folder the
+  helper then checks, so the file gets the owner and mode of the other key files (tested with a node run as root and
+  one run as the image's uid 1000); if it did not, the helper removes it and stops. The running node reads keys from
+  its keystore folder, so it uses the new key without a restart (tested: the OCW error lines stopped at the session
+  where the key became active, same container start).
 - RPC is used for public chain data only (safe methods). Client 8.8.0 refuses --rpc-external on a validator, so a
   validator's RPC is reachable from outside its container only with --unsafe-rpc-external; the keystore is checked
   by its files, never through author_* methods.
@@ -71,7 +74,7 @@ Your four current session keys stay as they are. Block production and finality a
 > then. The helper only sees the public key. You submit the one transaction yourself, in Polkadot.js Apps.
 
 > 💡 The helper is open source, in Cere's public `blockchain-node` repository:
-> [the helper at commit `52d62537`](https://github.com/Cerebellum-Network/blockchain-node/blob/52d62537f522da9fd2c5b782baa96aa95fd52b52/docs/mainnet/session-keys-helper.sh).
+> [the helper at commit `845bd5af`](https://github.com/Cerebellum-Network/blockchain-node/blob/845bd5afa575b818794b05684106f62c34c1a89c/docs/mainnet/session-keys-helper.sh).
 > You can read every line before you run it.
 
 **What it sends.** It never sends a key, a seed or a secret phrase off the server. It reads public chain data (your
@@ -81,7 +84,8 @@ if it can reach it from the server, or from a Mainnet RPC you name with `--rpc`.
 **What it reads.** Your node container's settings (command line, mounts, Compose labels), which key files exist in
 your node's keystore (by name, never their contents), and your node's log (its status and `Pre-sealed block` lines).
 
-**What it writes.** One new key file in your node's keystore, written by your node's own binary. Nothing else.
+**What it writes.** One new key file in your node's keystore, written by your node's own binary, with the same owner
+and mode as your other key files. Nothing else.
 
 **What it prints.** Public keys, your stash's controller and proxies, and a Polkadot.js link with the
 `session.setKeys` call.
@@ -99,11 +103,11 @@ On the validator's server, go to the folder your `docker-compose.yaml` is in, if
 `~/cere-network`), and download the helper:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/52d62537f522da9fd2c5b782baa96aa95fd52b52/docs/mainnet/session-keys-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/845bd5afa575b818794b05684106f62c34c1a89c/docs/mainnet/session-keys-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum session-keys-helper.sh` must print
-`c8fc7ce2bbc6255d755c41021e1e594071f177301e6f1947a9b4d9be9ea8246d`.
+`7246cf8d97b94895fdc82460ce6161b20b8a7e5f6a2319d8d31db6cbd59696c8`.
 
 ## Step 2: create the key on your node
 
@@ -126,7 +130,8 @@ The helper:
 
 If it prints `Nothing to do`, your stash's key on chain is already in this node's keystore: go to Step 4.
 
-If it prints `STOP:`, nothing was changed. Read the line: it says what to fix. For example:
+If it prints `STOP:`, nothing changed on chain and your node's existing keys are untouched. Read the line: it says
+what to fix. For example:
 - the wrong stash address, or a node still syncing;
 - a node that has not produced a block for this stash yet in this session: wait 30 minutes and run it again;
 - the node's RPC is not reachable from the server: run it again with `--rpc https://rpc.mainnet.cere.network` (or
