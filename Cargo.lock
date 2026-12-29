@@ -10225,7 +10225,7 @@ dependencies = [
 [[package]]
 name = "pallet-ddc-payouts"
 version = "8.8.0"
-source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=dev#c15f9e9810a036eb88ddd749d121704299cf06b2"
+source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=dev#a6fbd8d2e0c60cfa38a55f871a27c1f6c1650fec"
 dependencies = [
  "array-bytes 6.2.3",
  "byte-unit",
