@@ -25,6 +25,7 @@ fn default_cluster_protocol_params<T: Config>(
 ) -> ClusterProtocolParams<Balance, BlockNumber, AccountId> {
 	ClusterProtocolParams {
 		customer_deposit_contract: AccountId::from(CLUSTER_CUSTOMER_DEPOSIT_CONTRACT),
+		min_monthly_yield: 0,
 		treasury_share: Default::default(),
 		validators_share: Default::default(),
 		cluster_reserve_share: Default::default(),

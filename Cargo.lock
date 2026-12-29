@@ -4522,7 +4522,7 @@ dependencies = [
 [[package]]
 name = "ddc-api"
 version = "8.8.0"
-source = "git+https://github.com/Cerebellum-Network/ddc-api.git?branch=dev#6aa1861ad4e316b7ca2480c559c0399ceedeb04c"
+source = "git+https://github.com/Cerebellum-Network/ddc-api.git?branch=dev#aa9f83800ace01ca4bca0a6e8f3f50f56fa9f94d"
 dependencies = [
  "blake2 0.10.6",
  "blake3",
@@ -4544,7 +4544,7 @@ dependencies = [
 [[package]]
 name = "ddc-dac-host"
 version = "8.8.0"
-source = "git+https://github.com/Cerebellum-Network/ddc-dac-host.git?branch=dev#53ebeeecea91d9cf5ce76139cd572115d4ee5101"
+source = "git+https://github.com/Cerebellum-Network/ddc-dac-host.git?branch=dev#c47a7f08b171ac4b59280abf72c42d374a5270da"
 dependencies = [
  "ddc-api",
  "log",
@@ -4559,7 +4559,7 @@ dependencies = [
 [[package]]
 name = "ddc-primitives"
 version = "8.8.0"
-source = "git+https://github.com/Cerebellum-Network/ddc-primitives.git?branch=dev#1f11f3a750c92662d84e2a71e699eb6e1e9255df"
+source = "git+https://github.com/Cerebellum-Network/ddc-primitives.git?branch=dev#b98f03e0a90ef37ce0d99a492478e4ebf7f61805"
 dependencies = [
  "blake2 0.10.6",
  "hex",
@@ -10225,7 +10225,7 @@ dependencies = [
 [[package]]
 name = "pallet-ddc-payouts"
 version = "8.8.0"
-source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=dev#a6fbd8d2e0c60cfa38a55f871a27c1f6c1650fec"
+source = "git+https://github.com/Cerebellum-Network/ddc-payouts.git?branch=dev#24059b36bb01f507e2af18810e1cee4d28c45b6c"
 dependencies = [
  "array-bytes 6.2.3",
  "byte-unit",
@@ -10271,7 +10271,7 @@ dependencies = [
 [[package]]
 name = "pallet-ddc-verification"
 version = "8.8.0"
-source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=dev#cc171dea93ddd3813aad9665c38eaf66cfaafd7a"
+source = "git+https://github.com/Cerebellum-Network/ddc-verification.git?branch=dev#b4db058f494f026b25d6c28155fc1380a4114628"
 dependencies = [
  "array-bytes 6.2.3",
  "base64ct",

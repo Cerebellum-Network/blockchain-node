@@ -64,6 +64,7 @@ pub fn create_cluster_with_nodes<T: Config>(
 		cost_per_cpu_unit: 0,
 		cost_per_ram_unit: 0,
 		customer_deposit_contract,
+		min_monthly_yield: 0,
 	};
 
 	let cluster_params = ClusterParams {
@@ -145,6 +146,7 @@ fn default_cluster_protocol_params<T: Config>(
 	let customer_deposit_contract = create_account::<T>("customer-deposit-contract");
 	ClusterProtocolParams {
 		customer_deposit_contract,
+		min_monthly_yield: 0,
 		treasury_share: Default::default(),
 		validators_share: Default::default(),
 		cluster_reserve_share: Default::default(),
@@ -568,6 +570,7 @@ benchmarks! {
 		cost_per_cpu_unit: 0,
 		cost_per_ram_unit: 0,
 		customer_deposit_contract,
+		min_monthly_yield: 0,
 	})
 	verify {
 		let cluster_id = ClusterId::from([1; 20]);

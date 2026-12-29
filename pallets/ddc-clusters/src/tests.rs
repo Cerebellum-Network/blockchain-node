@@ -43,6 +43,7 @@ fn create_cluster_works() {
 			cost_per_cpu_unit: 0,
 			cost_per_ram_unit: 0,
 			customer_deposit_contract,
+			min_monthly_yield: 0,
 		};
 
 		// Creating 1 cluster should work fine
@@ -192,6 +193,7 @@ fn add_join_and_delete_node_works() {
 				cost_per_cpu_unit: 0,
 				cost_per_ram_unit: 0,
 				customer_deposit_contract,
+				min_monthly_yield: 0,
 			}
 		));
 
@@ -534,6 +536,7 @@ fn set_cluster_params_works() {
 				cost_per_cpu_unit: 0,
 				cost_per_ram_unit: 0,
 				customer_deposit_contract,
+				min_monthly_yield: 0,
 			}
 		));
 
@@ -660,6 +663,7 @@ fn set_last_validated_era_works() {
 				cost_per_cpu_unit: 0,
 				cost_per_ram_unit: 0,
 				customer_deposit_contract,
+				min_monthly_yield: 0,
 			}
 		));
 
@@ -700,6 +704,7 @@ fn cluster_visitor_works() {
 			cost_per_cpu_unit: 0,
 			cost_per_ram_unit: 0,
 			customer_deposit_contract,
+			min_monthly_yield: 0,
 		};
 
 		// Creating 1 cluster should work fine
@@ -843,6 +848,7 @@ fn cluster_creator_works() {
 			cost_per_cpu_unit: 0,
 			cost_per_ram_unit: 0,
 			customer_deposit_contract,
+			min_monthly_yield: 0,
 		};
 
 		assert_ok!(<DdcClusters as ClusterCreator<
@@ -1251,6 +1257,7 @@ fn cluster_with_auth_contract(auth_contract: AccountId) -> (ClusterId, AccountId
 			cost_per_cpu_unit: 0,
 			cost_per_ram_unit: 0,
 			customer_deposit_contract: key(15),
+			min_monthly_yield: 0,
 		}
 	));
 	assert_ok!(DdcClusters::bond_cluster(&cluster_id));
@@ -1613,6 +1620,7 @@ fn protocol_params_with_shares(
 		cost_per_cpu_unit: 0,
 		cost_per_ram_unit: 0,
 		customer_deposit_contract: key(4),
+		min_monthly_yield: 0,
 	}
 }
 

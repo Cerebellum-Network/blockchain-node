@@ -31,6 +31,7 @@ pub(crate) fn default_cluster_protocol_params<T: Config>(
 ) -> ClusterProtocolParams<Balance, BlockNumber, AccountId> {
 	ClusterProtocolParams {
 		customer_deposit_contract: AccountId::from(CLUSTER_CUSTOMER_DEPOSIT_CONTRACT),
+		min_monthly_yield: 0,
 		treasury_share: Default::default(),
 		validators_share: Default::default(),
 		cluster_reserve_share: Default::default(),
@@ -369,6 +370,7 @@ fn cluster_protocol_activation_is_allowed_for_referenda_cluster_protocol_activat
 			cost_per_cpu_unit: 0,
 			cost_per_ram_unit: 0,
 			customer_deposit_contract: AccountId::from(CLUSTER_CUSTOMER_DEPOSIT_CONTRACT),
+			min_monthly_yield: 0,
 		};
 		let open_gov_activator = <Test as pallet::Config>::OpenGovActivatorTrackOrigin::get();
 		assert_ok!(DdcClustersGov::activate_cluster_protocol(
@@ -587,6 +589,7 @@ fn cluster_protocol_update_proposal_initiated() {
 			cost_per_cpu_unit: 0,
 			cost_per_ram_unit: 0,
 			customer_deposit_contract: AccountId::from(CLUSTER_CUSTOMER_DEPOSIT_CONTRACT),
+			min_monthly_yield: 0,
 		};
 
 		let not_cluster_member = AccountId::from([0; 32]);
@@ -884,6 +887,7 @@ fn cluster_protocol_update_is_allowed_for_referenda_cluster_protocol_updater_tra
 			cost_per_cpu_unit: 0,
 			cost_per_ram_unit: 0,
 			customer_deposit_contract: AccountId::from(CLUSTER_CUSTOMER_DEPOSIT_CONTRACT),
+			min_monthly_yield: 0,
 		};
 		let open_gov_updater = <Test as pallet::Config>::OpenGovUpdaterTrackOrigin::get();
 		assert_ok!(DdcClustersGov::update_cluster_protocol(
