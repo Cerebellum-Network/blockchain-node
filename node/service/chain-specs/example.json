@@ -192,7 +192,8 @@
               "cost_per_gpu_unit": 0,
               "cost_per_cpu_unit": 0,
               "cost_per_ram_unit": 0,
-              "customer_deposit_contract": "6Q9XEgZfZwvtb9oQoTv7co7xX4a59JDhZ4FhEixKEQfPBnYp"
+              "customer_deposit_contract": "6Q9XEgZfZwvtb9oQoTv7co7xX4a59JDhZ4FhEixKEQfPBnYp",
+              "min_monthly_yield": 0
             }
           ]
         ],

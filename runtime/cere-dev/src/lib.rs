@@ -172,7 +172,7 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80078,
+	spec_version: 80079,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
 	transaction_version: 28,
@@ -2104,6 +2104,8 @@ type Migrations = (
 	RemoveErc721,
 	RemoveErc20,
 	RemovePoolWithdrawalFix,
+	pallet_ddc_clusters_gov::migrations::EnsureNoOpenProposals<Runtime>,
+	pallet_ddc_clusters::migrations::v8::MigrateToV8<Runtime>,
 );
 
 parameter_types! {

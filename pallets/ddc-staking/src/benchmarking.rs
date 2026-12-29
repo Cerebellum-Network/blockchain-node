@@ -225,6 +225,7 @@ benchmarks! {
 				cost_per_cpu_unit: 0,
 				cost_per_ram_unit: 0,
 				customer_deposit_contract,
+				min_monthly_yield: 0,
 			}
 		)?;
 
@@ -269,6 +270,7 @@ benchmarks! {
 				cost_per_cpu_unit: 0,
 				cost_per_ram_unit: 0,
 				customer_deposit_contract,
+				min_monthly_yield: 0,
 			}
 		)?;
 
@@ -313,6 +315,7 @@ benchmarks! {
 				cost_per_cpu_unit: 0,
 				cost_per_ram_unit: 0,
 				customer_deposit_contract,
+				min_monthly_yield: 0,
 			}
 		)?;
 
@@ -370,6 +373,7 @@ benchmarks! {
 				cost_per_cpu_unit: 0,
 				cost_per_ram_unit: 0,
 				customer_deposit_contract,
+				min_monthly_yield: 0,
 			}
 		)?;
 
