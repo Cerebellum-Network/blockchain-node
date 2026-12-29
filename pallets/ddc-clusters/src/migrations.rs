@@ -1027,7 +1027,7 @@ pub mod v7 {
 			on_chain_version
 		);
 
-		if on_chain_version == 6 && current_version == 7 {
+		if on_chain_version == 6 && current_version >= 7 {
 			let mut translated = 0u64;
 			let count = v5::Clusters::<T>::iter().count();
 			info!(
@@ -1102,10 +1102,10 @@ pub mod v7 {
 			let current_version = Pallet::<T>::in_code_storage_version();
 			let on_chain_version = Pallet::<T>::on_chain_storage_version();
 
-			ensure!(current_version == 7, "must_upgrade");
+			ensure!(current_version >= 7, "must_upgrade");
 			ensure!(
-				current_version == on_chain_version,
-				"after migration, the current_version and on_chain_version should be the same"
+				on_chain_version >= 7,
+				"after migration, the on_chain_version should be at least 7"
 			);
 			Ok(())
 		}
@@ -1293,7 +1293,7 @@ pub mod v8 {
 			on_chain_version
 		);
 
-		if on_chain_version == 7 && current_version == 8 {
+		if on_chain_version == 7 && current_version >= 8 {
 			let mut translated = 0u64;
 
 			ClustersGovParams::<T>::translate::<OldParams<T>, _>(
@@ -1389,10 +1389,10 @@ pub mod v8 {
 
 			let current_version = Pallet::<T>::in_code_storage_version();
 			let on_chain_version = Pallet::<T>::on_chain_storage_version();
-			ensure!(current_version == 8, "must_upgrade");
+			ensure!(current_version >= 8, "must_upgrade");
 			ensure!(
-				current_version == on_chain_version,
-				"after migration, the current_version and on_chain_version should be the same"
+				on_chain_version >= 8,
+				"after migration, the on_chain_version should be at least 8"
 			);
 			Ok(())
 		}
@@ -1466,6 +1466,24 @@ pub mod v8 {
 					);
 				}
 				assert_eq!(ClustersGovParams::<Test>::iter_keys().count(), 2);
+			});
+		}
+
+		#[test]
+		fn a_v6_chain_runs_v7_then_v8_in_one_upgrade() {
+			ExtBuilder.build_and_execute(|| {
+				let cluster_id = ClusterId::from([10; 20]);
+				a_v7_chain_with(&[cluster_id]);
+				let _ = v5::Clusters::<Test>::clear(u32::MAX, None);
+				StorageVersion::new(6).put::<Pallet<Test>>();
+
+				<(v7::MigrateToV7<Test>, MigrateToV8<Test>)>::on_runtime_upgrade();
+
+				assert_eq!(StorageVersion::get::<Pallet<Test>>(), 8);
+				assert_eq!(
+					ClustersGovParams::<Test>::get(cluster_id),
+					Some(migrated(stored_params(1)))
+				);
 			});
 		}
 
