@@ -2122,6 +2122,7 @@ type Migrations = (
 	RemoveErc20,
 	RemovePoolWithdrawalFix,
 	pallet_ddc_clusters_gov::migrations::EnsureNoOpenProposals<Runtime>,
+	pallet_ddc_clusters::migrations::v7::MigrateToV7<Runtime>,
 	pallet_ddc_clusters::migrations::v8::MigrateToV8<Runtime>,
 );
 
