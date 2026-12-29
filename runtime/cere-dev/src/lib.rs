@@ -2098,8 +2098,6 @@ parameter_types! {
 }
 
 type Migrations = (
-	pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>,
-	pallet_ddc_staking::migrations::remove_unbonded_node_pairs::RemoveUnbondedNodePairs<Runtime>,
 	RemoveChainBridge,
 	RemoveErc721,
 	RemoveErc20,
