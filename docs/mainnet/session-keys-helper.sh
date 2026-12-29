@@ -1,16 +1,18 @@
 #!/usr/bin/env bash
-# Sets up the ddcVerification ("cer!") session key of a Cere Mainnet validator, on the validator's own server.
+# Sets up the ddcVerification ("cer!") session key of a Cere Mainnet validator, on the server that runs its node.
 #
-#   rotate --stash <address>   the node creates a new set of session keys (author_rotateKeys); the helper checks the
-#                              set has all five keys and that the node's keystore holds them, and prints the
-#                              session.setKeys call for the stash to sign in Polkadot.js Apps
-#   check  --stash <address>   where the stash's ddcVerification key stands: on chain, active, whitelisted, verifying
+#   insert-key --stash <address>   creates the new key in the node's keystore with the node's own binary, keeps the
+#                                  stash's four current session keys, and prints the session.setKeys call to submit
+#                                  from the stash (or from a proxy of the stash) in Polkadot.js Apps
+#   check      --stash <address>   where the stash's ddcVerification key stands: on chain, active, whitelisted, verifying
 #
 # Both first check that this node is the one producing blocks for the stash: its own log must show a block it sealed
-# that is on the chain, with the stash as the block's BABE author. rotate stops otherwise; check warns.
+# that is on the chain, with the stash as the block's BABE author, read from state every node keeps (the current
+# session's validators, or the block's own state if it is recent). insert-key stops otherwise; check warns.
 #
-# docs/mainnet/session-keys-simple.md explains them. The helper talks only to the node's own RPC. It never reads,
-# prints or stores a secret key, and it never submits a transaction.
+# The node must run in Docker. RPC is used for public chain data only (safe methods): the node's own RPC if this server
+# can reach it, or the Mainnet RPC given with --rpc. The keystore is checked by its key files. The helper never shows,
+# logs or stores a secret, and it never submits a transaction. docs/mainnet/session-keys-simple.md explains it.
 set -euo pipefail
 # a STOP inside $(...) ends the caller too
 shopt -s inherit_errexit
@@ -18,100 +20,194 @@ shopt -s inherit_errexit
 readonly MAINNET_GENESIS="0x81443836a9a24caaa23f1241897d1235717535711d1d3fe24eae4fdc942c092c"
 readonly MIN_SPEC_VERSION=80800
 readonly APPS_URL="https://polkadot.js.org/apps/?rpc=wss%3A%2F%2Frpc.mainnet.cere.network%2Fws"
+readonly FULL_GUIDE="docs/mainnet/session-key-update.md in Cere's blockchain-node repository"
+readonly PUBLIC_RPC="https://rpc.mainnet.cere.network"
 readonly IMAGE_REPO="cerebellumnetwork/pos-node"
+readonly LABEL_PROJECT_DIR="com.docker.compose.project.working_dir"
 readonly DEFAULT_RPC_PORT=9944
+readonly DATA_DIR_IN_CONTAINER="/data"
+readonly SS58_PREFIX=54
 # session.setKeys: Session is pallet 10 in the runtime, setKeys its call 0
 readonly SET_KEYS_CALL_PREFIX="0a00"
 # an empty `proof` (Bytes): compact length 0
 readonly EMPTY_PROOF="00"
 # SessionKeys order on runtime 80800: grandpa, babe, im_online, authority_discovery, ddc_verification
 readonly KEY_NAMES="grandpa babe imOnline authorityDiscovery ddcVerification"
-readonly KEY_TYPES="gran babe imon audi cer!"
+# key types as the keystore names its files (hex of gran, babe, imon, audi, cer!)
+readonly KEY_TYPES_HEX="6772616e 62616265 696d6f6e 61756469 63657221"
+readonly DDC_KEY_TYPE="cer!"
+readonly DDC_KEY_TYPE_HEX="63657221"
 readonly KEY_COUNT=5
 readonly KEY_HEX_LEN=64
+# the node may lag the RPC it is compared with by this many blocks
+readonly MAX_BLOCKS_BEHIND=20
 # twox128(pallet) ++ twox128(item)
 readonly NEXT_KEYS_PREFIX="0xcec5070d609dd3497f72bde07fc96ba04c014e6bf8b8c2c011e7290b85696bb3"
 readonly QUEUED_KEYS="0xcec5070d609dd3497f72bde07fc96ba0e0cdd062e6eaf24295ad4ccfc41d4609"
+readonly BONDED_PREFIX="0x5f3e4907f716ac89b6347d15ececedca3ed14b45ed20d054f05e37e2542cfe70"
+readonly PROXIES_PREFIX="0x1809d78346727a0ef58c0fa03bafa3231d885dcfb277f185f2d8e62a5f290c85"
 readonly VALIDATOR_SET="0xbcc9756078b797c3f088cbb56cd62cfd7d9fe37370ac390779f35763d98106e8"
 readonly INSPECTOR_WHITELIST="0xbcc9756078b797c3f088cbb56cd62cfd859dfe9592b7379ee586b3d882996162"
 readonly INSPECTORS_SET="0xbcc9756078b797c3f088cbb56cd62cfd5ea6e03e7e289d820c07f80df3782160"
 readonly SESSION_VALIDATORS="0xcec5070d609dd3497f72bde07fc96ba088dcde934c658227ee1dfafcd6e16903"
-# how far back the node's log is searched for a block it sealed, and how many of its latest such blocks are checked
-readonly SIGNER_LOG_WINDOW="24h"
-readonly SIGNER_BLOCKS_CHECKED=20
+readonly EPOCH_START="0x1cb6f36e027abb2091cfb5110ab5087fe90e2fbf2d792cb324bffa9427fe1f0e"
+# the node's log is read back this far (a session is 4 hours) and at most this many lines, within this many seconds
+readonly SIGNER_LOG_WINDOW="5h"
+readonly SIGNER_LOG_TAIL=200000
+readonly SIGNER_LOG_TIMEOUT=120
+# the newest blocks the node sealed that are checked, newest first
+readonly SIGNER_BLOCKS_CHECKED=30
+# a seal before the current session is attributed with the state at its own block only if it is this recent:
+# a node with the default state pruning keeps the state of the last 256 blocks
+readonly RECENT_STATE_BLOCKS=200
 readonly KEYS_PAGE_SIZE=1000
 
 say()  { printf '%s\n' "$*"; }
 die()  { printf 'STOP: %s\n' "$*" >&2; exit 1; }
 
 usage() {
-	cat <<'EOF'
-usage: sudo bash session-keys-helper.sh rotate --stash <stash address>
-       sudo bash session-keys-helper.sh check  --stash <stash address>
+	cat <<'EOF2'
+usage: sudo bash session-keys-helper.sh insert-key --stash <stash address>
+       sudo bash session-keys-helper.sh check      --stash <stash address>
 options:
-  --container <name>   the node container, if the helper finds more than one
-  --rpc <url>          the node's RPC URL, instead of finding it from the container's settings
+  --container <name>   the node's container, if the helper cannot tell which one it is
+  --rpc <url>          a Mainnet RPC to read chain data from, if this server cannot reach the node's own RPC
+                       (for example https://rpc.mainnet.cere.network)
   --dev                testing only: accept a chain other than Cere Mainnet
-EOF
+EOF2
 }
 
 rpc() {
-	# METHOD PARAMS_JSON -> the "result" of the node's RPC as JSON text; stops on an RPC error
+	# METHOD PARAMS_JSON -> the "result" of the RPC as JSON text; stops on an RPC error
 	local out
 	out=$(curl -s -m 30 -H 'Content-Type: application/json' \
 		-d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2}" "$RPC") \
-		|| die "nothing answers on the node's RPC at $RPC. Check that the node is running and has finished starting (docker ps; docker logs --tail 20 <container>)"
+		|| die "nothing answers on the RPC at $RPC. Check that it is running and reachable from this server"
 	case "$out" in
-		*'"error"'*)
-			case "$out" in
-				*nsafe*) die "the node's RPC refuses $1 (it allows only safe methods). The node must run with --rpc-methods unsafe on an RPC port reachable only from this server" ;;
-				*) die "the node's RPC answered $1 with an error: $(printf '%s' "$out" | sed -n 's/.*"message":"\([^"]*\)".*/\1/p')" ;;
-			esac ;;
+		*'"error"'*) die "the RPC at $RPC answered $1 with an error: $(printf '%s' "$out" | sed -n 's/.*"message":"\([^"]*\)".*/\1/p')" ;;
 	esac
+	printf '%s' "$out" | sed -n 's/.*"result":\(.*\)}$/\1/p'
+}
+
+rpc_try() {
+	# METHOD PARAMS_JSON -> the "result" of the RPC, or nothing if it answers with an error (e.g. pruned state)
+	local out
+	out=$(curl -s -m 30 -H 'Content-Type: application/json' \
+		-d "{\"id\":1,\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2}" "$RPC") || return 0
+	case "$out" in *'"error"'*) return 0 ;; esac
 	printf '%s' "$out" | sed -n 's/.*"result":\(.*\)}$/\1/p'
 }
 
 hex_result() { tr -d '"'; }
 
-find_rpc() {
-	command -v docker >/dev/null 2>&1 || die "docker not found: run this on the server that runs your node"
+answers() {
+	# URL -> success if a JSON-RPC server answers chain_getBlockHash there
+	curl -s -m 10 -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' "$1" 2>/dev/null \
+		| grep -q '"result":"0x'
+}
+
+flag_value() {
+	# FLAG COMMAND -> the value given to FLAG (--flag v or --flag=v) in the command line, or nothing
+	printf '%s\n' "$2" | tr ' ' '\n' | awk -v f="$1" '$0 == f {getline; print; exit} index($0, f "=") == 1 {print substr($0, length(f) + 2); exit}' | tr -d "\"'"
+}
+
+host_path() {
+	# PATH_IN_CONTAINER -> where it is on this server, through the container's mounts (longest matching one), or nothing
+	local p=$1
+	docker inspect --format '{{range .Mounts}}{{.Destination}}|{{.Source}}{{"\n"}}{{end}}' "$CONTAINER" \
+		| awk -F'|' -v p="$p" '$1 != "" && (p == $1 || index(p, $1 "/") == 1) && length($1) > best {best = length($1); src = $2 substr(p, length($1) + 1)} END {if (src != "") print src}'
+}
+
+find_node() {
+	command -v docker >/dev/null 2>&1 || die "docker not found. The helper works with a node that runs in Docker; for any other setup follow the full guide ($FULL_GUIDE)"
 	if [ -z "$CONTAINER" ]; then
-		local found
-		found=$(docker ps --format '{{.Names}} {{.Image}}' | awk -v r="$IMAGE_REPO" 'index($2, r) == 1 {print $1}' \
-			| while read -r c; do docker inspect --format '{{json .Config.Cmd}} {{json .Args}}' "$c" | grep -q -- '--validator' && printf '%s\n' "$c"; done)
-		[ -n "$found" ] || die "no running $IMAGE_REPO container with --validator on this server. Give --container <name>"
-		[ "$(printf '%s\n' "$found" | wc -l)" -eq 1 ] || die "more than one validator container: $(printf '%s' "$found" | tr '\n' ' '). Give --container <name>"
-		CONTAINER=$found
+		local found here
+		# first: a node container started with Docker Compose from this folder, as in the node-client upgrade guide
+		here=$(pwd)
+		found=$(docker ps --filter "label=$LABEL_PROJECT_DIR=$here" --format '{{.Names}} {{.Image}}' | awk -v r="$IMAGE_REPO" 'index($2, r) == 1 {print $1}')
+		if [ "$(printf '%s\n' "$found" | grep -c .)" -ne 1 ]; then
+			# else: the one running validator container on this server
+			found=$(docker ps --format '{{.Names}} {{.Image}}' | awk -v r="$IMAGE_REPO" 'index($2, r) == 1 {print $1}' \
+				| while read -r c; do docker inspect --format '{{.Path}} {{join .Args " "}}' "$c" | grep -q -- '--validator' && printf '%s\n' "$c"; done)
+		fi
+		case "$(printf '%s\n' "$found" | grep -c .)" in
+			0) die "no running $IMAGE_REPO container with --validator on this server. If your node runs in Docker under another image name, give --container <name>; if it does not run in Docker, follow the full guide ($FULL_GUIDE)" ;;
+			1) CONTAINER=$found ;;
+			*) die "more than one validator container on this server: $(printf '%s' "$found" | tr '\n' ' '). Run the helper in the folder of the node's docker-compose.yaml, or give --container <name>" ;;
+		esac
 	fi
-	[ -z "$RPC" ] || { say "node: container $CONTAINER, RPC $RPC"; return 0; }
-	local cmd port host_port ip
-	cmd=$(docker inspect --format '{{json .Config.Cmd}} {{json .Args}}' "$CONTAINER") || die "no container $CONTAINER"
-	port=$(printf '%s' "$cmd" | sed -n 's/.*--rpc-port[= ]\([0-9][0-9]*\).*/\1/p' | head -1)
-	port=${port:-$DEFAULT_RPC_PORT}
-	host_port=$({ docker port "$CONTAINER" "$port/tcp" 2>/dev/null || true; } | sed -n 's/^\(0\.0\.0\.0\|127\.0\.0\.1\):\([0-9][0-9]*\)$/\2/p' | head -1)
-	if [ -n "$host_port" ]; then
-		RPC="http://127.0.0.1:$host_port"
+	[ "$(docker inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ] || die "no running container $CONTAINER"
+	COMMAND=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER")
+	printf '%s' "$COMMAND" | tr ' "' '\n\n' | grep -qx -- '--validator' || die "$CONTAINER does not run with --validator: only a validator's node needs this key"
+	CHAIN_ARG=$(flag_value --chain "$COMMAND")
+	KEYSTORE_ARG=$(flag_value --keystore-path "$COMMAND")
+	BASE_ARG=$(flag_value --base-path "$COMMAND")
+	[ -n "$BASE_ARG" ] || BASE_ARG=$(flag_value -d "$COMMAND")
+	[ -n "$CHAIN_ARG" ] || die "cannot find the node's --chain value in its command line: follow the full guide ($FULL_GUIDE)"
+	# no base path flag: the image's /data volume, as in the node-client upgrade helper; the keystore checks below prove it
+	if [ -z "$BASE_ARG" ] && [ -z "$KEYSTORE_ARG" ] && [ -n "$(host_path "$DATA_DIR_IN_CONTAINER")" ]; then BASE_ARG=$DATA_DIR_IN_CONTAINER; fi
+	[ -n "$BASE_ARG" ] || [ -n "$KEYSTORE_ARG" ] || die "the node's command line sets neither --base-path nor --keystore-path and has no volume at $DATA_DIR_IN_CONTAINER, so the helper cannot find its keystore: follow the full guide ($FULL_GUIDE)"
+	if [ -n "$KEYSTORE_ARG" ]; then
+		KEYSTORE=$(host_path "$KEYSTORE_ARG")
+		KEYSTORE_IN=$KEYSTORE_ARG
 	else
-		ip=$(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$CONTAINER" | awk '{print $1}')
-		[ -n "$ip" ] || die "cannot find how to reach the RPC of $CONTAINER (no published port, no container address). Give --rpc <url>"
-		RPC="http://$ip:$port"
+		local base chains
+		base=$(host_path "$BASE_ARG")
+		[ -n "$base" ] || die "the node's base path $BASE_ARG is not on a volume of $CONTAINER: follow the full guide ($FULL_GUIDE)"
+		chains=$(ls "$base/chains" 2>/dev/null || true)
+		[ "$(printf '%s\n' "$chains" | grep -c .)" -eq 1 ] || die "expected one chain folder in $base/chains, found: ${chains:-none} (run the helper with sudo if it is not readable): follow the full guide ($FULL_GUIDE)"
+		KEYSTORE="$base/chains/$chains/keystore"
+		KEYSTORE_IN="$BASE_ARG/chains/$chains/keystore"
 	fi
-	say "node: container $CONTAINER, RPC $RPC"
+	[ -n "$KEYSTORE" ] && [ -d "$KEYSTORE" ] || die "cannot find the node's keystore on this server (${KEYSTORE:-${KEYSTORE_ARG:-not on a volume}}; run the helper with sudo if it is not readable): follow the full guide ($FULL_GUIDE)"
+	say "node: container $CONTAINER, keystore $KEYSTORE"
+	find_rpc
+}
+
+find_rpc() {
+	if [ -n "$RPC" ]; then
+		answers "$RPC" || die "nothing answers on --rpc $RPC"
+		say "chain data from: $RPC (--rpc)"
+		return 0
+	fi
+	local port host_port ip url=""
+	port=$(flag_value --rpc-port "$COMMAND")
+	port=${port:-$DEFAULT_RPC_PORT}
+	host_port=$({ docker port "$CONTAINER" "$port/tcp" 2>/dev/null || true; } | sed -n 's/^\(0\.0\.0\.0\|127\.0\.0\.1\|\[::\]\):\([0-9][0-9]*\)$/\2/p' | head -1)
+	[ -n "$host_port" ] && answers "http://127.0.0.1:$host_port" && url="http://127.0.0.1:$host_port"
+	if [ -z "$url" ]; then
+		for ip in $(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$CONTAINER"); do
+			answers "http://$ip:$port" && { url="http://$ip:$port"; break; }
+		done
+	fi
+	[ -n "$url" ] || die "this server cannot reach the node's own RPC (port $port, published or on the container's address). Run again with --rpc <a Mainnet RPC you trust>, for example --rpc $PUBLIC_RPC: the helper reads only public chain data through it. Do not open your node's RPC for this"
+	RPC=$url
+	say "chain data from: the node's own RPC, $RPC"
+}
+
+node_log_best() {
+	# -> the best block in the node's latest status line, or nothing
+	{ docker logs --tail 200 "$CONTAINER" 2>&1 || true; } | sed -n 's/.*peers), best: #\([0-9][0-9]*\).*/\1/p' | tail -1
 }
 
 check_chain() {
-	local genesis spec health
+	local genesis spec health best node_best
 	genesis=$(rpc chain_getBlockHash '[0]' | hex_result)
 	if [ "$genesis" != "$MAINNET_GENESIS" ]; then
-		[ -n "$DEV" ] || die "this node is not on Cere Mainnet (genesis $genesis)"
+		[ -n "$DEV" ] || die "$RPC is not on Cere Mainnet (genesis $genesis)"
 		say "WARNING (--dev): not Cere Mainnet (genesis $genesis); the Polkadot.js link below points at Mainnet" >&2
 	fi
 	spec=$(rpc state_getRuntimeVersion '[]' | sed -n 's/.*"specVersion":\([0-9][0-9]*\).*/\1/p')
-	[ -n "$spec" ] || die "cannot read the runtime version from the node"
-	[ "$spec" -ge "$MIN_SPEC_VERSION" ] || die "the node's best block runs runtime $spec; this key needs $MIN_SPEC_VERSION or higher. If the node is still syncing, wait until it has caught up"
+	[ -n "$spec" ] || die "cannot read the runtime version from $RPC"
+	[ "$spec" -ge "$MIN_SPEC_VERSION" ] || die "the chain runs runtime $spec; this key needs $MIN_SPEC_VERSION or higher. If the node is still syncing, wait until it has caught up"
 	health=$(rpc system_health '[]')
-	case "$health" in *'"isSyncing":true'*) die "the node is still syncing: wait until it has caught up, then run this again" ;; esac
-	say "runtime $spec, node in sync"
+	case "$health" in *'"isSyncing":true'*) die "$RPC is still syncing: wait until it has caught up, then run this again" ;; esac
+	best=$(rpc chain_getHeader '[]' | sed -n 's/.*"number":"0x\([0-9a-f]*\)".*/\1/p')
+	best=$((16#$best))
+	node_best=$(node_log_best)
+	[ -n "$node_best" ] || die "the node's log shows no status line ('best: #'): check that it runs and that docker logs works for $CONTAINER"
+	[ $((best - node_best)) -le "$MAX_BLOCKS_BEHIND" ] || die "the node is at block #$node_best, the chain at #$best: wait until the node has caught up, then run this again"
+	say "runtime $spec; the node is at #$node_best, the chain at #$best"
 }
 
 stash_public() {
@@ -134,12 +230,28 @@ print("0x" + body[plen:].hex())
 PY
 }
 
-next_keys() {
-	# STASH_PUBLIC -> its Session::NextKeys as hex (no 0x), or nothing
-	local pub=${1#0x} page start="" key="" all
+address_of() {
+	# 32-byte public key (hex) -> its Cere address (SS58, prefix 54)
+	python3 -I - "${1#0x}" "$SS58_PREFIX" <<'PY'
+import hashlib, sys
+A = "123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz"
+body = bytes([int(sys.argv[2])]) + bytes.fromhex(sys.argv[1])
+raw = body + hashlib.blake2b(b"SS58PRE" + body, digest_size=64).digest()[:2]
+n = int.from_bytes(raw, "big")
+s = ""
+while n:
+    n, r = divmod(n, 58)
+    s = A[r] + s
+print("1" * (len(raw) - len(raw.lstrip(b"\0"))) + s)
+PY
+}
+
+map_value() {
+	# PREFIX PUBLIC -> the value (hex, no 0x) stored under PUBLIC in a Twox64Concat map, or nothing
+	local prefix=$1 pub=${2#0x} page start="" key="" all
 	printf '%s' "$pub" | grep -qE '^[0-9a-f]{64}$' || die "no public key to look up"
 	while :; do
-		page=$(rpc state_getKeysPaged "[\"$NEXT_KEYS_PREFIX\",$KEYS_PAGE_SIZE${start:+,\"$start\"}]")
+		page=$(rpc state_getKeysPaged "[\"$prefix\",$KEYS_PAGE_SIZE${start:+,\"$start\"}]")
 		all=$(printf '%s' "$page" | grep -o '"0x[0-9a-f]*"' | tr -d '"' || true)
 		key=$(printf '%s\n' "$all" | grep -i "$pub\$" | head -1 || true)
 		[ -n "$key" ] && break
@@ -152,8 +264,8 @@ next_keys() {
 key_at() { printf '0x%s' "${1:$(($2 * KEY_HEX_LEN)):$KEY_HEX_LEN}"; }
 
 has_key() {
-	# PUBLIC TYPE -> true/false: does the node's keystore hold it
-	rpc author_hasKey "[\"$1\",\"$2\"]"
+	# PUBLIC TYPE_HEX -> true/false: is its file in the node's keystore
+	[ -s "$KEYSTORE/$2${1#0x}" ] && printf true || printf false
 }
 
 in_vec() {
@@ -188,24 +300,63 @@ PY
 }
 
 sealed_by_stash() {
-	# STASH_PUBLIC -> the number of the newest block this node's log says it sealed that is on the chain and was authored
-	# as the stash (BABE pre-digest authority index -> Session::Validators at that block); nothing if there is none
-	local pub=${1#0x} lines n h canon header validators
-	lines=$(docker logs --since "$SIGNER_LOG_WINDOW" "$CONTAINER" 2>&1 | sed 's/\x1b\[[0-9;]*m//g' \
-		| sed -n 's/.*Pre-sealed block for proposal at \([0-9][0-9]*\)\. Hash now \(0x[0-9a-f]\{64\}\).*/\1 \2/p' \
-		| tail -n "$SIGNER_BLOCKS_CHECKED" | sort -rn) || true
+	# STASH_PUBLIC -> one line: "sealed N" (this node sealed canonical block N as the stash), "other" (its seals are
+	# another validator's), "old" (its sealed blocks are on the chain, but none the helper can attribute from state the
+	# node still has), "fork" (none of its sealed blocks is on the chain), "none" (no seal in the log), "timeout", or
+	# "logs <docker's message>" (the log cannot be read)
+	local pub=${1#0x} lines rc=0 started=$SECONDS best_hash best epoch_start now_validators n h canon header vals res
+	local seen="" canonical="" other=""
+	# colour codes, if the node's log has them (a container run with a terminal)
+	local ESC=$'\033'
+	if command -v timeout >/dev/null 2>&1; then
+		lines=$({ timeout "$SIGNER_LOG_TIMEOUT" docker logs --since "$SIGNER_LOG_WINDOW" --tail "$SIGNER_LOG_TAIL" "$CONTAINER" 2>&1; } \
+			| sed -n -e "s/${ESC}\[[0-9;]*m//g" -e 's/.*Pre-sealed block for proposal at \([0-9][0-9]*\)\. Hash now \(0x[0-9a-f]\{64\}\).*/\1 \2/p') || rc=$?
+	else
+		lines=$({ docker logs --since "$SIGNER_LOG_WINDOW" --tail "$SIGNER_LOG_TAIL" "$CONTAINER" 2>&1; } \
+			| sed -n -e "s/${ESC}\[[0-9;]*m//g" -e 's/.*Pre-sealed block for proposal at \([0-9][0-9]*\)\. Hash now \(0x[0-9a-f]\{64\}\).*/\1 \2/p') || rc=$?
+	fi
+	# a killed docker logs exits 1 (not timeout's 124), so a timeout is told apart by the time it took
+	if [ "$rc" -ne 0 ] && [ $((SECONDS - started)) -ge "$SIGNER_LOG_TIMEOUT" ]; then printf 'timeout'; return 0; fi
+	if [ "$rc" -ne 0 ]; then
+		# docker's own error text, only if reading fails again (a working read would print the node's log instead)
+		local err
+		if err=$(docker logs --tail 1 "$CONTAINER" 2>&1 >/dev/null); then err="docker logs exit code $rc"; fi
+		printf 'logs %s' "$(printf '%s\n' "$err" | tail -1 | cut -c1-200)"
+		return 0
+	fi
+	[ -n "$lines" ] || { printf 'none'; return 0; }
+	# everything below is read at one fixed best block, whose state every node has
+	best_hash=$(rpc chain_getBlockHash '[]' | hex_result)
+	best=$(rpc chain_getHeader "[\"$best_hash\"]" | sed -n 's/.*"number":"0x\([0-9a-f]*\)".*/\1/p')
+	best=$((16#$best))
+	epoch_start=$(rpc state_getStorage "[\"$EPOCH_START\",\"$best_hash\"]" | hex_result)
+	# (previous, current) epoch start blocks, two little-endian u32; not stored yet (null) during the first session
+	case "$epoch_start" in
+		0x????????????????) epoch_start=$(python3 -I -c 'import sys; print(int.from_bytes(bytes.fromhex(sys.argv[1][10:18]), "little"))' "$epoch_start") ;;
+		*) epoch_start=0 ;;
+	esac
+	now_validators=$(rpc state_getStorage "[\"$SESSION_VALIDATORS\",\"$best_hash\"]" | hex_result)
 	while read -r n h; do
-		[ -n "$n" ] || continue
+		[ -n "$n" ] && [ "$n" -le "$best" ] || continue
+		seen=1
 		canon=$(rpc chain_getBlockHash "[$n]" | hex_result)
 		[ "$canon" = "$h" ] || continue
+		canonical=1
+		if [ "$n" -ge "$epoch_start" ]; then
+			vals=$now_validators
+		elif [ $((best - n)) -le "$RECENT_STATE_BLOCKS" ]; then
+			vals=$(rpc_try state_getStorage "[\"$SESSION_VALIDATORS\",\"$h\"]" | hex_result)
+			[ -n "$vals" ] || continue
+		else
+			continue
+		fi
 		header=$(rpc chain_getHeader "[\"$h\"]")
-		validators=$(rpc state_getStorage "[\"$SESSION_VALIDATORS\",\"$h\"]" | hex_result)
-		if python3 -I - "$header" "$validators" "$pub" <<'PY'
-import json, re, sys
+		res=0
+		python3 -I - "$header" "$vals" "$pub" <<'PY' || res=$?
+import json, sys
 header, validators, want = sys.argv[1], sys.argv[2], sys.argv[3]
-logs = json.loads(header)["digest"]["logs"]
 index = None
-for log in logs:
+for log in json.loads(header)["digest"]["logs"]:
     b = bytes.fromhex(log[2:])
     # PreRuntime (6), engine "BABE", then a Vec<u8>: compact length (1 or 2 bytes), the PreDigest variant, authority_index
     if b[:5] == b"\x06BABE":
@@ -213,112 +364,193 @@ for log in logs:
         if data and data[0] in (1, 2, 3):
             index = int.from_bytes(data[1:5], "little")
 if index is None or not validators.startswith("0x"):
-    sys.exit(1)
+    sys.exit(2)
 v = bytes.fromhex(validators[2:])
 off = {0: 1, 1: 2, 2: 4}.get(v[0] & 3, 1)
 entry = v[off + 32 * index:off + 32 * (index + 1)]
 sys.exit(0 if entry == bytes.fromhex(want) else 1)
 PY
-		then
-			printf '%s' "$n"
-			return 0
-		fi
+		case "$res" in
+			0) printf 'sealed %s' "$n"; return 0 ;;
+			1) other=1 ;;
+		esac
 	done <<EOF
-$lines
+$(printf '%s\n' "$lines" | tail -n "$SIGNER_BLOCKS_CHECKED" | sort -rn)
 EOF
-	return 0
+	if [ -n "$other" ]; then printf 'other'
+	elif [ -n "$canonical" ]; then printf 'old'
+	elif [ -n "$seen" ]; then printf 'fork'
+	else printf 'none'
+	fi
 }
 
-signer_block() {
-	# -> the block number proving this node produces blocks for the stash, or nothing
+signer_status() {
+	# -> sealed_by_stash's answer for the stash
 	local pub
 	pub=$(stash_public "$STASH") || exit 1
 	sealed_by_stash "$pub"
+}
+
+signer_problem() {
+	# STATUS -> what it means and what to do, for a status other than "sealed N"
+	case "$1" in
+		none) say "this node's log shows no block that it sealed in the last $SIGNER_LOG_WINDOW (no 'Pre-sealed block' line). Run this only on the node that produces blocks for $STASH, not on a standby or a copy. If this is that node, its log level must include info lines (no -l warn), and a node started in the last few minutes may not have had a slot yet: wait 30 minutes and run it again" ;;
+		other) say "the blocks this node sealed were produced for another validator, not $STASH. Run this on the node that produces blocks for $STASH" ;;
+		old) say "no recent block from this node in the current session yet (its earlier blocks need old chain state that a pruned node no longer has). Wait 30 minutes and run it again" ;;
+		fork) say "none of the blocks this node sealed recently is on the chain (they were dropped for other blocks). Wait 30 minutes and run it again; if it keeps happening, check that this node is in sync with the network" ;;
+		timeout) say "reading this node's log took longer than $SIGNER_LOG_TIMEOUT seconds. Run it again; if it keeps happening, the container's log is very large: set up log rotation for it" ;;
+		logs*) say "cannot read this node's log with docker logs (${1#logs }). The helper needs it to confirm that this node produces the blocks of $STASH: run it with sudo, on a container whose log driver supports reading (json-file, local or journald)" ;;
+		*) say "unexpected answer from the log check: $1" ;;
+	esac
 }
 
 current_keys() {
 	# STASH -> its NextKeys hex; stops if the stash has none or if this node does not hold its four block-production keys
 	local pub keys i t
 	pub=$(stash_public "$STASH") || exit 1
-	keys=$(next_keys "$pub") || exit 1
-	[ -n "$keys" ] || die "$STASH has no session keys on chain: give the stash address you validate with (6…)"
+	keys=$(map_value "$NEXT_KEYS_PREFIX" "$pub") || exit 1
+	[ -n "$keys" ] || die "$STASH has no session keys on chain: give the stash address you validate with"
 	[ "${#keys}" -eq $((KEY_COUNT * KEY_HEX_LEN)) ] || die "$STASH has session keys of an unexpected length (${#keys} hex characters)"
 	i=0
-	for t in gran babe imon audi; do
+	for t in $KEY_TYPES_HEX; do
+		[ "$i" -lt 4 ] || break
 		[ "$(has_key "$(key_at "$keys" $i)" "$t")" = true ] \
-			|| die "this node does not hold the current $t key of $STASH: this is not the node of that stash (or not its stash address). Nothing was changed"
+			|| die "this node's keystore does not hold the current $(printf '%s' "$KEY_NAMES" | cut -d' ' -f$((i + 1))) key of $STASH: this is not the node of that stash (or not its stash address). Nothing was changed"
 		i=$((i + 1))
 	done
 	printf '%s' "$keys"
 }
 
-rotate() {
-	find_rpc
+who_can_submit() {
+	# STASH_PUBLIC -> says who can submit session.setKeys for the stash
+	local pub=${1#0x} controller proxies line
+	controller=$(map_value "$BONDED_PREFIX" "$pub") || exit 1
+	proxies=$(map_value "$PROXIES_PREFIX" "$pub") || exit 1
+	say "Submit it from the stash $STASH itself."
+	if [ -n "$proxies" ]; then
+		# (Vec<ProxyDefinition { delegate, proxy_type, delay }>, deposit): types Any (0) and NonTransfer (1) may call Session
+		while read -r line; do
+			[ -n "$line" ] || continue
+			say "  or from its proxy $(address_of "${line%% *}") (type ${line#* }): in Polkadot.js, sign with that account and turn on \"use a proxy for this call\" with the stash as the proxied account"
+		done <<IN
+$(python3 -I - "$proxies" <<'PY'
+import sys
+b = bytes.fromhex(sys.argv[1])
+mode = b[0] & 3
+off = {0: 1, 1: 2, 2: 4}[mode]
+count = {0: b[0] >> 2, 1: int.from_bytes(b[:2], "little") >> 2, 2: int.from_bytes(b[:4], "little") >> 2}[mode]
+for i in range(count):
+    d = b[off + 37 * i:off + 37 * (i + 1)]
+    kind, delay = d[32], int.from_bytes(d[33:37], "little")
+    if kind in (0, 1) and delay == 0:
+        print(d[:32].hex(), {0: "Any", 1: "NonTransfer"}[kind])
+PY
+)
+IN
+	fi
+	if [ -n "$controller" ] && [ "${controller:0:64}" != "$pub" ]; then
+		say "Your stash's controller is $(address_of "${controller:0:64}"). Do NOT submit it from the controller: session keys belong to"
+		say "the account that submits them, so from the controller they would not be your validator's keys."
+	fi
+}
+
+insert_key() {
+	find_node
 	check_chain
-	local keys fifth blob i t name call
+	local keys fifth pub public status image platform call i name owner sibling new_file
 	keys=$(current_keys)
 	say "stash $STASH: this node holds its current block-production keys"
-	local block
-	block=$(signer_block)
-	[ -n "$block" ] || die "this node's log shows no block that it sealed for $STASH in the last $SIGNER_LOG_WINDOW. Run this only on the node that produces blocks for this stash (not a standby or a copy). If this is that node, it may simply have had no slot yet: wait an hour and run it again. Nothing was changed"
-	say "this node produces blocks for $STASH (it sealed block #$block)"
+	status=$(signer_status)
+	case "$status" in
+		sealed*) say "this node produces blocks for $STASH (it sealed block #${status#sealed })" ;;
+		*) die "$(signer_problem "$status"). Nothing was changed" ;;
+	esac
 	fifth=$(key_at "$keys" 4)
-	if [ "$(has_key "$fifth" 'cer!')" = true ]; then
+	if [ "$(has_key "$fifth" "$DDC_KEY_TYPE_HEX")" = true ]; then
 		say ""
 		say "Nothing to do: the stash's ddcVerification key on chain ($fifth) is already in this node's keystore."
 		say "Run: sudo bash $0 check --stash $STASH"
 		exit 0
 	fi
 
-	say "asking the node for a new set of session keys (author_rotateKeys)"
-	blob=$(rpc author_rotateKeys '[]' | hex_result)
-	blob=${blob#0x}
-	printf '%s' "$blob" | grep -qE '^[0-9a-f]+$' || die "unexpected answer from author_rotateKeys"
-	[ "${#blob}" -eq $((KEY_COUNT * KEY_HEX_LEN)) ] \
-		|| die "the node made $(( ${#blob} / KEY_HEX_LEN )) keys, not $KEY_COUNT: its best block runs an older runtime. Nothing to submit"
-	[ "$(rpc author_hasSessionKeys "[\"0x$blob\"]")" = true ] || die "the node's keystore does not hold the new keys. Nothing to submit"
-	set -- $KEY_TYPES
-	i=0
-	for t in "$@"; do
-		[ "$(has_key "$(key_at "$blob" $i)" "$t")" = true ] || die "the node's keystore does not hold the new $t key. Nothing to submit"
-		i=$((i + 1))
-	done
+	# the key file gets the keystore's owner, so a node run as root or as any other user can read it
+	owner=$(stat -c '%u:%g' "$KEYSTORE") || die "cannot read the owner of $KEYSTORE. Nothing was changed"
+	sibling="$KEYSTORE/$(printf '%s' "$KEY_TYPES_HEX" | cut -d' ' -f2)${keys:$KEY_HEX_LEN:$KEY_HEX_LEN}"
+	say "creating the new ddcVerification key in the node's keystore (as its owner, $owner)"
+	# The secret phrase never reaches a log, a host file or this shell. A throw-away container of the node's image, with
+	# the node's volumes, no network and no log driver, generates the key and inserts it with the node's own binary.
+	# Inside it the phrase lives in a bash variable and a 0600 file in that container's own /dev/shm (memory), which is
+	# overwritten and disappears with the container. Only the public key comes back.
+	image=$(docker inspect --format '{{.Config.Image}}' "$CONTAINER")
+	platform=$(docker image inspect --format '{{.Os}}/{{.Architecture}}' "$image" 2>/dev/null || true)
+	public=$(docker run --rm -i --log-driver none --network none --user "$owner" ${platform:+--platform "$platform"} --volumes-from "$CONTAINER" --entrypoint bash "$image" \
+		-s -- "$CHAIN_ARG" "$KEYSTORE_IN" "$DDC_KEY_TYPE" <<'IN_CONTAINER'
+set +x
+set -eu
+umask 077
+[ -d /dev/shm ] || { echo "no /dev/shm in the container" >&2; exit 1; }
+f=/dev/shm/cer-key.$$.$RANDOM
+json=$(/usr/local/bin/cere key generate --scheme sr25519 --output-type json)
+re_phrase='"secretPhrase": *"([^"]*)"'
+re_public='"publicKey": *"(0x[0-9a-f]{64})"'
+[[ $json =~ $re_phrase ]] || { echo "could not create a key" >&2; exit 1; }
+phrase=${BASH_REMATCH[1]}
+[[ $json =~ $re_public ]] || { echo "could not create a key" >&2; exit 1; }
+pub=${BASH_REMATCH[1]}
+json=""
+set -C
+printf '%s' "$phrase" > "$f"
+set +C
+trap 'printf "%*s" "${#phrase}" "" > "$f"; phrase=""' EXIT
+# the exact folder the helper checks afterwards
+/usr/local/bin/cere key insert --chain "$1" --keystore-path "$2" --key-type "$3" --scheme sr25519 --suri "$f" > /dev/null
+printf '%s\n' "$pub"
+IN_CONTAINER
+) || die "could not create or insert the key. Nothing to submit"
+	printf '%s' "$public" | grep -qE '^0x[0-9a-f]{64}$' || die "unexpected answer from the key step. Nothing to submit"
+	new_file="$KEYSTORE/$DDC_KEY_TYPE_HEX${public#0x}"
+	[ "$(has_key "$public" "$DDC_KEY_TYPE_HEX")" = true ] || die "the key step reported success, but the new key's file is not in $KEYSTORE. Nothing to submit, and your node's existing keys are untouched; contact support before trying again"
+	if [ "$(stat -c '%u:%g %a' "$new_file")" != "$(stat -c '%u:%g %a' "$sibling")" ]; then
+		rm -f -- "$new_file"
+		die "the new key's file did not get the owner and mode of your node's other key files ($(stat -c '%u:%g %a' "$sibling")), so the helper removed it again. Nothing was changed: follow the full guide ($FULL_GUIDE)"
+	fi
 
-	call="0x${SET_KEYS_CALL_PREFIX}${blob}${EMPTY_PROOF}"
+	call="0x${SET_KEYS_CALL_PREFIX}${keys:0:$((4 * KEY_HEX_LEN))}${public#0x}${EMPTY_PROOF}"
 	say ""
-	say "The node made five new session keys and holds them in its keystore (public keys):"
+	say "The node's keystore now holds the new ddcVerification key. The session keys to set (public keys):"
 	i=0
 	for name in $KEY_NAMES; do
-		say "    $name: $(key_at "$blob" $i)"
+		if [ "$i" -lt 4 ]; then say "    $name: $(key_at "$keys" $i)   (current, unchanged)"
+		else say "    $name: $public   (new)"; fi
 		i=$((i + 1))
 	done
 	say ""
-	say "Sign this session.setKeys call with the stash $STASH:"
+	pub=$(stash_public "$STASH") || exit 1
+	who_can_submit "$pub"
 	say ""
 	say "    $APPS_URL#/extrinsics/decode/$call"
 	say ""
 	say "In Polkadot.js Apps the link opens Developer > Extrinsics > Decode: it must show session.setKeys with the five keys"
-	say "above and proof 0x. Choose the stash account, open the Submission tab and Submit Transaction."
+	say "above and proof 0x. Open the Submission tab, choose the account and Submit Transaction."
 	say "Call data, if you prefer to paste it: $call"
 	say ""
 	say "Then, after the next session change: sudo bash $0 check --stash $STASH"
-	say "Only public keys were printed. No transaction was submitted."
+	say "Only public keys were printed. The secret phrase was never shown, logged or written outside the short-lived key"
+	say "container (no network, no log). No transaction was submitted."
 }
 
 check() {
-	find_rpc
+	find_node
 	check_chain
-	local keys fifth held queued active listed verifying
+	local keys fifth held queued active listed verifying status block=""
 	keys=$(current_keys)
-	local block
-	block=$(signer_block)
-	if [ -n "$block" ]; then
-		say "this node produces blocks for $STASH (it sealed block #$block)"
-	else
-		say "WARNING: this node's log shows no block that it sealed for $STASH in the last $SIGNER_LOG_WINDOW. If another node produces this stash's blocks, run check there: the answers below are about THIS node's keystore."
-	fi
+	status=$(signer_status)
+	case "$status" in
+		sealed*) block=${status#sealed }; say "this node produces blocks for $STASH (it sealed block #$block)" ;;
+		*) say "WARNING: $(signer_problem "$status"). The answers below are about THIS node's keystore." ;;
+	esac
 	fifth=$(key_at "$keys" 4)
-	held=$(has_key "$fifth" 'cer!')
+	held=$(has_key "$fifth" "$DDC_KEY_TYPE_HEX")
 	queued=$(in_queued "$fifth")
 	active=$(in_vec "$VALIDATOR_SET" "$fifth")
 	listed=$(in_vec "$INSPECTOR_WHITELIST" "$fifth")
@@ -331,16 +563,18 @@ check() {
 	say "    on the inspector whitelist:          $listed"
 	say "    verifying (active and whitelisted):  $verifying"
 	say ""
-	if [ -z "$block" ]; then
-		say "Next: run this check on the node that produces blocks for $STASH, and rotate only there."
+	if [ -z "$block" ] && { [ "$status" = none ] || [ "$status" = other ]; }; then
+		say "Next: run this check on the node that produces blocks for $STASH, and insert the key only there."
+	elif [ -z "$block" ]; then
+		say "Next: see the WARNING at the top, then run check again."
 	elif [ "$held" != true ]; then
-		say "Next: the key on chain is not this node's. Run: sudo bash $0 rotate --stash $STASH, and sign the call it prints."
+		say "Next: the key on chain is not in this node's keystore. Run: sudo bash $0 insert-key --stash $STASH, and submit the call it prints."
 	elif [ "$verifying" = yes ]; then
 		say "Done: this validator takes part in DDC verification."
 	elif [ "$listed" = yes ]; then
 		say "Next: wait for the next session change (sessions last 4 hours); it starts verifying then."
 	elif [ "$active" = yes ] || [ "$queued" = yes ]; then
-		say "Next: Cere adds the key to the inspector whitelist. It is in use from the next session after that."
+		say "Next: nothing for you to do. Cere adds the key to the inspector whitelist; it is in use from the next session after that."
 	else
 		say "Next: wait for the next session change (sessions last 4 hours), then run check again."
 	fi
@@ -348,7 +582,7 @@ check() {
 
 CMD="${1:-}"
 [ $# -gt 0 ] && shift
-STASH="" CONTAINER="" RPC="" DEV=""
+STASH="" CONTAINER="" RPC="" DEV="" COMMAND="" CHAIN_ARG="" KEYSTORE_ARG="" BASE_ARG="" KEYSTORE="" KEYSTORE_IN=""
 while [ $# -gt 0 ]; do
 	case "$1" in
 		--stash) STASH="${2:-}"; shift 2 ;;
@@ -361,6 +595,7 @@ while [ $# -gt 0 ]; do
 done
 command -v curl >/dev/null 2>&1 || die "curl not found"
 case "$CMD" in
-	rotate|check) [ -n "$STASH" ] || { usage; die "give --stash <your stash address>"; }; "$CMD" ;;
+	insert-key) [ -n "$STASH" ] || { usage; die "give --stash <your stash address>"; }; insert_key ;;
+	check) [ -n "$STASH" ] || { usage; die "give --stash <your stash address>"; }; check ;;
 	*) usage; exit 2 ;;
 esac
