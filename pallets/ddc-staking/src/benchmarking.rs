@@ -382,6 +382,6 @@ benchmarks! {
 	verify {
 		let total = DdcStaking::<T>::cluster_bond_amount() + extra;
 		assert_eq!(ClusterLedger::<T>::get(&cluster_manager_id).map(|ledger| ledger.total), Some(total));
-		assert_last_event::<T>(Event::Bonded(cluster_reserve_id, extra).into());
+		assert_last_event::<T>(Event::ClusterBondExtra { cluster_id, stash: cluster_reserve_id, amount: extra }.into());
 	}
 }

@@ -344,6 +344,8 @@ pub mod pallet {
 		Left(T::AccountId),
 		/// The amount a new cluster bond locks was set. \[amount\]
 		ClusterBondAmountSet(BalanceOf<T>),
+		/// A cluster's reserve added `amount` to the cluster's bond.
+		ClusterBondExtra { cluster_id: ClusterId, stash: T::AccountId, amount: BalanceOf<T> },
 	}
 
 	#[pallet::error]
@@ -1045,7 +1047,7 @@ pub mod pallet {
 		/// The dispatch origin for this call must be _Signed_ by the cluster's reserve, the
 		/// stash of its bond.
 		///
-		/// Emits `Bonded`.
+		/// Emits `ClusterBondExtra`.
 		#[pallet::call_index(13)]
 		#[pallet::weight(T::WeightInfo::bond_extra_cluster())]
 		pub fn bond_extra_cluster(
@@ -1083,7 +1085,7 @@ pub mod pallet {
 			ledger.active =
 				ledger.active.checked_add(&value).ok_or(Error::<T>::ArithmeticOverflow)?;
 			Self::update_cluster_ledger(&controller, &ledger);
-			Self::deposit_event(Event::<T>::Bonded(stash, value));
+			Self::deposit_event(Event::<T>::ClusterBondExtra { cluster_id, stash, amount: value });
 
 			Ok(())
 		}

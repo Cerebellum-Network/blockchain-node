@@ -2166,7 +2166,14 @@ fn bond_extra_cluster_adds_to_the_ledger_and_the_lock() {
 				let ledger = ClusterLedger::<Test>::get(account(USER_KEY_1)).unwrap();
 				assert_eq!((ledger.total, ledger.active), (80, 80));
 				assert_eq!(cluster_lock(USER_KEY_2), Some(80));
-				System::assert_last_event(Event::Bonded(account(USER_KEY_2), 30).into());
+				System::assert_last_event(
+					Event::ClusterBondExtra {
+						cluster_id: ClusterId::from(ROTATION_CLUSTER_ID),
+						stash: account(USER_KEY_2),
+						amount: 30,
+					}
+					.into(),
+				);
 
 				assert_ok!(DdcStaking::bond_extra_cluster(
 					RuntimeOrigin::signed(account(USER_KEY_2)),
@@ -2300,4 +2307,52 @@ fn bond_extra_cluster_refuses_a_cluster_that_is_not_bonded() {
 			);
 		},
 	);
+}
+
+#[test]
+fn a_reserve_claim_moves_a_topped_up_cluster_bond_in_full() {
+	for status in [ClusterStatus::Bonded, ClusterStatus::Activated] {
+		ExtBuilder.build_and_execute(
+			vec![rotation_cluster(status.clone())],
+			vec![],
+			vec![rotation_bond()],
+			vec![],
+			|| {
+				System::set_block_number(1);
+				assert_ok!(DdcStaking::bond_extra_cluster(
+					RuntimeOrigin::signed(account(USER_KEY_2)),
+					ClusterId::from(ROTATION_CLUSTER_ID),
+					30
+				));
+
+				assert_ok!(nominate_and_claim(NEW_RESERVE));
+
+				let ledger = ClusterLedger::<Test>::get(account(USER_KEY_1)).unwrap();
+				assert_eq!(ledger.stash, account(NEW_RESERVE));
+				assert_eq!((ledger.total, ledger.active), (80, 80));
+				assert_eq!(
+					ClusterBonded::<Test>::get(account(NEW_RESERVE)),
+					Some(account(USER_KEY_1))
+				);
+				assert_eq!(ClusterBonded::<Test>::get(account(USER_KEY_2)), None);
+				assert_eq!(cluster_lock(NEW_RESERVE), Some(80));
+				assert_eq!(Balances::free_balance(account(NEW_RESERVE)), 80);
+				assert_eq!(cluster_lock(USER_KEY_2), None);
+				assert_eq!(Balances::free_balance(account(USER_KEY_2)), ENDOWMENT - 80);
+				assert_eq!(
+					Clusters::<Test>::get(ClusterId::from(ROTATION_CLUSTER_ID)).unwrap().status,
+					status
+				);
+				System::assert_last_event(
+					pallet_ddc_clusters::Event::<Test>::ClusterReserveChanged {
+						cluster_id: ClusterId::from(ROTATION_CLUSTER_ID),
+						old: account(USER_KEY_2),
+						new: account(NEW_RESERVE),
+						moved_bond: 80,
+					}
+					.into(),
+				);
+			},
+		);
+	}
 }
