@@ -6,8 +6,8 @@ This page is a TEMPLATE for guide #2, sent to validators after the Mainnet runti
 what produces it, why the guide needs it, and what must exist first.
 
 P1 <E_SPEC_VERSION> — FILLED: 80800, the release runtime (blockchain-node master 35bb1ac6, transaction_version 28),
-   on Mainnet since block #28,569,184. The quick guide (session-keys-simple.md) is for Cere's 8 validators and uses
-   its own helper, docs/mainnet/session-keys-helper.sh.
+   on Mainnet since block #28,569,184. The quick guide (session-keys-simple.md) is for every validator whose node runs
+   in Docker and uses its own helper, docs/mainnet/session-keys-helper.sh, which follows this guide's procedure.
    What:    the runtime spec_version of the upgrade that adds the fifth session key, as
             `state_getRuntimeVersion` reports it after the upgrade.
    Who:     the runtime version bump of the release runtime.
@@ -40,9 +40,9 @@ P5 <SEND_DATE>
    What:    the date (UTC) the guide goes out.
    Who:     the owner.
    Why:     it is sent once the upgrade is enacted (done 2026-12-28, block #28,569,184) and the post-upgrade checks
-            pass, after Cere's own validators have set their keys. Order after the upgrade: the runtime
-            upgrade call, then the Sudo call that sets up DDC on Mainnet, then Cere's 8 validators' setKeys,
-            then the inspector whitelist, last. set_keys is not included while a multi-block migration
+            pass. Order after the upgrade: the runtime upgrade call, then the Sudo call that sets up DDC on
+            Mainnet, then validators' setKeys, then the inspector whitelist, last. set_keys is not included
+            while a multi-block migration
             runs; the upgrade that adds the key runs none, and any later one is announced with its
             window.
    Needs:   P1.
@@ -55,14 +55,13 @@ session.nextKeys; proxy.proxy(real, forceProxyType, call); Session and Proxy kee
   (runtime/cere/src/lib.rs, `pub struct SessionKeys`).
 - The upgrade gives every validator the placeholder ddc_verification key "cer!" (0x63657221) followed
   by bytes 4..32 of its stash account (`transform_session_keys`). Nobody holds its secret. The
-  runtime's key map ships empty, so this includes Cere's own validators: they set
-  their keys first, with the quick guide. The migration (`session_keys::UpgradeSessionKeys`) writes it into NextKeys and
+  runtime's key map ships empty, so this includes every validator. The migration (`session_keys::UpgradeSessionKeys`) writes it into NextKeys and
   QueuedKeys for every stash, with a KeyOwner entry for it.
 - A validator that never calls set_keys keeps the placeholder. Session keys do not gate the staking
   election, and its BABE, GRANDPA, ImOnline and AuthorityDiscovery keys are untouched, so it keeps
   producing blocks and stays in the set. It is not an inspector: the ddc-verification inspector set
   is the session's validators that are on InspectorWhitelist. No migration writes the whitelist: the
-  DAC authority (or Root) sets it after the upgrade, with Cere's 8 validators first. Until a node holds
+  DAC authority (or Root) sets it after validators have set their keys. Until a node holds
   a whitelisted key, its ddc-payouts OCW logs two error lines per block ("Unexpected number of session
   verification keys is found", "Error collecting validator verification key") and its ddc-verification
   OCW skips at trace level; nothing is submitted and neither pallet has an offence or slash path.
@@ -82,27 +81,26 @@ session.nextKeys; proxy.proxy(real, forceProxyType, call); Session and Proxy kee
 - A session is 4 hours (EPOCH_DURATION_IN_BLOCKS = 4 * HOURS). Keys set in session N are used from
   session N+2, so within 8 hours.
 - author_rotateKeys (sc-rpc 50.0.0) runs the best block's generate_session_keys: on 80800 it returns
-  all five keys in one blob and puts all five secrets in the node's keystore. That is safe only on the
-  node that signs for the validator; the quick guide's helper checks that the node holds the stash's
-  current keys before it calls it.
+  all five keys in one blob and puts all five secrets in the node's keystore. Neither guide uses it: both
+  add only the cer! key, and the quick guide's helper does it with the node's own binary, as Step 1 does.
+- A running node reads its keystore folder when it needs a key, so it uses a key inserted with
+  `cere key insert` without a restart (tested with the quick guide's helper on a local 80800 chain).
 - The inspector whitelist must name at least 6 keys (irf.min 3 + backups.min 3), each a session
   validator's queued or next ddcVerification key.
 
 PREREQUISITES FOR PUBLISHING THIS GUIDE, IN ORDER
  1. The runtime upgrade enacted on Mainnet and its post-upgrade checks passed -> P1.
- 2. Cere's own validators have set their real keys with the quick guide (they go first): each
-    one's nextKeys holds its real key, and author_hasKey answers true on its signing node.
+ 2. The quick guide tested on Cere's own validators: each one's nextKeys holds its real key, and its
+    signing node's keystore holds that key's file.
  3. A dry run on a test network by someone following only this text sets a real key.
  4. All placeholders filled, the page re-checked, then handed to Marketing -> P5.
 -->
 
 # Cere Mainnet: add your DDC verification session key
 
-Audience: Cere Mainnet validators that take part in DDC verification. At first, that is only Cere's own
-8 validators: they use the [quick guide](session-keys-simple.md) and its helper. Every other
-validator has nothing to do for this key on the upgrade day: it keeps the placeholder key the upgrade
-gives it (see below), and Cere tells it when to follow this guide. RPC and archive nodes need do
-nothing.
+Audience: every Cere Mainnet validator. If your node runs in Docker, the [quick guide](session-keys-simple.md)
+and its helper do these steps for you; this page is the full procedure, for any setup. RPC and archive nodes need
+do nothing.
 
 Sent: **<SEND_DATE>** <!-- P5 -->, after Mainnet's runtime upgrade (runtime 80800 since block #28,569,184,
 December 28, 2026).
@@ -147,16 +145,15 @@ send it to a remote RPC (`author_insertKey`). Nobody from Cere will ask for it. 
 - Docker is as powerful as root on your server. Whoever has root there can read your node's keystore, as for your
   other session keys.
 
-The quick guide's helper works differently (your node creates all five keys itself); its own section **"Is this
-safe to run?"** in [session-keys-simple.md](session-keys-simple.md) says what it sends, reads and writes, and its limits.
+The quick guide's helper does the same steps for a node in Docker; its own section **"Is this safe to run?"** in
+[session-keys-simple.md](session-keys-simple.md) says what it sends, reads and writes, and its limits.
 
 ## The rules
 
 1. **Add one key, change nothing else.** This guide generates and inserts only the new `cer!` key.
-   Run `author_rotateKeys` only on the node that signs for your validator, and then submit all five
-   keys it returns (the quick guide's helper does this and checks the node first): it creates new keys
-   of every type, including BABE and GRANDPA. If those new keys do not reach the node that actually
-   signs, your validator stops producing blocks and voting two sessions later.
+   Do not use `author_rotateKeys` for this: it creates new keys of every type, including BABE and
+   GRANDPA, and if those do not reach the node that actually signs, your validator stops producing
+   blocks and voting two sessions later.
 2. **`session.setKeys` must act as your STASH.** Either sign it with the stash itself, or submit it
    through a proxy of the stash with `proxy.proxy` (see Step 3). A call signed directly by the
    controller or any other account fails with `DuplicatedKey`: the four keys you copy belong to the
