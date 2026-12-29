@@ -1592,3 +1592,152 @@ fn an_auth_contract_answering_with_an_error_without_reverting_does_not_authorize
 		);
 	})
 }
+
+fn protocol_params_with_shares(
+	treasury: Perquintill,
+	validators: Perquintill,
+	reserve: Perquintill,
+) -> ClusterProtocolParams<BalanceOf<Test>, BlockNumberFor<Test>, AccountId> {
+	ClusterProtocolParams {
+		treasury_share: treasury,
+		validators_share: validators,
+		cluster_reserve_share: reserve,
+		storage_bond_size: 100,
+		storage_chill_delay: 50,
+		storage_unbonding_delay: 50,
+		cost_per_mb_stored: 10,
+		cost_per_mb_streamed: 10,
+		cost_per_put_request: 10,
+		cost_per_get_request: 10,
+		cost_per_gpu_unit: 0,
+		cost_per_cpu_unit: 0,
+		cost_per_ram_unit: 0,
+		customer_deposit_contract: key(4),
+	}
+}
+
+fn over_100_percent() -> ClusterProtocolParams<BalanceOf<Test>, BlockNumberFor<Test>, AccountId> {
+	protocol_params_with_shares(
+		Perquintill::from_percent(50),
+		Perquintill::from_percent(30),
+		Perquintill::from_percent(20) + Perquintill::from_parts(1),
+	)
+}
+
+fn exactly_100_percent() -> ClusterProtocolParams<BalanceOf<Test>, BlockNumberFor<Test>, AccountId>
+{
+	protocol_params_with_shares(
+		Perquintill::from_percent(50),
+		Perquintill::from_percent(30),
+		Perquintill::from_percent(20),
+	)
+}
+
+fn under_100_percent() -> ClusterProtocolParams<BalanceOf<Test>, BlockNumberFor<Test>, AccountId> {
+	protocol_params_with_shares(
+		Perquintill::from_percent(10),
+		Perquintill::from_percent(20),
+		Perquintill::from_percent(20),
+	)
+}
+
+fn valid_cluster_params() -> ClusterParams<AccountId> {
+	ClusterParams {
+		node_provider_auth_contract: None,
+		erasure_coding_required: 4,
+		erasure_coding_total: 6,
+		replication_total: 3,
+	}
+}
+
+#[test]
+fn create_cluster_refuses_protocol_shares_over_100_percent() {
+	ExtBuilder.build_and_execute(|| {
+		System::set_block_number(1);
+
+		assert_noop!(
+			DdcClusters::create_cluster(
+				RuntimeOrigin::signed(key(1)),
+				ClusterId::from([1; 20]),
+				key(2),
+				valid_cluster_params(),
+				over_100_percent(),
+			),
+			Error::<Test>::ProtocolSharesExceed100Percent
+		);
+		assert_noop!(
+			DdcClusters::create_cluster(
+				RuntimeOrigin::signed(key(1)),
+				ClusterId::from([1; 20]),
+				key(2),
+				valid_cluster_params(),
+				protocol_params_with_shares(
+					Perquintill::one(),
+					Perquintill::one(),
+					Perquintill::one()
+				),
+			),
+			Error::<Test>::ProtocolSharesExceed100Percent
+		);
+
+		assert_ok!(DdcClusters::create_cluster(
+			RuntimeOrigin::signed(key(1)),
+			ClusterId::from([1; 20]),
+			key(2),
+			valid_cluster_params(),
+			exactly_100_percent(),
+		));
+		assert_ok!(DdcClusters::create_cluster(
+			RuntimeOrigin::signed(key(5)),
+			ClusterId::from([2; 20]),
+			key(6),
+			valid_cluster_params(),
+			under_100_percent(),
+		));
+		assert_eq!(
+			ClustersGovParams::<Test>::get(ClusterId::from([1; 20])),
+			Some(exactly_100_percent())
+		);
+	})
+}
+
+#[test]
+fn the_cluster_creator_refuses_protocol_shares_over_100_percent() {
+	ExtBuilder.build_and_execute(|| {
+		let create = |cluster: [u8; 20], params| {
+			<DdcClusters as ClusterCreator<AccountId, BlockNumberFor<Test>, BalanceOf<Test>>>::create_cluster(
+				ClusterId::from(cluster),
+				key(1),
+				key(2),
+				valid_cluster_params(),
+				params,
+			)
+		};
+
+		assert_noop!(create([1; 20], over_100_percent()), Error::<Test>::ProtocolSharesExceed100Percent);
+		assert_ok!(create([1; 20], exactly_100_percent()));
+		assert_ok!(create([2; 20], under_100_percent()));
+	})
+}
+
+#[test]
+fn a_protocol_update_refuses_shares_over_100_percent_and_keeps_the_stored_params() {
+	ExtBuilder.build_and_execute(|| {
+		let update = |params| {
+			<DdcClusters as ClusterProtocol<AccountId, BlockNumberFor<Test>, BalanceOf<Test>>>::update_cluster_protocol(
+				&genesis_cluster(),
+				params,
+			)
+		};
+		let stored = ClustersGovParams::<Test>::get(genesis_cluster());
+		assert!(stored.is_some());
+
+		assert_noop!(update(over_100_percent()), Error::<Test>::ProtocolSharesExceed100Percent);
+		assert_eq!(ClustersGovParams::<Test>::get(genesis_cluster()), stored);
+
+		assert_ok!(update(exactly_100_percent()));
+		assert_eq!(ClustersGovParams::<Test>::get(genesis_cluster()), Some(exactly_100_percent()));
+		assert_ok!(update(under_100_percent()));
+		assert_eq!(ClustersGovParams::<Test>::get(genesis_cluster()), Some(under_100_percent()));
+	})
+}

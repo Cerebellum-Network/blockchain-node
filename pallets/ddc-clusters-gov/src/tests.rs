@@ -355,9 +355,9 @@ fn cluster_protocol_activation_is_allowed_for_referenda_cluster_protocol_activat
 
 		let cluster_id = ClusterId::from(CLUSTER_ID);
 		let cluster_protocol_params = ClusterProtocolParams {
-			treasury_share: Perquintill::from_float(5.0),
-			validators_share: Perquintill::from_float(10.0),
-			cluster_reserve_share: Perquintill::from_float(15.0),
+			treasury_share: Perquintill::from_float(0.05),
+			validators_share: Perquintill::from_float(0.10),
+			cluster_reserve_share: Perquintill::from_float(0.15),
 			storage_bond_size: 10 * CERE,
 			storage_chill_delay: 20,
 			storage_unbonding_delay: 20,
@@ -573,9 +573,9 @@ fn cluster_protocol_update_proposal_initiated() {
 		let cluster_node_1_provider = AccountId::from(NODE_PROVIDER_ID_1);
 		let cluster_node_1_key = NodePubKey::StoragePubKey(AccountId::from(NODE_PUB_KEY_1));
 		let cluster_protocol_params = ClusterProtocolParams {
-			treasury_share: Perquintill::from_float(5.0),
-			validators_share: Perquintill::from_float(10.0),
-			cluster_reserve_share: Perquintill::from_float(15.0),
+			treasury_share: Perquintill::from_float(0.05),
+			validators_share: Perquintill::from_float(0.10),
+			cluster_reserve_share: Perquintill::from_float(0.15),
 			storage_bond_size: 10 * CERE,
 			storage_chill_delay: 20,
 			storage_unbonding_delay: 20,
@@ -870,9 +870,9 @@ fn cluster_protocol_update_is_allowed_for_referenda_cluster_protocol_updater_tra
 
 		let cluster_id = ClusterId::from(CLUSTER_ID);
 		let cluster_protocol_params = ClusterProtocolParams {
-			treasury_share: Perquintill::from_float(5.0),
-			validators_share: Perquintill::from_float(10.0),
-			cluster_reserve_share: Perquintill::from_float(15.0),
+			treasury_share: Perquintill::from_float(0.05),
+			validators_share: Perquintill::from_float(0.10),
+			cluster_reserve_share: Perquintill::from_float(0.15),
 			storage_bond_size: 10 * CERE,
 			storage_chill_delay: 20,
 			storage_unbonding_delay: 20,
@@ -4377,4 +4377,73 @@ fn a_manager_rotation_is_refused_while_a_cluster_proposal_is_open_or_its_referen
 		assert!(!DdcClustersGov::is_governance_ongoing(&cluster_id));
 		assert_ok!(rotate());
 	});
+}
+
+fn protocol_params_over_100_percent() -> ClusterProtocolParams<Balance, BlockNumber, AccountId> {
+	ClusterProtocolParams {
+		treasury_share: Perquintill::from_percent(50),
+		validators_share: Perquintill::from_percent(30),
+		cluster_reserve_share: Perquintill::from_percent(21),
+		..default_cluster_protocol_params::<Test>()
+	}
+}
+
+#[test]
+fn a_cluster_protocol_activation_with_shares_over_100_percent_is_refused() {
+	let cluster = build_cluster(
+		CLUSTER_ID,
+		CLUSTER_MANAGER_ID,
+		CLUSTER_RESERVE_ID,
+		ClusterParams::default(),
+		default_cluster_protocol_params::<Test>(),
+		ClusterStatus::Bonded,
+	);
+
+	ExtBuilder.build_and_execute(cluster, vec![], || {
+		fast_forward_to(1);
+		let cluster_id = ClusterId::from(CLUSTER_ID);
+		let stored = pallet_ddc_clusters::ClustersGovParams::<Test>::get(cluster_id);
+
+		assert_noop!(
+			DdcClustersGov::activate_cluster_protocol(
+				<Test as pallet::Config>::OpenGovActivatorTrackOrigin::get(),
+				cluster_id,
+				protocol_params_over_100_percent()
+			),
+			pallet_ddc_clusters::Error::<Test>::ProtocolSharesExceed100Percent
+		);
+		assert_eq!(
+			pallet_ddc_clusters::Clusters::<Test>::get(cluster_id).unwrap().status,
+			ClusterStatus::Bonded
+		);
+		assert_eq!(pallet_ddc_clusters::ClustersGovParams::<Test>::get(cluster_id), stored);
+	})
+}
+
+#[test]
+fn a_cluster_protocol_update_with_shares_over_100_percent_is_refused() {
+	let cluster = build_cluster(
+		CLUSTER_ID,
+		CLUSTER_MANAGER_ID,
+		CLUSTER_RESERVE_ID,
+		ClusterParams::default(),
+		default_cluster_protocol_params::<Test>(),
+		ClusterStatus::Bonded,
+	);
+
+	ExtBuilder.build_and_execute(cluster, vec![], || {
+		fast_forward_to(1);
+		let cluster_id = ClusterId::from(CLUSTER_ID);
+		let stored = pallet_ddc_clusters::ClustersGovParams::<Test>::get(cluster_id);
+
+		assert_noop!(
+			DdcClustersGov::update_cluster_protocol(
+				<Test as pallet::Config>::OpenGovUpdaterTrackOrigin::get(),
+				cluster_id,
+				protocol_params_over_100_percent()
+			),
+			pallet_ddc_clusters::Error::<Test>::ProtocolSharesExceed100Percent
+		);
+		assert_eq!(pallet_ddc_clusters::ClustersGovParams::<Test>::get(cluster_id), stored);
+	})
 }
