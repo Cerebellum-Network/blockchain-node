@@ -457,7 +457,7 @@ IN
 insert_key() {
 	find_node
 	check_chain
-	local keys fifth pub public status image platform call i t kpub name owner writer live ref ignored sibling new_file
+	local keys fifth pub public status image platform call i t kpub name owner writer live ref ignored sibling new_file rule bold plain
 	keys=$(current_keys)
 	say "stash $STASH: this node holds its current block-production keys"
 	status=$(signer_status)
@@ -545,12 +545,22 @@ IN_CONTAINER
 	say ""
 	pub=$(stash_public "$STASH") || exit 1
 	who_can_submit "$pub"
+	# The link alone on its line, unindented, so a triple-click selects exactly it; bold only on a terminal without NO_COLOR.
+	rule=$(printf '%78s' '' | tr ' ' '=')
+	bold="" plain=""
+	if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then bold=$'\033[1m' plain=$'\033[0m'; fi
 	say ""
-	say "    $APPS_URL#/extrinsics/decode/$call"
+	say "$rule"
+	say "${bold}OPEN THIS LINK IN YOUR BROWSER (Polkadot.js Apps, the session.setKeys call):${plain}"
 	say ""
+	say "${bold}$APPS_URL#/extrinsics/decode/$call${plain}"
+	say ""
+	say "$rule"
 	say "In Polkadot.js Apps the link opens Developer > Extrinsics > Decode: it must show session.setKeys with the five keys"
 	say "above and proof 0x. Open the Submission tab, choose the account and Submit Transaction."
-	say "Call data, if you prefer to paste it: $call"
+	say ""
+	say "CALL DATA, only if you paste it into Developer > Extrinsics > Decode instead of opening the link:"
+	say "$call"
 	say ""
 	say "Then, after the next session change: sudo bash $0 check --stash $STASH"
 	say "Only public keys were printed. The secret phrase was never shown, logged or written outside the short-lived key"
