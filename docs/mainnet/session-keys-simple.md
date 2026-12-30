@@ -1,7 +1,7 @@
 <!--
 MAINTAINER NOTES. Quick guide for every Cere Mainnet validator, in the form of node-client-upgrade-simple.md.
 session-key-update.md is not published for now: every case the helper refuses sends the reader to Cere support.
-Placeholder: <SUPPORT_CHANNEL>, as in session-key-update.md. The helper URL is pinned to commit 5a938f76 on this
+Placeholder: <SUPPORT_CHANNEL>, as in session-key-update.md. The helper URL is pinned to commit 4766ce14 on this
 branch: merge the PR with a merge commit, not a squash, or the pin stops resolving.
 Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, spec 80800 since #28,569,184):
 - SessionKeys = grandpa, babe, im_online, authority_discovery, ddc_verification (runtime/cere/src/lib.rs:580-588);
@@ -20,7 +20,9 @@ Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, s
   of those files. Key files the chain does not use for the stash (old sets) are ignored. Tested: folder and files root;
   folder and files uid 1000; folder root with files uid 1000 (a real Cere layout), with the node run as root and as
   1000; the same plus a stale root-owned 755 key set the chain no longer uses; folder and files root with files 755,
-  with the node run as root and as 1000 (the new file gets 755, and the node run as 1000 reads it). If the owner or mode still differs, the helper removes the file and stops. The running node reads keys from
+  with the node run as root and as 1000 (the new file gets 755, and the node run as 1000 reads it); live key files that
+  are symlinks (owner and mode read from their targets). Run without sudo, the helper goes on only if the new file needs
+  no other owner or mode than the key step's 0600 as the folder's owner, and stops before writing anything otherwise. If the owner or mode still differs, the helper removes the file and stops. The running node reads keys from
   its keystore folder, so it uses the new key without a restart (tested: the OCW error lines stopped at the session
   where the key became active, same container start).
 - RPC is used for public chain data only (safe methods). Client 8.8.0 refuses --rpc-external on a validator, so a
@@ -78,7 +80,7 @@ Your four current session keys stay as they are. Block production and finality a
 > then. The helper only sees the public key. You submit the one transaction yourself, in Polkadot.js Apps.
 
 > 💡 The helper is open source, in Cere's public `blockchain-node` repository:
-> [the helper at commit `5a938f76`](https://github.com/Cerebellum-Network/blockchain-node/blob/5a938f76c6e931fa143398dacdd8cb2a0d88f099/docs/mainnet/session-keys-helper.sh).
+> [the helper at commit `4766ce14`](https://github.com/Cerebellum-Network/blockchain-node/blob/4766ce14a769d386002d61775d3a5968d0d178e8/docs/mainnet/session-keys-helper.sh).
 > You can read every line before you run it.
 
 **What it sends.** It never sends a key, a seed or a secret phrase off the server. It reads public chain data (your
@@ -107,11 +109,11 @@ On the validator's server, go to the folder your `docker-compose.yaml` is in, if
 `~/cere-network`), and download the helper:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/5a938f76c6e931fa143398dacdd8cb2a0d88f099/docs/mainnet/session-keys-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/4766ce14a769d386002d61775d3a5968d0d178e8/docs/mainnet/session-keys-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum session-keys-helper.sh` must print
-`f3e2ce84ef6a2bb45d572d894fc4277d2e9bc779411b2e3333c0e4036b4a394c`.
+`07acea2b7c1c7dc62f35659fcfd86d0fc23cc294982b1a2c42b22783027b14db`.
 
 ## Step 2: create the key on your node
 
