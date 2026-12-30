@@ -457,7 +457,7 @@ IN
 insert_key() {
 	find_node
 	check_chain
-	local keys fifth pub public status image platform call i t kpub name owner writer live ref ignored sibling new_file rule bold plain
+	local keys fifth pub public status image platform call i t kpub name owner writer live ref ignored new_file rule bold plain
 	keys=$(current_keys)
 	say "stash $STASH: this node holds its current block-production keys"
 	status=$(signer_status)
@@ -484,12 +484,16 @@ insert_key() {
 		i=$((i + 1))
 	done
 	[ -n "$live" ] || die "this node's keystore holds none of $STASH's session keys. $SUPPORT"
-	ref=$(printf '%s' "$live" | while IFS= read -r f; do stat -c '%u:%g %a' "$f"; done | sort -u) || die "cannot read the owner of the key files in $KEYSTORE. $SUPPORT"
+	ref=$(printf '%s' "$live" | while IFS= read -r f; do stat -L -c '%u:%g %a' "$f"; done | sort -u) || die "cannot read the owner of the key files in $KEYSTORE. $SUPPORT"
 	[ "$(printf '%s\n' "$ref" | grep -c .)" -eq 1 ] || die "the key files of $STASH's session keys in $KEYSTORE have different owners or modes ($(printf '%s' "$ref" | tr '\n' ';' | sed 's/;$//; s/;/; /g')), so the helper cannot tell which user your node runs as. $SUPPORT"
 	owner=${ref%% *}
-	sibling=${live%%$'\n'*}
 	ignored=$(( $(find "$KEYSTORE" -mindepth 1 -maxdepth 1 -type f | grep -c .) - $(printf '%s' "$live" | grep -c .) ))
 	[ "$ignored" -le 0 ] || say "ignoring $ignored key files in the keystore that the chain does not use for $STASH"
+	# Key files are written 0600 by the key step. Without root the helper can neither give the new file another owner or
+	# mode nor remove it again, so it then goes on only if the file needs neither.
+	if [ "$(id -u)" -ne 0 ] && { [ "$owner" != "$writer" ] || [ "${ref#* }" != 600 ]; }; then
+		die "the new key's file must get the owner and mode of your node's other key files ($ref), which needs root: run the helper with sudo. Nothing was changed"
+	fi
 	say "creating the new ddcVerification key in the node's keystore (owner $owner)"
 	# The secret phrase never reaches a log, a host file or this shell. A throw-away container of the node's image, with
 	# the node's volumes, no network and no log driver, generates the key and inserts it with the node's own binary.
@@ -524,17 +528,21 @@ IN_CONTAINER
 	[[ $public =~ ^0x[0-9a-f]{64}$ ]] || die "unexpected answer from the key step. Nothing to submit"
 	new_file="$KEYSTORE/$DDC_KEY_TYPE_HEX${public#0x}"
 	[ "$(has_key "$public" "$DDC_KEY_TYPE_HEX")" = true ] || die "the key step reported success, but the new key's file is not in $KEYSTORE. Nothing to submit, and your node's existing keys are untouched; contact support before trying again"
-	if [ "$owner" != "$writer" ] && ! chown "$owner" "$new_file"; then
-		rm -f -- "$new_file"
+	drop_new() {
+		rm -f -- "$new_file" 2>/dev/null || true
+		[ ! -e "$new_file" ] || die "the new key's file $new_file did not get the owner and mode of your node's other key files ($ref), and the helper could not remove it. Nothing was submitted: delete that file, then run the helper again with sudo, or contact Cere support"
+	}
+	if [ "$owner" != "$writer" ] && ! chown "$owner" "$new_file" 2>/dev/null; then
+		drop_new
 		die "could not give the new key's file the owner of your node's other key files ($owner), so the helper removed it again. $SUPPORT"
 	fi
-	if ! chmod "${ref#* }" "$new_file"; then
-		rm -f -- "$new_file"
+	if [ "$(stat -c '%a' "$new_file")" != "${ref#* }" ] && ! chmod "${ref#* }" "$new_file" 2>/dev/null; then
+		drop_new
 		die "could not give the new key's file the mode of your node's other key files (${ref#* }), so the helper removed it again. $SUPPORT"
 	fi
-	if [ "$(stat -c '%u:%g %a' "$new_file")" != "$(stat -c '%u:%g %a' "$sibling")" ]; then
-		rm -f -- "$new_file"
-		die "the new key's file did not get the owner and mode of your node's other key files ($(stat -c '%u:%g %a' "$sibling")), so the helper removed it again. $SUPPORT"
+	if [ "$(stat -c '%u:%g %a' "$new_file")" != "$ref" ]; then
+		drop_new
+		die "the new key's file did not get the owner and mode of your node's other key files ($ref), so the helper removed it again. $SUPPORT"
 	fi
 
 	call="0x${SET_KEYS_CALL_PREFIX}${keys:0:$((4 * KEY_HEX_LEN))}${public#0x}${EMPTY_PROOF}"
