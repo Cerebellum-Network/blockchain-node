@@ -25,6 +25,7 @@ fn default_cluster_protocol_params<T: Config>(
 ) -> ClusterProtocolParams<Balance, BlockNumber, AccountId> {
 	ClusterProtocolParams {
 		customer_deposit_contract: AccountId::from(CLUSTER_CUSTOMER_DEPOSIT_CONTRACT),
+		min_monthly_yield: 0,
 		treasury_share: Default::default(),
 		validators_share: Default::default(),
 		cluster_reserve_share: Default::default(),
@@ -2045,4 +2046,314 @@ fn the_unbonded_pair_clean_up_removes_only_unbonded_pairs() {
 		CleanUp::on_runtime_upgrade();
 		assert_eq!(Nodes::<Test>::iter().count(), bonded_pairs.len());
 	})
+}
+
+#[test]
+fn only_root_sets_the_cluster_bond_amount() {
+	ExtBuilder.build_and_execute(vec![], vec![], vec![], vec![], || {
+		System::set_block_number(1);
+
+		assert_noop!(
+			DdcStaking::set_cluster_bond_amount(RuntimeOrigin::signed(account(USER_KEY_1)), 500),
+			polkadot_sdk::sp_runtime::DispatchError::BadOrigin
+		);
+		assert_noop!(
+			DdcStaking::set_cluster_bond_amount(RuntimeOrigin::root(), 0),
+			Error::<Test>::InsufficientBond
+		);
+		assert_eq!(DdcStaking::cluster_bond_amount(), 50);
+
+		assert_ok!(DdcStaking::set_cluster_bond_amount(RuntimeOrigin::root(), 500));
+
+		assert_eq!(ClusterBondAmount::<Test>::get(), Some(500));
+		assert_eq!(DdcStaking::cluster_bond_amount(), 500);
+		System::assert_last_event(Event::ClusterBondAmountSet(500).into());
+	});
+}
+
+#[test]
+fn a_new_cluster_bond_locks_the_set_amount() {
+	let cluster = build_cluster(
+		CLUSTER_ID,
+		CLUSTER_CONTROLLER,
+		CLUSTER_STASH,
+		ClusterParams::default(),
+		default_cluster_protocol_params::<Test>(),
+		ClusterStatus::Unbonded,
+	);
+
+	ExtBuilder.build_and_execute(vec![cluster], vec![], vec![], vec![], || {
+		System::set_block_number(1);
+		assert_ok!(DdcStaking::set_cluster_bond_amount(RuntimeOrigin::root(), 200));
+
+		let _ = Balances::make_free_balance_be(&account(CLUSTER_STASH), 150);
+		assert_noop!(
+			DdcStaking::bond_cluster(
+				RuntimeOrigin::signed(account(CLUSTER_STASH)),
+				ClusterId::from(CLUSTER_ID)
+			),
+			Error::<Test>::InsufficientBond
+		);
+
+		let _ = Balances::make_free_balance_be(&account(CLUSTER_STASH), 1000);
+		assert_ok!(DdcStaking::bond_cluster(
+			RuntimeOrigin::signed(account(CLUSTER_STASH)),
+			ClusterId::from(CLUSTER_ID)
+		));
+
+		let ledger = ClusterLedger::<Test>::get(account(CLUSTER_CONTROLLER)).unwrap();
+		assert_eq!((ledger.total, ledger.active), (200, 200));
+		assert_eq!(cluster_lock(CLUSTER_STASH), Some(200));
+		System::assert_has_event(Event::Bonded(account(CLUSTER_STASH), 200).into());
+	});
+}
+
+#[test]
+fn an_existing_cluster_bond_keeps_its_amount_after_a_raise_and_withdraws_it() {
+	ExtBuilder.build_and_execute(
+		vec![rotation_cluster(ClusterStatus::Bonded)],
+		vec![],
+		vec![rotation_bond()],
+		vec![],
+		|| {
+			System::set_block_number(1);
+			assert_ok!(DdcStaking::set_cluster_bond_amount(RuntimeOrigin::root(), 500));
+
+			let ledger = ClusterLedger::<Test>::get(account(USER_KEY_1)).unwrap();
+			assert_eq!((ledger.total, ledger.active), (50, 50));
+			assert_eq!(cluster_lock(USER_KEY_2), Some(50));
+			assert_eq!(
+				Clusters::<Test>::get(ClusterId::from(ROTATION_CLUSTER_ID)).unwrap().status,
+				ClusterStatus::Bonded
+			);
+
+			assert_ok!(DdcStaking::unbond_cluster(
+				RuntimeOrigin::signed(account(USER_KEY_1)),
+				ClusterId::from(ROTATION_CLUSTER_ID)
+			));
+			System::assert_last_event(Event::Unbonded(account(USER_KEY_2), 50).into());
+
+			System::set_block_number(System::block_number() + 2);
+			assert_ok!(DdcStaking::withdraw_unbonded_cluster(
+				RuntimeOrigin::signed(account(USER_KEY_1)),
+				ClusterId::from(ROTATION_CLUSTER_ID)
+			));
+
+			System::assert_last_event(Event::Withdrawn(account(USER_KEY_2), 50).into());
+			assert_eq!(ClusterLedger::<Test>::get(account(USER_KEY_1)), None);
+			assert_eq!(cluster_lock(USER_KEY_2), None);
+			assert_eq!(Balances::free_balance(account(USER_KEY_2)), ENDOWMENT);
+		},
+	);
+}
+
+#[test]
+fn bond_extra_cluster_adds_to_the_ledger_and_the_lock() {
+	for status in [ClusterStatus::Bonded, ClusterStatus::Activated] {
+		ExtBuilder.build_and_execute(
+			vec![rotation_cluster(status)],
+			vec![],
+			vec![rotation_bond()],
+			vec![],
+			|| {
+				System::set_block_number(1);
+
+				assert_ok!(DdcStaking::bond_extra_cluster(
+					RuntimeOrigin::signed(account(USER_KEY_2)),
+					ClusterId::from(ROTATION_CLUSTER_ID),
+					30
+				));
+
+				let ledger = ClusterLedger::<Test>::get(account(USER_KEY_1)).unwrap();
+				assert_eq!((ledger.total, ledger.active), (80, 80));
+				assert_eq!(cluster_lock(USER_KEY_2), Some(80));
+				System::assert_last_event(
+					Event::ClusterBondExtra {
+						cluster_id: ClusterId::from(ROTATION_CLUSTER_ID),
+						stash: account(USER_KEY_2),
+						amount: 30,
+					}
+					.into(),
+				);
+
+				assert_ok!(DdcStaking::bond_extra_cluster(
+					RuntimeOrigin::signed(account(USER_KEY_2)),
+					ClusterId::from(ROTATION_CLUSTER_ID),
+					20
+				));
+				assert_eq!(cluster_lock(USER_KEY_2), Some(ENDOWMENT));
+			},
+		);
+	}
+}
+
+#[test]
+fn a_topped_up_cluster_bond_unbonds_and_withdraws_in_full() {
+	ExtBuilder.build_and_execute(
+		vec![rotation_cluster(ClusterStatus::Bonded)],
+		vec![],
+		vec![rotation_bond()],
+		vec![],
+		|| {
+			System::set_block_number(1);
+			assert_ok!(DdcStaking::bond_extra_cluster(
+				RuntimeOrigin::signed(account(USER_KEY_2)),
+				ClusterId::from(ROTATION_CLUSTER_ID),
+				30
+			));
+
+			assert_ok!(DdcStaking::unbond_cluster(
+				RuntimeOrigin::signed(account(USER_KEY_1)),
+				ClusterId::from(ROTATION_CLUSTER_ID)
+			));
+			System::assert_last_event(Event::Unbonded(account(USER_KEY_2), 80).into());
+
+			System::set_block_number(System::block_number() + 2);
+			assert_ok!(DdcStaking::withdraw_unbonded_cluster(
+				RuntimeOrigin::signed(account(USER_KEY_1)),
+				ClusterId::from(ROTATION_CLUSTER_ID)
+			));
+			System::assert_last_event(Event::Withdrawn(account(USER_KEY_2), 80).into());
+			assert_eq!(cluster_lock(USER_KEY_2), None);
+		},
+	);
+}
+
+#[test]
+fn bond_extra_cluster_refuses_a_non_reserve_or_more_than_the_free_balance() {
+	ExtBuilder.build_and_execute(
+		vec![rotation_cluster(ClusterStatus::Bonded)],
+		vec![],
+		vec![rotation_bond()],
+		vec![],
+		|| {
+			System::set_block_number(1);
+			let cluster_id = ClusterId::from(ROTATION_CLUSTER_ID);
+
+			assert_noop!(
+				DdcStaking::bond_extra_cluster(
+					RuntimeOrigin::signed(account(USER_KEY_1)),
+					cluster_id,
+					10
+				),
+				Error::<Test>::NotStash
+			);
+			assert_noop!(
+				DdcStaking::bond_extra_cluster(
+					RuntimeOrigin::signed(account(USER_KEY_2)),
+					ClusterId::from([111; 20]),
+					10
+				),
+				ClustersError::<Test>::ClusterDoesNotExist
+			);
+			assert_noop!(
+				DdcStaking::bond_extra_cluster(
+					RuntimeOrigin::signed(account(USER_KEY_2)),
+					cluster_id,
+					0
+				),
+				Error::<Test>::InsufficientBond
+			);
+			assert_noop!(
+				DdcStaking::bond_extra_cluster(
+					RuntimeOrigin::signed(account(USER_KEY_2)),
+					cluster_id,
+					ENDOWMENT - 50 + 1
+				),
+				Error::<Test>::InsufficientBond
+			);
+		},
+	);
+}
+
+#[test]
+fn bond_extra_cluster_refuses_a_cluster_that_is_not_bonded() {
+	let unbonded = build_cluster(
+		CLUSTER_ID,
+		CLUSTER_CONTROLLER,
+		USER_KEY_3,
+		ClusterParams::default(),
+		default_cluster_protocol_params::<Test>(),
+		ClusterStatus::Unbonded,
+	);
+
+	ExtBuilder.build_and_execute(
+		vec![unbonded, rotation_cluster(ClusterStatus::Bonded)],
+		vec![],
+		vec![rotation_bond()],
+		vec![],
+		|| {
+			System::set_block_number(1);
+
+			assert_noop!(
+				DdcStaking::bond_extra_cluster(
+					RuntimeOrigin::signed(account(USER_KEY_3)),
+					ClusterId::from(CLUSTER_ID),
+					10
+				),
+				Error::<Test>::ClusterNotBonded
+			);
+
+			assert_ok!(DdcStaking::unbond_cluster(
+				RuntimeOrigin::signed(account(USER_KEY_1)),
+				ClusterId::from(ROTATION_CLUSTER_ID)
+			));
+			assert_noop!(
+				DdcStaking::bond_extra_cluster(
+					RuntimeOrigin::signed(account(USER_KEY_2)),
+					ClusterId::from(ROTATION_CLUSTER_ID),
+					10
+				),
+				Error::<Test>::ClusterNotBonded
+			);
+		},
+	);
+}
+
+#[test]
+fn a_reserve_claim_moves_a_topped_up_cluster_bond_in_full() {
+	for status in [ClusterStatus::Bonded, ClusterStatus::Activated] {
+		ExtBuilder.build_and_execute(
+			vec![rotation_cluster(status.clone())],
+			vec![],
+			vec![rotation_bond()],
+			vec![],
+			|| {
+				System::set_block_number(1);
+				assert_ok!(DdcStaking::bond_extra_cluster(
+					RuntimeOrigin::signed(account(USER_KEY_2)),
+					ClusterId::from(ROTATION_CLUSTER_ID),
+					30
+				));
+
+				assert_ok!(nominate_and_claim(NEW_RESERVE));
+
+				let ledger = ClusterLedger::<Test>::get(account(USER_KEY_1)).unwrap();
+				assert_eq!(ledger.stash, account(NEW_RESERVE));
+				assert_eq!((ledger.total, ledger.active), (80, 80));
+				assert_eq!(
+					ClusterBonded::<Test>::get(account(NEW_RESERVE)),
+					Some(account(USER_KEY_1))
+				);
+				assert_eq!(ClusterBonded::<Test>::get(account(USER_KEY_2)), None);
+				assert_eq!(cluster_lock(NEW_RESERVE), Some(80));
+				assert_eq!(Balances::free_balance(account(NEW_RESERVE)), 80);
+				assert_eq!(cluster_lock(USER_KEY_2), None);
+				assert_eq!(Balances::free_balance(account(USER_KEY_2)), ENDOWMENT - 80);
+				assert_eq!(
+					Clusters::<Test>::get(ClusterId::from(ROTATION_CLUSTER_ID)).unwrap().status,
+					status
+				);
+				System::assert_last_event(
+					pallet_ddc_clusters::Event::<Test>::ClusterReserveChanged {
+						cluster_id: ClusterId::from(ROTATION_CLUSTER_ID),
+						old: account(USER_KEY_2),
+						new: account(NEW_RESERVE),
+						moved_bond: 80,
+					}
+					.into(),
+				);
+			},
+		);
+	}
 }

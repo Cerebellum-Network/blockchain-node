@@ -1,0 +1,6 @@
+# Lines pass 1 of the build-mainnet-runtime try-runtime job must print for a spec 80802 wasm, one per migration step
+# of that release; each is printed only after its step succeeded. Extended regular expressions, one per line.
+# A new spec_version needs its own <spec_version>.txt (comments only if the release has no migrations to prove).
+# EnsureNoOpenProposals prints no success line (its pre_upgrade only checks that no proposal is stored); its pass is
+# pass 1's exit status.
+ddc-clusters\] Upgraded 1 records, storage to version

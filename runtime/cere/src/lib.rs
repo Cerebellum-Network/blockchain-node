@@ -174,10 +174,10 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80800,
+	spec_version: 80802,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
-	transaction_version: 28,
+	transaction_version: 29,
 	system_version: 0,
 };
 
@@ -1520,7 +1520,7 @@ impl pallet_ddc_payouts::Config for Runtime {
 }
 
 parameter_types! {
-	pub const ClusterBondingAmount: Balance = 100 * GRAND;
+	pub const ClusterBondingAmount: Balance = 20_000 * GRAND;
 	pub const ClusterUnboningDelay: BlockNumber = 28 * DAYS;
 }
 
@@ -2122,12 +2122,16 @@ pub type CheckedExtrinsic = generic::CheckedExtrinsic<AccountId, RuntimeCall, Tx
 // 	>,
 // );
 
-/// Mainnet: the session keys upgrade (chain-safe on its own), then the Mainnet-only steps behind one
-/// pre-switch check, then clusters-gov v1 (it decodes clusters and nodes in their current layout, so it
-/// runs after the switch), then the storage versions of the pallets new on Mainnet, then the migrations
-/// staging carries: ddc-verification v4 (version-gated on 3: a no-op after InitNewPallets wrote 4) and the
-/// ddc-staking unbonded node pair cleanup (idempotent).
+/// Mainnet: the guard that no cluster-gov proposal is stored (its call would stop decoding once
+/// ClusterProtocolParams gains min_monthly_yield), then ddc-clusters v8 (version-gated on 7).
 type Migrations = (
+	pallet_ddc_clusters_gov::migrations::EnsureNoOpenProposals<Runtime>,
+	pallet_ddc_clusters::migrations::v8::MigrateToV8<Runtime>,
+);
+
+/// The migrations runtime 80800 ran on Mainnet, in the order it ran them. Kept compiled and named for
+/// audit; nothing wires this tuple.
+pub type ExecutedOnMainnet80800 = (
 	session_keys::UpgradeSessionKeys<session_keys::DdcVerificationKeyMap>,
 	mainnet_switch::MainnetSwitch,
 	pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>,
@@ -2870,6 +2874,14 @@ mod tests {
 				DdcVerification::set_inspector_whitelist(RuntimeOrigin::root(), keys(6)),
 				pallet_ddc_verification::Error::<Runtime>::NotASessionKey
 			);
+		});
+	}
+
+	#[test]
+	fn the_cluster_bond_is_20m_cere_while_no_amount_is_stored() {
+		polkadot_sdk::sp_io::TestExternalities::default().execute_with(|| {
+			assert_eq!(pallet_ddc_staking::ClusterBondAmount::<Runtime>::get(), None);
+			assert_eq!(DdcStaking::cluster_bond_amount(), 20_000_000 * DOLLARS);
 		});
 	}
 

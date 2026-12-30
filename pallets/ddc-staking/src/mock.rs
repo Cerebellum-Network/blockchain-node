@@ -272,6 +272,7 @@ pub(crate) fn build_default_setup(
 				cost_per_cpu_unit: 0,
 				cost_per_ram_unit: 0,
 				customer_deposit_contract: AccountId::from(CLUSTER_CUSTOMER_DEPOSIT_CONTRACT),
+				min_monthly_yield: 0,
 			},
 			ClusterStatus::Activated,
 		)],

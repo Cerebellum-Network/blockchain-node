@@ -69,7 +69,7 @@ jobs:
             wasm=cere_runtime.compact.compressed.wasm
           else
             echo "::warning::${REF} at ${SHA}: dry run, NOT FOR MAINNET (release mode needs master or a v* tag on master)"
-            wasm=cere_runtime.compact.compressed.DRYRUN.wasm
+            wasm=cere_runtime.compact.compressed.dryrun.wasm
           fi
           {
             echo "sha=${SHA}"
@@ -272,7 +272,7 @@ jobs:
           echo "markers=${markers}" >> "$GITHUB_OUTPUT"
       - name: Two passes, as check-try-runtime.yaml runs them
         env:
-          RUST_LOG: runtime=info,frame_support=info,try-runtime::cli=info
+          RUST_LOG: runtime=info,ddc-clusters=info,frame_support=info,try-runtime::cli=info
         run: |
           set -euo pipefail
           chmod +x cli/bin/try-runtime

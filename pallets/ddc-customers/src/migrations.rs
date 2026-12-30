@@ -970,6 +970,7 @@ pub mod v4_mbm {
 				cost_per_cpu_unit: 0,
 				cost_per_ram_unit: 0,
 				customer_deposit_contract,
+				min_monthly_yield: 0,
 			};
 
 			let cluster_params = ClusterParams {
@@ -1413,6 +1414,7 @@ pub mod v5_mbm {
 				cost_per_cpu_unit: 0,
 				cost_per_ram_unit: 0,
 				customer_deposit_contract: contract_address.clone(),
+				min_monthly_yield: 0,
 			};
 
 			let cluster_params = ClusterParams {

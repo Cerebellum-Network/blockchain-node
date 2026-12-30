@@ -148,6 +148,7 @@ pub fn create_stash_controller_node_with_balance<T: Config>(
 		cost_per_cpu_unit: 0,
 		cost_per_ram_unit: 0,
 		customer_deposit_contract,
+		min_monthly_yield: 0,
 	};
 	T::ClusterCreator::create_cluster(
 		cluster_id,
