@@ -457,7 +457,7 @@ IN
 insert_key() {
 	find_node
 	check_chain
-	local keys fifth pub public status image platform call i name owner owners writer sibling new_file
+	local keys fifth pub public status image platform call i t kpub name owner writer live ref ignored sibling new_file
 	keys=$(current_keys)
 	say "stash $STASH: this node holds its current block-production keys"
 	status=$(signer_status)
@@ -474,15 +474,22 @@ insert_key() {
 	fi
 
 	# The new key file is written as the keystore folder's owner (who can create files in it) and then gets the owner of
-	# the node's existing key files (the folder's owner if it holds none), so the node reads it whichever user it runs as.
+	# the node's live key files: the files of the stash's session keys on chain. Other files in the keystore (old keys
+	# the chain no longer uses) are left alone and play no part.
 	writer=$(stat -L -c '%u:%g' "$KEYSTORE") || die "cannot read the owner of $KEYSTORE. $SUPPORT"
-	owners=$(find "$KEYSTORE" -mindepth 1 -maxdepth 1 -type f -exec stat -c '%u:%g' {} + | sort -u) || die "cannot read the owner of the key files in $KEYSTORE. $SUPPORT"
-	case "$(printf '%s' "$owners" | grep -c .)" in
-		0) owner=$writer ;;
-		1) owner=$owners ;;
-		*) die "the key files in $KEYSTORE have different owners ($(printf '%s' "$owners" | tr '\n' ' ')), so the helper cannot tell which user your node runs as. $SUPPORT" ;;
-	esac
-	sibling="$KEYSTORE/$(printf '%s' "$KEY_TYPES_HEX" | cut -d' ' -f2)${keys:$KEY_HEX_LEN:$KEY_HEX_LEN}"
+	live="" i=0
+	for t in $KEY_TYPES_HEX; do
+		kpub=${keys:$((i * KEY_HEX_LEN)):$KEY_HEX_LEN}
+		[ -s "$KEYSTORE/$t$kpub" ] && live="$live$KEYSTORE/$t$kpub"$'\n'
+		i=$((i + 1))
+	done
+	[ -n "$live" ] || die "this node's keystore holds none of $STASH's session keys. $SUPPORT"
+	ref=$(printf '%s' "$live" | while IFS= read -r f; do stat -c '%u:%g %a' "$f"; done | sort -u) || die "cannot read the owner of the key files in $KEYSTORE. $SUPPORT"
+	[ "$(printf '%s\n' "$ref" | grep -c .)" -eq 1 ] || die "the key files of $STASH's session keys in $KEYSTORE have different owners or modes ($(printf '%s' "$ref" | tr '\n' ';' | sed 's/;$//; s/;/; /g')), so the helper cannot tell which user your node runs as. $SUPPORT"
+	owner=${ref%% *}
+	sibling=$(printf '%s' "$live" | head -n 1)
+	ignored=$(( $(find "$KEYSTORE" -mindepth 1 -maxdepth 1 -type f | grep -c .) - $(printf '%s' "$live" | grep -c .) ))
+	[ "$ignored" -le 0 ] || say "ignoring $ignored key files in the keystore that the chain does not use for $STASH"
 	say "creating the new ddcVerification key in the node's keystore (owner $owner)"
 	# The secret phrase never reaches a log, a host file or this shell. A throw-away container of the node's image, with
 	# the node's volumes, no network and no log driver, generates the key and inserts it with the node's own binary.
