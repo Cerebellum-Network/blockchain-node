@@ -103,12 +103,12 @@ hex_result() { tr -d '"'; }
 answers() {
 	# URL -> success if a JSON-RPC server answers chain_getBlockHash there
 	curl -s -m 10 -H 'Content-Type: application/json' -d '{"id":1,"jsonrpc":"2.0","method":"chain_getBlockHash","params":[0]}' "$1" 2>/dev/null \
-		| grep -q '"result":"0x'
+		| grep '"result":"0x' >/dev/null
 }
 
 flag_value() {
 	# FLAG COMMAND -> the value given to FLAG (--flag v or --flag=v) in the command line, or nothing
-	printf '%s\n' "$2" | tr ' ' '\n' | awk -v f="$1" '$0 == f {getline; print; exit} index($0, f "=") == 1 {print substr($0, length(f) + 2); exit}' | tr -d "\"'"
+	printf '%s\n' "$2" | tr ' ' '\n' | awk -v f="$1" '!d && $0 == f {getline; print; d = 1} !d && index($0, f "=") == 1 {print substr($0, length(f) + 2); d = 1}' | tr -d "\"'"
 }
 
 host_path() {
@@ -128,7 +128,7 @@ find_node() {
 		if [ "$(printf '%s\n' "$found" | grep -c .)" -ne 1 ]; then
 			# else: the one running validator container on this server
 			found=$(docker ps --format '{{.Names}} {{.Image}}' | awk -v r="$IMAGE_REPO" 'index($2, r) == 1 {print $1}' \
-				| while read -r c; do docker inspect --format '{{.Path}} {{join .Args " "}}' "$c" | grep -q -- '--validator' && printf '%s\n' "$c"; done)
+				| while read -r c; do docker inspect --format '{{.Path}} {{join .Args " "}}' "$c" | grep -- '--validator' >/dev/null && printf '%s\n' "$c"; done)
 		fi
 		case "$(printf '%s\n' "$found" | grep -c .)" in
 			0) die "no running $IMAGE_REPO container with --validator on this server. If your node runs in Docker under another image name, give --container <name>; the helper works only with a node that runs in Docker. $SUPPORT" ;;
@@ -138,7 +138,7 @@ find_node() {
 	fi
 	[ "$(docker inspect --format '{{.State.Running}}' "$CONTAINER" 2>/dev/null)" = true ] || die "no running container $CONTAINER"
 	COMMAND=$(docker inspect --format '{{.Path}} {{join .Args " "}}' "$CONTAINER")
-	printf '%s' "$COMMAND" | tr ' "' '\n\n' | grep -qx -- '--validator' || die "$CONTAINER does not run with --validator: only a validator's node needs this key"
+	printf '%s' "$COMMAND" | tr ' "' '\n\n' | grep -x -- '--validator' >/dev/null || die "$CONTAINER does not run with --validator: only a validator's node needs this key"
 	CHAIN_ARG=$(flag_value --chain "$COMMAND")
 	KEYSTORE_ARG=$(flag_value --keystore-path "$COMMAND")
 	BASE_ARG=$(flag_value --base-path "$COMMAND")
@@ -173,7 +173,7 @@ find_rpc() {
 	local port host_port ip url=""
 	port=$(flag_value --rpc-port "$COMMAND")
 	port=${port:-$DEFAULT_RPC_PORT}
-	host_port=$({ docker port "$CONTAINER" "$port/tcp" 2>/dev/null || true; } | sed -n 's/^\(0\.0\.0\.0\|127\.0\.0\.1\|\[::\]\):\([0-9][0-9]*\)$/\2/p' | head -1)
+	host_port=$({ docker port "$CONTAINER" "$port/tcp" 2>/dev/null || true; } | awk -F: '!d && /^(0\.0\.0\.0|127\.0\.0\.1|\[::\]):[0-9]+$/ {print $NF; d = 1}')
 	[ -n "$host_port" ] && answers "http://127.0.0.1:$host_port" && url="http://127.0.0.1:$host_port"
 	if [ -z "$url" ]; then
 		for ip in $(docker inspect --format '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$CONTAINER"); do
@@ -249,11 +249,11 @@ PY
 map_value() {
 	# PREFIX PUBLIC -> the value (hex, no 0x) stored under PUBLIC in a Twox64Concat map, or nothing
 	local prefix=$1 pub=${2#0x} page start="" key="" all
-	printf '%s' "$pub" | grep -qE '^[0-9a-f]{64}$' || die "no public key to look up"
+	[[ $pub =~ ^[0-9a-f]{64}$ ]] || die "no public key to look up"
 	while :; do
 		page=$(rpc state_getKeysPaged "[\"$prefix\",$KEYS_PAGE_SIZE${start:+,\"$start\"}]")
 		all=$(printf '%s' "$page" | grep -o '"0x[0-9a-f]*"' | tr -d '"' || true)
-		key=$(printf '%s\n' "$all" | grep -i "$pub\$" | head -1 || true)
+		key=$(printf '%s\n' "$all" | grep -i "$pub\$" | sed -n 1p || true)
 		[ -n "$key" ] && break
 		[ "$(printf '%s\n' "$all" | grep -c .)" -lt "$KEYS_PAGE_SIZE" ] && return 0
 		start=$(printf '%s\n' "$all" | tail -1)
@@ -457,7 +457,7 @@ IN
 insert_key() {
 	find_node
 	check_chain
-	local keys fifth pub public status image platform call i t kpub name owner writer live ref ignored sibling new_file
+	local keys fifth pub public status image platform call i t kpub name owner writer live ref ignored sibling new_file rule bold plain
 	keys=$(current_keys)
 	say "stash $STASH: this node holds its current block-production keys"
 	status=$(signer_status)
@@ -487,7 +487,7 @@ insert_key() {
 	ref=$(printf '%s' "$live" | while IFS= read -r f; do stat -c '%u:%g %a' "$f"; done | sort -u) || die "cannot read the owner of the key files in $KEYSTORE. $SUPPORT"
 	[ "$(printf '%s\n' "$ref" | grep -c .)" -eq 1 ] || die "the key files of $STASH's session keys in $KEYSTORE have different owners or modes ($(printf '%s' "$ref" | tr '\n' ';' | sed 's/;$//; s/;/; /g')), so the helper cannot tell which user your node runs as. $SUPPORT"
 	owner=${ref%% *}
-	sibling=$(printf '%s' "$live" | head -n 1)
+	sibling=${live%%$'\n'*}
 	ignored=$(( $(find "$KEYSTORE" -mindepth 1 -maxdepth 1 -type f | grep -c .) - $(printf '%s' "$live" | grep -c .) ))
 	[ "$ignored" -le 0 ] || say "ignoring $ignored key files in the keystore that the chain does not use for $STASH"
 	say "creating the new ddcVerification key in the node's keystore (owner $owner)"
@@ -521,7 +521,7 @@ trap 'printf "%*s" "${#phrase}" "" > "$f"; phrase=""' EXIT
 printf '%s\n' "$pub"
 IN_CONTAINER
 ) || die "could not create or insert the key. Nothing to submit"
-	printf '%s' "$public" | grep -qE '^0x[0-9a-f]{64}$' || die "unexpected answer from the key step. Nothing to submit"
+	[[ $public =~ ^0x[0-9a-f]{64}$ ]] || die "unexpected answer from the key step. Nothing to submit"
 	new_file="$KEYSTORE/$DDC_KEY_TYPE_HEX${public#0x}"
 	[ "$(has_key "$public" "$DDC_KEY_TYPE_HEX")" = true ] || die "the key step reported success, but the new key's file is not in $KEYSTORE. Nothing to submit, and your node's existing keys are untouched; contact support before trying again"
 	if [ "$owner" != "$writer" ] && ! chown "$owner" "$new_file"; then
@@ -545,12 +545,23 @@ IN_CONTAINER
 	say ""
 	pub=$(stash_public "$STASH") || exit 1
 	who_can_submit "$pub"
+	# The link alone on its line, unindented, so a triple-click selects exactly it; bold only on a terminal without NO_COLOR.
+	rule=$(printf '%78s' '' | tr ' ' '=')
+	bold="" plain=""
+	if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then bold=$'\033[1m' plain=$'\033[0m'; fi
 	say ""
-	say "    $APPS_URL#/extrinsics/decode/$call"
+	say "$rule"
+	say "${bold}OPEN THIS LINK IN YOUR BROWSER (Polkadot.js Apps, the session.setKeys call):${plain}"
 	say ""
+	say "${bold}$APPS_URL#/extrinsics/decode/$call${plain}"
+	say ""
+	say "$rule"
 	say "In Polkadot.js Apps the link opens Developer > Extrinsics > Decode: it must show session.setKeys with the five keys"
-	say "above and proof 0x. Open the Submission tab, choose the account and Submit Transaction."
-	say "Call data, if you prefer to paste it: $call"
+	say "above and an empty proof (under encoding details: proof 00). Open the Submission tab, choose the account and"
+	say "Submit Transaction."
+	say ""
+	say "CALL DATA, only if you paste it into Developer > Extrinsics > Decode instead of opening the link:"
+	say "$call"
 	say ""
 	say "Then, after the next session change: sudo bash $0 check --stash $STASH"
 	say "Only public keys were printed. The secret phrase was never shown, logged or written outside the short-lived key"
@@ -582,20 +593,46 @@ check() {
 	say "    verifying (active and whitelisted):  $verifying"
 	say ""
 	if [ -z "$block" ] && { [ "$status" = none ] || [ "$status" = other ]; }; then
-		say "Next: run this check on the node that produces blocks for $STASH, and insert the key only there."
+		next_block "NEXT:" "Run this check on the node that produces blocks for $STASH, and insert the key only there."
 	elif [ -z "$block" ]; then
-		say "Next: see the WARNING at the top, then run check again."
+		next_block "NEXT:" "See the WARNING at the top, then run check again."
 	elif [ "$held" != true ]; then
-		say "Next: the key on chain is not in this node's keystore. Run: sudo bash $0 insert-key --stash $STASH, and submit the call it prints."
+		next_block "NEXT: the ddcVerification key on chain is not in this node's keystore." \
+			"Either the call has not been submitted yet, or it was submitted with another key. Run:" \
+			"sudo bash $0 insert-key --stash $STASH" \
+			"and submit the call it prints from your stash (or a proxy it lists)."
 	elif [ "$verifying" = yes ]; then
-		say "Done: this validator takes part in DDC verification."
+		next_block "DONE: your keys are set and this validator takes part in DDC verification. Nothing more to do."
 	elif [ "$listed" = yes ]; then
-		say "Next: wait for the next session change (sessions last 4 hours); it starts verifying then."
-	elif [ "$active" = yes ] || [ "$queued" = yes ]; then
-		say "Next: nothing for you to do. Cere adds the key to the inspector whitelist; it is in use from the next session after that."
+		next_block "Your keys are set. Nothing more for you to do." \
+			"Next: the key is on the inspector whitelist and starts verifying at the next session change (sessions" \
+			"last 4 hours). Run check again if you want to follow it."
+	elif [ "$active" = yes ]; then
+		next_block "Your keys are set. Nothing more for you to do." \
+			"Next: the key is active. Cere adds it to the inspector whitelist, and it starts verifying at the session" \
+			"change after that (sessions last 4 hours). Run check again if you want to follow it."
+	elif [ "$queued" = yes ]; then
+		next_block "Your keys are set. Nothing more for you to do." \
+			"Next: the key is queued and becomes active at the next session change (sessions last 4 hours). Then Cere" \
+			"adds it to the inspector whitelist. Run check again if you want to follow it."
 	else
-		say "Next: wait for the next session change (sessions last 4 hours), then run check again."
+		next_block "Your keys are set. Nothing more for you to do." \
+			"Next: the chain queues the key at the next session change and makes it active at the one after. Sessions" \
+			"last 4 hours, so this takes up to about 8 hours. Then Cere adds the key to the inspector whitelist. Run" \
+			"check again if you want to follow it."
 	fi
+}
+
+# next_block LABEL LINE...: check's next step between ruled lines, the label bold only on a terminal without NO_COLOR
+next_block() {
+	local rule bold="" plain="" label=$1
+	shift
+	rule=$(printf '%78s' '' | tr ' ' '=')
+	if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then bold=$'\033[1m' plain=$'\033[0m'; fi
+	say "$rule"
+	say "${bold}${label}${plain}"
+	printf '%s\n' "$@"
+	say "$rule"
 }
 
 CMD="${1:-}"
