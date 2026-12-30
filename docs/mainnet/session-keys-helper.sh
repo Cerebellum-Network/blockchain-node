@@ -593,20 +593,46 @@ check() {
 	say "    verifying (active and whitelisted):  $verifying"
 	say ""
 	if [ -z "$block" ] && { [ "$status" = none ] || [ "$status" = other ]; }; then
-		say "Next: run this check on the node that produces blocks for $STASH, and insert the key only there."
+		next_block "NEXT:" "Run this check on the node that produces blocks for $STASH, and insert the key only there."
 	elif [ -z "$block" ]; then
-		say "Next: see the WARNING at the top, then run check again."
+		next_block "NEXT:" "See the WARNING at the top, then run check again."
 	elif [ "$held" != true ]; then
-		say "Next: the key on chain is not in this node's keystore. Run: sudo bash $0 insert-key --stash $STASH, and submit the call it prints."
+		next_block "NEXT: the ddcVerification key on chain is not in this node's keystore." \
+			"Either the call has not been submitted yet, or it was submitted with another key. Run:" \
+			"sudo bash $0 insert-key --stash $STASH" \
+			"and submit the call it prints from your stash (or a proxy it lists)."
 	elif [ "$verifying" = yes ]; then
-		say "Done: this validator takes part in DDC verification."
+		next_block "DONE: your keys are set and this validator takes part in DDC verification. Nothing more to do."
 	elif [ "$listed" = yes ]; then
-		say "Next: wait for the next session change (sessions last 4 hours); it starts verifying then."
-	elif [ "$active" = yes ] || [ "$queued" = yes ]; then
-		say "Next: nothing for you to do. Cere adds the key to the inspector whitelist; it is in use from the next session after that."
+		next_block "Your keys are set. Nothing more for you to do." \
+			"Next: the key is on the inspector whitelist and starts verifying at the next session change (sessions" \
+			"last 4 hours). Run check again if you want to follow it."
+	elif [ "$active" = yes ]; then
+		next_block "Your keys are set. Nothing more for you to do." \
+			"Next: the key is active. Cere adds it to the inspector whitelist, and it starts verifying at the session" \
+			"change after that (sessions last 4 hours). Run check again if you want to follow it."
+	elif [ "$queued" = yes ]; then
+		next_block "Your keys are set. Nothing more for you to do." \
+			"Next: the key is queued and becomes active at the next session change (sessions last 4 hours). Then Cere" \
+			"adds it to the inspector whitelist. Run check again if you want to follow it."
 	else
-		say "Next: wait for the next session change (sessions last 4 hours), then run check again."
+		next_block "Your keys are set. Nothing more for you to do." \
+			"Next: the chain queues the key at the next session change and makes it active at the one after. Sessions" \
+			"last 4 hours, so this takes up to about 8 hours. Then Cere adds the key to the inspector whitelist. Run" \
+			"check again if you want to follow it."
 	fi
+}
+
+# next_block LABEL LINE...: check's next step between ruled lines, the label bold only on a terminal without NO_COLOR
+next_block() {
+	local rule bold="" plain="" label=$1
+	shift
+	rule=$(printf '%78s' '' | tr ' ' '=')
+	if [ -t 1 ] && [ -z "${NO_COLOR:-}" ]; then bold=$'\033[1m' plain=$'\033[0m'; fi
+	say "$rule"
+	say "${bold}${label}${plain}"
+	printf '%s\n' "$@"
+	say "$rule"
 }
 
 CMD="${1:-}"
