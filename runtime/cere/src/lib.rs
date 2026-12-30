@@ -116,8 +116,14 @@ use polkadot_sdk::sp_std::prelude::*;
 use polkadot_sdk::sp_version::NativeVersion;
 use polkadot_sdk::sp_version::RuntimeVersion;
 use static_assertions::const_assert;
+pub mod hold_reindex;
 /// Implementations of some helper traits passed into runtime modules as associated types.
 pub mod impls;
+pub mod legacy_billing;
+pub mod mainnet_switch;
+pub mod pool3_fix;
+pub mod scheduler_cleanup;
+pub mod session_keys;
 /// Constant values used within the runtime.
 use cere_runtime_common::{
 	constants::{currency::*, time::*},
@@ -168,10 +174,10 @@ pub const VERSION: RuntimeVersion = RuntimeVersion {
 	// and set impl_version to 0. If only runtime
 	// implementation changes and behavior does not, then leave spec_version as
 	// is and increment impl_version.
-	spec_version: 80079,
+	spec_version: 80802,
 	impl_version: 0,
 	apis: RUNTIME_API_VERSIONS,
-	transaction_version: 28,
+	transaction_version: 29,
 	system_version: 0,
 };
 
@@ -2116,14 +2122,26 @@ pub type CheckedExtrinsic = generic::CheckedExtrinsic<AccountId, RuntimeCall, Tx
 // 	>,
 // );
 
+/// Mainnet: the guard that no cluster-gov proposal is stored (its call would stop decoding once
+/// ClusterProtocolParams gains min_monthly_yield), then ddc-clusters v8 (version-gated on 7).
 type Migrations = (
+	pallet_ddc_clusters_gov::migrations::EnsureNoOpenProposals<Runtime>,
+	pallet_ddc_clusters::migrations::v8::MigrateToV8<Runtime>,
+);
+
+/// The migrations runtime 80800 ran on Mainnet, in the order it ran them. Kept compiled and named for
+/// audit; nothing wires this tuple.
+pub type ExecutedOnMainnet80800 = (
+	session_keys::UpgradeSessionKeys<session_keys::DdcVerificationKeyMap>,
+	mainnet_switch::MainnetSwitch,
+	pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>,
+	mainnet_switch::InitNewPallets,
+	pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>,
+	pallet_ddc_staking::migrations::remove_unbonded_node_pairs::RemoveUnbondedNodePairs<Runtime>,
 	RemoveChainBridge,
 	RemoveErc721,
 	RemoveErc20,
 	RemovePoolWithdrawalFix,
-	pallet_ddc_clusters_gov::migrations::EnsureNoOpenProposals<Runtime>,
-	pallet_ddc_clusters::migrations::v7::MigrateToV7<Runtime>,
-	pallet_ddc_clusters::migrations::v8::MigrateToV8<Runtime>,
 );
 
 parameter_types! {
