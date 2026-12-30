@@ -1,7 +1,7 @@
 <!--
 MAINTAINER NOTES. Quick guide for every Cere Mainnet validator, in the form of node-client-upgrade-simple.md.
 session-key-update.md is not published for now: every case the helper refuses sends the reader to Cere support.
-Placeholder: <SUPPORT_CHANNEL>, as in session-key-update.md. The helper URL is pinned to commit db84a6f4 on this
+Placeholder: <SUPPORT_CHANNEL>, as in session-key-update.md. The helper URL is pinned to commit 243045ee on this
 branch: merge the PR with a merge commit, not a squash, or the pin stops resolving.
 Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, spec 80800 since #28,569,184):
 - SessionKeys = grandpa, babe, im_online, authority_discovery, ddc_verification (runtime/cere/src/lib.rs:580-588);
@@ -77,7 +77,7 @@ Your four current session keys stay as they are. Block production and finality a
 > then. The helper only sees the public key. You submit the one transaction yourself, in Polkadot.js Apps.
 
 > 💡 The helper is open source, in Cere's public `blockchain-node` repository:
-> [the helper at commit `db84a6f4`](https://github.com/Cerebellum-Network/blockchain-node/blob/db84a6f4818f8a2060f9b68cea7191112b76b120/docs/mainnet/session-keys-helper.sh).
+> [the helper at commit `243045ee`](https://github.com/Cerebellum-Network/blockchain-node/blob/243045eeaeffe32b0d2fa848863d35d5ff12b4fc/docs/mainnet/session-keys-helper.sh).
 > You can read every line before you run it.
 
 **What it sends.** It never sends a key, a seed or a secret phrase off the server. It reads public chain data (your
@@ -106,11 +106,11 @@ On the validator's server, go to the folder your `docker-compose.yaml` is in, if
 `~/cere-network`), and download the helper:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/db84a6f4818f8a2060f9b68cea7191112b76b120/docs/mainnet/session-keys-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/243045eeaeffe32b0d2fa848863d35d5ff12b4fc/docs/mainnet/session-keys-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum session-keys-helper.sh` must print
-`1f931931e42a0e12d990c45010607b041fb39a40409657ecd2e04126f52d71a8`.
+`c853e7742cb356f9131b5c2470487aaaf0183fc6d9989910a9339e4c606b38d2`.
 
 ## Step 2: create the key on your node
 
@@ -146,8 +146,8 @@ what to fix. For example:
 ## Step 3: submit the call from your stash
 
 Open the link the helper printed. Polkadot.js Apps opens **Developer → Extrinsics → Decode** and must show
-`session.setKeys` with the five keys the helper printed and `proof` `0x`. Open the **Submission** tab and choose the
-account:
+`session.setKeys` with the five keys the helper printed and an empty proof (under encoding details: `proof` `00`).
+Open the **Submission** tab and choose the account:
 
 - your **stash**; or
 - one of the proxies the helper listed: choose that account and turn on **use a proxy for this call**, with your stash
