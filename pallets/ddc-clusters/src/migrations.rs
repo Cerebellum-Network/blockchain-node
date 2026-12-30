@@ -1347,7 +1347,7 @@ pub mod v2_v7 {
 			current_version,
 			on_chain_version
 		);
-		if on_chain_version != 2 || current_version != 7 {
+		if on_chain_version != 2 || current_version < 7 {
 			info!(target: LOG_TARGET, " >>> Unused v2 -> v7 migration!");
 			return T::DbWeight::get().reads(1);
 		}
@@ -1695,10 +1695,12 @@ pub mod v2_v7 {
 			ExtBuilder.build_and_execute(|| {
 				store_v2();
 				let params = || {
-					unhashed::get_raw(&ClustersGovParams::<Test>::hashed_key_for(mainnet_cluster_id()))
-						.and_then(|raw| {
-							decode_exact::<v6::ClusterProtocolParams<u128, u64, AccountId32>>(&raw)
-						})
+					unhashed::get_raw(&ClustersGovParams::<Test>::hashed_key_for(
+						mainnet_cluster_id(),
+					))
+					.and_then(|raw| {
+						decode_exact::<v6::ClusterProtocolParams<u128, u64, AccountId32>>(&raw)
+					})
 				};
 				assert!(Clusters::<Test>::get(mainnet_cluster_id()).is_none());
 				assert!(params().is_none());
@@ -1843,24 +1845,31 @@ pub mod v8 {
 
 		#[cfg(feature = "try-runtime")]
 		fn pre_upgrade() -> Result<Vec<u8>, polkadot_sdk::sp_runtime::DispatchError> {
+			let keys = ClustersGovParams::<T>::iter_keys().count() as u64;
 			if Pallet::<T>::on_chain_storage_version() != 7 {
-				return Ok(Vec::<(ClusterId, OldParams<T>)>::new().encode());
+				return Ok((keys, Vec::<(ClusterId, OldParams<T>)>::new()).encode());
 			}
 			let old: Vec<(ClusterId, OldParams<T>)> = v6::ClustersGovParams::<T>::iter().collect();
-			Ok(old.encode())
+			Ok((keys, old).encode())
 		}
 
 		#[cfg(feature = "try-runtime")]
 		fn post_upgrade(
 			prev_state: Vec<u8>,
 		) -> Result<(), polkadot_sdk::sp_runtime::DispatchError> {
-			let old: Vec<(ClusterId, OldParams<T>)> = Decode::decode(&mut &prev_state[..])
-				.map_err(|_| "pre_upgrade state does not decode")?;
+			let (keys, old): (u64, Vec<(ClusterId, OldParams<T>)>) =
+				Decode::decode(&mut &prev_state[..])
+					.map_err(|_| "pre_upgrade state does not decode")?;
 
+			// A row that does not decode is not translated, so every key must still be there and
+			// decode in the v8 layout.
 			ensure!(
-				old.len() as u64 == ClustersGovParams::<T>::iter_keys().count() as u64 ||
-					old.is_empty(),
+				ClustersGovParams::<T>::iter_keys().count() as u64 == keys,
 				"the cluster protocol params count before and after the migration should be the same"
+			);
+			ensure!(
+				ClustersGovParams::<T>::iter().count() as u64 == keys,
+				"a cluster protocol params row does not decode after the migration"
 			);
 			for (cluster_id, before) in old {
 				let after = ClustersGovParams::<T>::get(cluster_id)
@@ -1900,6 +1909,7 @@ pub mod v8 {
 	mod test {
 		use super::*;
 		use crate::mock::{AccountId, ExtBuilder, Test};
+		use polkadot_sdk::frame_support::storage::unhashed;
 
 		fn stored_params(seed: u8) -> OldParams<Test> {
 			v6::ClusterProtocolParams {
@@ -2010,6 +2020,21 @@ pub mod v8 {
 					MigrateToV8::<Test>::on_runtime_upgrade();
 					MigrateToV8::<Test>::post_upgrade(state).unwrap();
 				}
+			});
+		}
+
+		#[cfg(feature = "try-runtime")]
+		#[test]
+		fn the_migration_checks_fail_when_the_only_params_row_does_not_decode() {
+			ExtBuilder.build_and_execute(|| {
+				a_v7_chain_with(&[]);
+				let broken = ClusterId::from([11; 20]);
+				unhashed::put_raw(&ClustersGovParams::<Test>::hashed_key_for(broken), &[1, 2, 3]);
+
+				let state = MigrateToV8::<Test>::pre_upgrade().unwrap();
+				MigrateToV8::<Test>::on_runtime_upgrade();
+
+				assert!(MigrateToV8::<Test>::post_upgrade(state).is_err());
 			});
 		}
 	}
