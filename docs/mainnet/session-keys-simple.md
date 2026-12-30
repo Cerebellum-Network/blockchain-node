@@ -1,7 +1,7 @@
 <!--
 MAINTAINER NOTES. Quick guide for every Cere Mainnet validator, in the form of node-client-upgrade-simple.md.
 session-key-update.md is not published for now: every case the helper refuses sends the reader to Cere support.
-Placeholder: <SUPPORT_CHANNEL>, as in session-key-update.md. The helper URL is pinned to commit d15fe09b on this
+Placeholder: <SUPPORT_CHANNEL>, as in session-key-update.md. The helper URL is pinned to commit 709f9a40 on this
 branch: merge the PR with a merge commit, not a squash, or the pin stops resolving.
 Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, spec 80800 since #28,569,184):
 - SessionKeys = grandpa, babe, im_online, authority_discovery, ddc_verification (runtime/cere/src/lib.rs:580-588);
@@ -77,7 +77,7 @@ Your four current session keys stay as they are. Block production and finality a
 > then. The helper only sees the public key. You submit the one transaction yourself, in Polkadot.js Apps.
 
 > 💡 The helper is open source, in Cere's public `blockchain-node` repository:
-> [the helper at commit `d15fe09b`](https://github.com/Cerebellum-Network/blockchain-node/blob/d15fe09bbbc1d974d1bcc806f5952c9117ad59f9/docs/mainnet/session-keys-helper.sh).
+> [the helper at commit `709f9a40`](https://github.com/Cerebellum-Network/blockchain-node/blob/709f9a406fa5dc6dac3e8d53110047f4ab70cd31/docs/mainnet/session-keys-helper.sh).
 > You can read every line before you run it.
 
 **What it sends.** It never sends a key, a seed or a secret phrase off the server. It reads public chain data (your
@@ -106,11 +106,11 @@ On the validator's server, go to the folder your `docker-compose.yaml` is in, if
 `~/cere-network`), and download the helper:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/d15fe09bbbc1d974d1bcc806f5952c9117ad59f9/docs/mainnet/session-keys-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/709f9a406fa5dc6dac3e8d53110047f4ab70cd31/docs/mainnet/session-keys-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum session-keys-helper.sh` must print
-`1e7633769921111bb68abf9c23325f31a8c436bed1a0684b7c0428aa6eaad690`.
+`9747fcd8da06ec9501351e7638ce1ae5295513fdedacfc7dcefe29a1bbcd547c`.
 
 ## Step 2: create the key on your node
 
