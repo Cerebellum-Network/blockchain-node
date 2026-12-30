@@ -473,8 +473,8 @@ insert_key() {
 		exit 0
 	fi
 
-	# The new key file is written as the keystore folder's owner (who can create files in it) and then gets the owner of
-	# the node's live key files: the files of the stash's session keys on chain. Other files in the keystore (old keys
+	# The new key file is written as the keystore folder's owner (who can create files in it) and then gets the owner and
+	# mode of the node's live key files: the files of the stash's session keys on chain. Other files in the keystore (old keys
 	# the chain no longer uses) are left alone and play no part.
 	writer=$(stat -L -c '%u:%g' "$KEYSTORE") || die "cannot read the owner of $KEYSTORE. $SUPPORT"
 	live="" i=0
@@ -527,6 +527,10 @@ IN_CONTAINER
 	if [ "$owner" != "$writer" ] && ! chown "$owner" "$new_file"; then
 		rm -f -- "$new_file"
 		die "could not give the new key's file the owner of your node's other key files ($owner), so the helper removed it again. $SUPPORT"
+	fi
+	if ! chmod "${ref#* }" "$new_file"; then
+		rm -f -- "$new_file"
+		die "could not give the new key's file the mode of your node's other key files (${ref#* }), so the helper removed it again. $SUPPORT"
 	fi
 	if [ "$(stat -c '%u:%g %a' "$new_file")" != "$(stat -c '%u:%g %a' "$sibling")" ]; then
 		rm -f -- "$new_file"
