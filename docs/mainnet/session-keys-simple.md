@@ -1,7 +1,7 @@
 <!--
 MAINTAINER NOTES. Quick guide for every Cere Mainnet validator, in the form of node-client-upgrade-simple.md.
 session-key-update.md is not published for now: every case the helper refuses sends the reader to Cere support.
-Placeholder: <SUPPORT_CHANNEL>, as in session-key-update.md. The helper URL is pinned to commit 243045ee on this
+Placeholder: <SUPPORT_CHANNEL>, as in session-key-update.md. The helper URL is pinned to commit d15fe09b on this
 branch: merge the PR with a merge commit, not a squash, or the pin stops resolving.
 Facts, code-read at blockchain-node master 35bb1ac6 (the runtime Mainnet runs, spec 80800 since #28,569,184):
 - SessionKeys = grandpa, babe, im_online, authority_discovery, ddc_verification (runtime/cere/src/lib.rs:580-588);
@@ -77,7 +77,7 @@ Your four current session keys stay as they are. Block production and finality a
 > then. The helper only sees the public key. You submit the one transaction yourself, in Polkadot.js Apps.
 
 > 💡 The helper is open source, in Cere's public `blockchain-node` repository:
-> [the helper at commit `243045ee`](https://github.com/Cerebellum-Network/blockchain-node/blob/243045eeaeffe32b0d2fa848863d35d5ff12b4fc/docs/mainnet/session-keys-helper.sh).
+> [the helper at commit `d15fe09b`](https://github.com/Cerebellum-Network/blockchain-node/blob/d15fe09bbbc1d974d1bcc806f5952c9117ad59f9/docs/mainnet/session-keys-helper.sh).
 > You can read every line before you run it.
 
 **What it sends.** It never sends a key, a seed or a secret phrase off the server. It reads public chain data (your
@@ -106,11 +106,11 @@ On the validator's server, go to the folder your `docker-compose.yaml` is in, if
 `~/cere-network`), and download the helper:
 
 ```sh
-curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/243045eeaeffe32b0d2fa848863d35d5ff12b4fc/docs/mainnet/session-keys-helper.sh
+curl -fLO https://raw.githubusercontent.com/Cerebellum-Network/blockchain-node/d15fe09bbbc1d974d1bcc806f5952c9117ad59f9/docs/mainnet/session-keys-helper.sh
 ```
 
 Optional check that the file is the reviewed one: `sha256sum session-keys-helper.sh` must print
-`c853e7742cb356f9131b5c2470487aaaf0183fc6d9989910a9339e4c606b38d2`.
+`1e7633769921111bb68abf9c23325f31a8c436bed1a0684b7c0428aa6eaad690`.
 
 ## Step 2: create the key on your node
 
@@ -161,7 +161,11 @@ Press **Submit Transaction** and sign in the extension. The transaction must sho
 sudo bash session-keys-helper.sh check --stash <your stash address>
 ```
 
-It shows where your key stands:
+It shows where your key stands and always ends with a framed block. If it says **Your keys are set. Nothing more for
+you to do.**, you are finished: the chain queues the key at the next session change and makes it active at the one
+after (sessions last 4 hours, so up to about 8 hours), then Cere adds it to the inspector whitelist. Run `check` again
+if you want to follow it. If the block starts with **NEXT**, it says exactly what to do; **DONE** means the validator
+takes part in DDC verification.
 
 - `in this node's keystore: yes`: the key on chain is this node's.
 - `queued for the next session`, then `active in this session`: the chain takes it up over the next two session
