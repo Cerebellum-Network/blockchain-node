@@ -10,16 +10,10 @@ set -euo pipefail
 readonly LIB="${LIB:-runtime/cere/src/lib.rs}"
 # module paths that only the Mainnet release migrations use
 readonly RELEASE_MARKERS='session_keys::|mainnet_switch::|legacy_billing::|hold_reindex::|scheduler_cleanup::|v2_v7::|v1_v5::|v0_v3::'
-readonly RELEASE_TUPLE='session_keys::UpgradeSessionKeys<session_keys::DdcVerificationKeyMap>
-mainnet_switch::MainnetSwitch
-pallet_ddc_clusters_gov::migrations::v1::MigrateToV1<Runtime>
-mainnet_switch::InitNewPallets
-pallet_ddc_verification::migrations::v4::MigrateToV4<Runtime>
-pallet_ddc_staking::migrations::remove_unbonded_node_pairs::RemoveUnbondedNodePairs<Runtime>
-RemoveChainBridge
-RemoveErc721
-RemoveErc20'
-readonly FORBIDDEN_IN_RELEASE='Unreleased|pallet_ddc_payouts::migrations::|migrations::UpgradeSessionKeys'
+readonly RELEASE_TUPLE='pallet_ddc_clusters_gov::migrations::EnsureNoOpenProposals<Runtime>
+pallet_ddc_clusters::migrations::v8::MigrateToV8<Runtime>'
+# the migrations runtime 80800 ran on Mainnet (ExecutedOnMainnet80800), which no later release may wire again
+readonly FORBIDDEN_IN_RELEASE='Unreleased|pallet_ddc_payouts::migrations::|migrations::UpgradeSessionKeys|session_keys::|mainnet_switch::|legacy_billing::|hold_reindex::|scheduler_cleanup::|pool3_fix::|v2_v7::|v1_v5::|v0_v3::|clusters_gov::migrations::v1::|v4::MigrateToV4|RemoveUnbondedNodePairs|RemovePallet|Remove(ChainBridge|Erc721|Erc20|PoolWithdrawalFix)'
 
 fail() { echo "FAIL: $*" >&2; exit 1; }
 

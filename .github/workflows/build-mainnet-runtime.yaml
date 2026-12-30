@@ -272,7 +272,7 @@ jobs:
           echo "markers=${markers}" >> "$GITHUB_OUTPUT"
       - name: Two passes, as check-try-runtime.yaml runs them
         env:
-          RUST_LOG: runtime=info,frame_support=info,try-runtime::cli=info
+          RUST_LOG: runtime=info,ddc-clusters=info,frame_support=info,try-runtime::cli=info
         run: |
           set -euo pipefail
           chmod +x cli/bin/try-runtime

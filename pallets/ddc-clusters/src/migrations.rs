@@ -1274,7 +1274,7 @@ pub mod v7 {
 ///
 /// Nothing is written unless every entry of all three maps decodes with all of its bytes consumed.
 pub mod v2_v7 {
-	use ddc_primitives::{ClusterNodeState, ClusterProtocolParams};
+	use ddc_primitives::ClusterNodeState;
 	use polkadot_sdk::frame_support::{
 		pallet_prelude::*, storage::unhashed, traits::Get, weights::Weight,
 	};
@@ -1295,7 +1295,7 @@ pub mod v2_v7 {
 		Vec<(ClusterId, OldParams<T>)>,
 		u64,
 	);
-	type NewParams<T> = ClusterProtocolParams<
+	type NewParams<T> = v6::ClusterProtocolParams<
 		BalanceOf<T>,
 		BlockNumberFor<T>,
 		<T as polkadot_sdk::frame_system::Config>::AccountId,
@@ -1381,9 +1381,9 @@ pub mod v2_v7 {
 			);
 		}
 		for (id, old) in &state.params {
-			ClustersGovParams::<T>::insert(
-				id,
-				NewParams::<T> {
+			unhashed::put(
+				&ClustersGovParams::<T>::hashed_key_for(id),
+				&NewParams::<T> {
 					treasury_share: old.treasury_share,
 					validators_share: old.validators_share,
 					cluster_reserve_share: old.cluster_reserve_share,
@@ -1642,7 +1642,7 @@ pub mod v2_v7 {
 					mainnet_cluster_id(),
 				))
 				.unwrap();
-				let new = decode_exact::<ClusterProtocolParams<u128, u64, AccountId32>>(&raw)
+				let new = decode_exact::<v6::ClusterProtocolParams<u128, u64, AccountId32>>(&raw)
 					.expect("v7 layout, all bytes consumed");
 				assert_eq!(new.treasury_share, old.treasury_share);
 				assert_eq!(new.validators_share, old.validators_share);
@@ -1694,11 +1694,17 @@ pub mod v2_v7 {
 		fn v2_bytes_do_not_read_as_a_cluster_before_the_migration_and_do_after() {
 			ExtBuilder.build_and_execute(|| {
 				store_v2();
+				let params = || {
+					unhashed::get_raw(&ClustersGovParams::<Test>::hashed_key_for(mainnet_cluster_id()))
+						.and_then(|raw| {
+							decode_exact::<v6::ClusterProtocolParams<u128, u64, AccountId32>>(&raw)
+						})
+				};
 				assert!(Clusters::<Test>::get(mainnet_cluster_id()).is_none());
-				assert!(ClustersGovParams::<Test>::get(mainnet_cluster_id()).is_none());
+				assert!(params().is_none());
 				migrate_v2_to_v7::<Test>();
 				assert!(Clusters::<Test>::get(mainnet_cluster_id()).is_some());
-				assert!(ClustersGovParams::<Test>::get(mainnet_cluster_id()).is_some());
+				assert!(params().is_some());
 			});
 		}
 
